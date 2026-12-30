@@ -3,6 +3,8 @@
 // and the CLI's outbound-only reader. No command transport or account input.
 #include "mgmp_ctl.h"
 #include "mgmp_build.h"
+#include "mgmp_station_key.h"
+#include "mgmp_station_update.h"
 #include <regex>
 #include <set>
 namespace {
@@ -167,6 +169,9 @@ void station() {
     check(n && n<MAX_PATH,L"Unknown directory.");
     const auto here=fs::path(path).parent_path();
     plain(here);
+    check(fs::exists(here/station_update::marker),L"Start mgmp_test.exe to verify the signed station first.");
+    const auto receipt=station_update::local(here,kStationPublicPoint);
+    check(station_update::verified(here,receipt),L"Station files changed. Run mgmp_test.exe.");
     Installation kit{here,installed_game()};
     kit.dll=sha(bytes(here/L"mgmp.dll"));
     kit.loader=sha(bytes(here/L"mgmp_loader.exe"));
@@ -178,7 +183,8 @@ void station() {
     check(verified(status.str()),L"Missing VERIFIED or LAB.");
     kit.lab=sha(bytes(kit.slot));
     kit.check_lab();
-    auto message=L"VERIFIED  +  LAB\nSteam 25143593   /   P57-R1\nDLL  "+kit.dll.substr(0,16)+
+    auto message=L"VERIFIED  +  LAB\nSteam 25143593   /   P57-R1   #"+std::to_wstring(receipt.serial)+
+                 L"\nDLL  "+kit.dll.substr(0,16)+
                  L"\nLoader  "+kit.loader.substr(0,16)+L"\n\nStart Steam game with the private slot 1 copy?";
     if (MessageBoxW(nullptr,message.c_str(),title,MB_YESNO|MB_DEFBUTTON2|MB_SETFOREGROUND)!=IDYES) return;
     check(before==campaigns(),L"Campaign changed before launch.");
@@ -201,6 +207,8 @@ void station() {
     check(WaitForSingleObject(client.h,0)==WAIT_OBJECT_0,L"Observer ended. Close the lab game normally.");
     game_closed();
     auto result=summary.json();
+    result["station_serial"]=receipt.serial;
+    result["kit_commit"]=receipt.commit;
     const auto finish=now();
     result["start_utc"]=start;
     result["end_utc"]=finish;

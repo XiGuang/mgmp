@@ -25,16 +25,32 @@ python tools/automation/lab.py pair
 
 ```powershell
 cmake -S . -B build_inspect -A x64 -DMGMP_BUILD_TESTS=ON -DMGMP_LIVE_INSPECT=ON -DMGMP_LIVE_CONTROL=OFF
-cmake --build build_inspect --config Release --target mgmp mgmp_loader mgmp_preflight mgmp_station
-ctest --test-dir build_inspect -C Release -R '^test_station_guard$' --output-on-failure
+cmake --build build_inspect --config Release --target test_station_update
+ctest --test-dir build_inspect -C Release -R '^test_station_(guard|update)$' --output-on-failure
 python tools/automation/kit.py
 ```
 
-只在干净的提交上打包。生成器只写本地 `build/test-results`。它校验文件列表、二进制中常见路径、控制端点、只读配置和解压后自检。归档附带对应源码链接、许可证和逐文件摘要，不包含个人资料或更新开关。不能把运行后的目录重新打包。
+只在干净的提交上打包。生成器只写本地 `build/test-results`。它校验文件列表、二进制中常见路径、控制端点、只读配置和解压后自检。归档附带对应源码链接、许可证和逐文件摘要，不包含个人资料或正式版更新开关。不能把运行后的目录重新打包。
 
-在两台 Windows x64 电脑上分别解压到新目录，用两个已授权的 Steam 账号。各自关闭游戏，打开 `mgmp_station.exe`。它沿用预检与备份，限定 1.1.21239，要求 VERIFIED 和 LAB。核对两边 DLL 与加载器摘要后选择是。等待第二次提示确认本轮进程、DLL 及只读主菜单，才可以进入游戏选择 1 号测试副本。如超时或出现 STOP，切勿在迟到的游戏中选档。按[双机联机流程](../../STEAM.zh-CN.md)从住宅创建 Steam 房间并批准可信同伴。
+在两台 Windows x64 电脑上分别解压到新目录，用两个已授权的 Steam 账号。各自关闭游戏，首次核对[下载包](../../tests/kits/README.zh-CN.md)的 SHA-256。旧版没有 `mgmp_test.exe` 的目录需另行保留，首次使用新版请重新解压一次。以后双击 **`mgmp_test.exe`**，它先验证签名、检查并安装新版，然后启动 `mgmp_station.exe`。工作站沿用预检与备份，限定 1.1.21239，要求 VERIFIED 和 LAB。核对两端的 `#` 序号、DLL 与加载器摘要完全相同后选择是。等待第二次提示确认本轮进程、DLL 及只读主菜单，才可以进入游戏选择 1 号测试副本。如超时或出现 STOP，切勿在迟到的游戏中选档。按[双机联机流程](../../STEAM.zh-CN.md)从住宅创建 Steam 房间并批准可信同伴。
 
 观察器不会代替玩家操作或关闭游戏。请在有人值守时运行，90 分钟内正常退出。届时核对正式存档并保存本端摘要，90 分钟观察上限不延长游戏或网络超时。仅本端记录不判定同步通过。保留两端原始日志在各自机器上，不公开报告中的个人信息。
+
+### 测试版启动更新
+
+- 仅访问 GitHub 固定的 `test/p57-live-inspect` 清单与清单签名指定的提交。优先使用 raw，连接失败可走 GitHub API。无需 Git、Python 或 Codex，不会访问正式更新源。没有后台服务，游戏或监测器运行时拒绝更新。
+- 用测试专用公钥验证清单、整包和逐文件摘要。只替换七个固定的发布文件，保留原启动器、`mgmp.json`、测试副本、日志和本机报告。更新前将待替换文件备份在 `station-update-*/previous/`。如替换中发生错误，回滚已替换文件并停止。中途断电后请重新运行启动器，保留备份。
+- 已安装的签名清单是 `station-installed.json`。已读到新清单但验签或下载校验失败时不会启动。无法获取清单时，只有完整通过上次签名清单校验的安装才可手动选择离线使用。仍须确认另一端版本一致。
+- 自动化使用 `mgmp_test.exe --check`（只检查，相同 0、可更新 3）或 `mgmp_test.exe --update-only`（安装或已是最新 0）。两者都不预检、不启动游戏，失败 1，未知参数 2。PowerShell 可用 `(Start-Process .\mgmp_test.exe -ArgumentList '--check' -PassThru -Wait -WindowStyle Hidden).ExitCode` 取退出码。
+
+维护者在专用分支提交并推送已验证源码，再用上面的命令生成归档。仅提交归档和包说明并推送，让该提交的直接父提交指向对应源码。随后在具有测试签名权限的本机执行下例（序号须比上次大）。脚本只输出到本机结果目录，使用单独的 Windows 当前用户不可导出密钥。测试通道的公钥固定在初始启动器中，变更信任根需另行核验和分发。不要提交私钥或将本机运行目录打包。
+
+```powershell
+python tools/automation/station_channel.py --serial 1
+build_inspect/tests/Release/test_station_update.exe --verify-channel build/test-results/station-1.json tests/kits/p57-r1-lab.zip
+```
+
+确认校验通过后，将清单原样复制为 `tests/kits/p57-r1-lab.json` 并提交到测试分支。清单生效前，既有安装仍指向上一份已签名的归档。发布后在独立目录实测 `--check`、`--update-only` 和二次检查。
 
 ## 从命令行进入测试住宅
 

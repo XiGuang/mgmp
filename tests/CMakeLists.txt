@@ -286,6 +286,17 @@ find_program(MGMP_TEST_PYTHON NAMES python)
 add_test(NAME test_mgmp_ctl_demo COMMAND mgmp_ctl --demo)
 set_tests_properties(test_mgmp_ctl_demo PROPERTIES TIMEOUT 25 LABELS tcp)
 if(MGMP_TEST_PYTHON)
+    if(TARGET mgmp_test)
+        add_executable(test_station_update test_station_update.cpp)
+        target_link_libraries(test_station_update PRIVATE mgmp_station_update)
+        target_compile_definitions(test_station_update PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+        target_compile_options(test_station_update PRIVATE /utf-8 /W3)
+        target_include_directories(test_station_update PRIVATE ${CMAKE_SOURCE_DIR}/third_party)
+        add_dependencies(test_station_update mgmp_test mgmp_station mgmp mgmp_loader mgmp_preflight)
+        add_test(NAME test_station_update COMMAND "${MGMP_TEST_PYTHON}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_station_channel.py"
+            "$<TARGET_FILE:test_station_update>" "$<TARGET_FILE:mgmp_station>")
+    endif()
     add_test(NAME test_strict_trace COMMAND "${MGMP_TEST_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test_strict_trace.py")
     add_test(NAME test_automation_lab COMMAND "${MGMP_TEST_PYTHON}" -B
