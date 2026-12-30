@@ -4,6 +4,7 @@
 // clean shutdown, campaign check and a fresh signed deployment.
 #include "mgmp_lab_rpc_wire.h"
 #include "mgmp_room.h"
+#include <string>
 
 namespace lab_rpc {
 struct Cycle {
@@ -13,6 +14,7 @@ struct Cycle {
     bool previous_clean=false;
     uint64_t prepared=0,committed=0,released=0,commit_id=0;
     uint32_t target=0;
+    std::string kit_commit;
 
     bool active(uint64_t now) const {
         return started && started<=now && now-started<max_age && generation && serial;

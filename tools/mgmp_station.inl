@@ -7,6 +7,10 @@
 #include "mgmp_lab_digest.h"
 #ifdef MGMP_LAB_PAIR
 #include "mgmp_pair_client.h"
+#include "mgmp_lab_pipe.h"
+#include <atomic>
+#include <thread>
+#include <string_view>
 #include "mgmp_lab_trace.h"
 #include "mgmp_room.h"
 #endif
@@ -109,6 +113,7 @@ struct Installation {
 };
 #ifdef MGMP_LAB_PAIR
 #include "mgmp_station_pair.inl"
+#include "mgmp_station_session.inl"
 #endif
 struct SummaryFailure {};
 struct Summary {
@@ -157,7 +162,7 @@ struct Summary {
 };
 bool self_test() {
 #ifdef MGMP_LAB_PAIR
-    if (!invitation::self_test() || profile()["debug"].contains("live_control")) return false;
+    if (!invitation::self_test() || !attended::self_test() || profile()["debug"].contains("live_control")) return false;
 #endif
     if (verified(L"\nVERIFIED   4") || verified(L"\nLAB     a\nSTOP\nVERIFIED   4") ||
         !verified(L"\nLAB     a\nVERIFIED   4") || profile()["debug"]["test_copy"]!=true) return false;
@@ -215,7 +220,7 @@ bool self_test() {
     try {s.add(r);} catch (const wchar_t*) {return true;}
     return false;
 }
-void station(bool hosting=false) {
+void station(bool hosting=false,bool continuous=false,bool round=false) {
     wchar_t path[MAX_PATH]{};
     auto n=GetModuleFileNameW(nullptr,path,MAX_PATH);
     check(n && n<MAX_PATH,L"Unknown directory.");
@@ -231,7 +236,14 @@ void station(bool hosting=false) {
 #ifdef MGMP_LAB_PAIR
     invitation::Run paired;
     const auto account=std::stoull(kit.user_slot().parent_path().filename().wstring());
-    if (!paired.choose(hosting,receipt.serial,account)) return;
+    attended::Worker worker;
+    if (round) {
+        check(worker.connect(here,receipt.serial,account,paired),L"Missing verified session supervisor.");
+        worker.cycle.kit_commit=receipt.commit;
+    } else {
+        if (!paired.choose(hosting,receipt.serial,account,continuous)) return;
+        if (paired.continuous) return attended::supervise(here,receipt,paired,account);
+    }
     paired.prepare(kit);
     check(kit.user_slot().parent_path().filename()==std::to_wstring(account),L"Active Steam user changed.");
 #endif
@@ -248,26 +260,53 @@ void station(bool hosting=false) {
 #ifdef MGMP_LAB_PAIR
     message+=paired.prompt();
 #endif
-    if (MessageBoxW(nullptr,message.c_str(),title,MB_YESNO|MB_DEFBUTTON2|MB_SETFOREGROUND)!=IDYES) return;
+    bool prompt=true;
+#ifdef MGMP_LAB_PAIR
+    prompt=!worker.active || worker.cycle.generation==1;
+    if (!worker.running()) return;
+#endif
+    if (prompt && MessageBoxW(nullptr,message.c_str(),title,MB_YESNO|MB_DEFBUTTON2|MB_SETFOREGROUND)!=IDYES) return;
+#ifdef MGMP_LAB_PAIR
+    if (!worker.running()) return;
+#endif
     check(before==campaigns(),L"Campaign changed before launch.");
     const auto start=now();
     const auto pid=kit.launch();
     Handle client{OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid)};
     check(client.h!=nullptr,L"Game exited before observation.");
     Summary summary;
+#ifdef MGMP_LAB_PAIR
+    // Hold the verified process open. Even an error after launch must
+    // retire only this particular supervised game, never a later PID.
+    struct Cleanup {
+        bool active;
+        DWORD pid;
+        HANDLE client;
+        ~Cleanup() {
+            if (active && WaitForSingleObject(client,0)==WAIT_TIMEOUT &&
+                attended::GameWindow{pid}.request(client)) WaitForSingleObject(client,15000);
+        }
+    } cleanup{worker.active,pid,client.h};
+#endif
     auto until=GetTickCount64()+45000;
     while (WaitForSingleObject(client.h,250)==WAIT_TIMEOUT && GetTickCount64()<until && !summary.menu) {
+#ifdef MGMP_LAB_PAIR
+        if (!worker.running()) return;
+#endif
         try {summary.add(ctl::observe(pid,"snapshot"));} catch (const std::exception&) {}
     }
     check(summary.menu,L"Read-only menu not confirmed. Do not select any save.");
 #ifdef MGMP_LAB_PAIR
     lab_trace::Tail trace;
     lab_rpc::Station local(pid,paired.auth.ticket);
-    bool paired_once=false,pair_failed=false;
+    bool paired_once=false,pair_failed=false,restart=false;
     if (paired.active) {
         trace.open(kit.here);
         local.follow(trace);
-        paired.start(pid);
+        if (worker.active) local.attach(worker.cycle);
+        if (!worker.running()) return;
+        paired.start(pid,worker.cycle.generation>1);
+        if (worker.active) worker.ready(pid);
     }
     else
 #endif
@@ -282,7 +321,20 @@ void station(bool hosting=false) {
     while (WaitForSingleObject(client.h,interval)==WAIT_TIMEOUT && GetTickCount64()<until) {
 #ifdef MGMP_LAB_PAIR
         if (paired.active) {
-            if (GetTickCount64()>=next) local.collect();
+            const auto stamp=GetTickCount64();
+            const auto& c=worker.cycle;
+            bool decided=c.released && stamp-c.released>=1500;
+            bool incomplete=c.prepared && !c.released && stamp-c.prepared>=30000;
+            if (worker.active && (!worker.running() || decided || incomplete || pair_failed)) {
+                restart=decided && c.target && !pair_failed && worker.running();
+                local.stop();
+                cleanup.active=false; // never retry a close of uncertain outcome
+                check(attended::GameWindow{pid}.request(client.h) &&
+                      WaitForSingleObject(client.h,15000)==WAIT_OBJECT_0,
+                      L"Close the verified test game normally. The session has stopped.");
+                break;
+            }
+            if (stamp>=next) local.collect();
             if (!pair_failed) {
                 auto state=lab_rpc::service(pid,local);
                 if (state==lab_rpc::State::Paired && !paired_once) {
@@ -319,6 +371,10 @@ void station(bool hosting=false) {
         if (!paired_once) result["status"]="BLOCKED";
         if (summary.history.failed() || trace.failed()) result["status"]="FAIL";
     }
+    if (worker.active) {
+        result["generation"]=worker.cycle.generation;
+        result["cycle_confirmed"]=bool(worker.cycle.released);
+    }
 #endif
     result["station_serial"]=receipt.serial;
     result["kit_commit"]=receipt.commit;
@@ -338,6 +394,12 @@ void station(bool hosting=false) {
     out.close();
     check(bool(out),L"Cannot save local summary.");
     check(same && !exit,L"Exit or campaign check failed. Preserve local files.");
+#ifdef MGMP_LAB_PAIR
+    if (worker.active) {
+        worker.finished(restart);
+        return;
+    }
+#endif
     std::wostringstream end;
     end<<L"Game closed. Campaign bytes unchanged.\nConnected: "<<summary.connected
        <<L"    Four cats: "<<summary.four<<L"    Map: "<<summary.map
@@ -359,6 +421,8 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,wchar_t* args,int) {
     try {
 #ifdef MGMP_LAB_PAIR
         if (!wcscmp(args,L"--pair-host")) {station(true);return 0;}
+        if (!wcscmp(args,L"--continuous-host")) {station(true,true);return 0;}
+        if (!wcscmp(args,L"--station-round")) {station(false,false,true);return 0;}
 #endif
         check(!*args,L"No arguments supported."); station();return 0;
     }

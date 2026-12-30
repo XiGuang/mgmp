@@ -17,13 +17,13 @@ std::wstring hex(const Secret& a) {
 std::wstring prefix(uint64_t serial) {
     return L"MGMP-P57-PAIR-"+std::to_wstring(serial)+L"-";
 }
-std::wstring encode(uint64_t serial,const Access& a) {
+std::wstring encode(uint64_t serial,const Access& a,bool continuous=false) {
     wchar_t user[9]{};
     swprintf_s(user,L"%08x",uint32_t(a.host));
-    return prefix(serial)+user+hex(a.ticket);
+    return prefix(serial)+(continuous?L"C-":L"")+user+hex(a.ticket);
 }
-bool decode(const std::wstring& s,uint64_t serial,uint64_t self,Access& result) {
-    const auto tag=prefix(serial);
+bool decode(const std::wstring& s,uint64_t serial,uint64_t self,Access& result,bool continuous=false) {
+    const auto tag=prefix(serial)+(continuous?L"C-":L"");
     if (s.size()!=tag.size()+40 || s.compare(0,tag.size(),tag)!=0 ||
         s.find_first_not_of(L"0123456789abcdef",tag.size())!=s.npos) return false;
     auto read=[&](int begin,int size) {return std::stoull(s.substr(tag.size()+begin,size),nullptr,16);};
@@ -44,6 +44,9 @@ std::wstring check_code(const std::wstring& text) {
 bool self_test() {
     constexpr auto user=mgmp::steam::room::kIndividual+222;
     Access a{user,random(),{}},b{};
+    const auto both=encode(23,a,true);
+    if (!decode(both,23,user+1,b,true) || decode(both,23,user+1,b) ||
+        decode(encode(23,a),23,user+1,b,true)) return false;
     auto s=encode(23,a);
     return decode(s,23,user+1,b) && b.host==user && !b.hosting() && b.ticket==a.ticket &&
         !decode(s,22,user+1,b) && !decode(s,23,user,b) && !decode(s+L" ",23,user+1,b) &&
@@ -91,7 +94,7 @@ struct Clipboard {
 
 struct Run {
     Access auth{};
-    bool active=false,host=false;
+    bool active=false,host=false,continuous=false;
     std::string key;
     std::wstring invitation;
     fs::path profile_file;
@@ -120,8 +123,9 @@ struct Run {
         SecureZeroMemory(&auth,sizeof auth);
         SecureZeroMemory(key.data(),key.size());
     }
-    bool choose(bool hosting,uint64_t serial,uint64_t self) {
+    bool choose(bool hosting,uint64_t serial,uint64_t self,bool keep=false) {
         host=hosting;
+        continuous=hosting && keep;
         if (!hosting) {
             int choice=MessageBoxW(nullptr,
                 L"是否仅在本次启动作为配对客机？\n\n是　从剪贴板读取开发机的一次性邀请，允许受限游戏命令并回传脱敏诊断。"
@@ -138,13 +142,14 @@ struct Run {
             key.assign(secret,32);
             SecureZeroMemory(secret,sizeof secret);
             auth={self,random(),{}};
-            invitation=encode(serial,auth);
+            invitation=encode(serial,auth,continuous);
         } else {
             const auto bytes=hex(random());
             for (auto c:bytes) key.push_back(static_cast<char>(c));
             for (;;) {
                 invitation=Clipboard{}.read();
-                if (decode(invitation,serial,self,auth)) break;
+                continuous=invitation.rfind(prefix(serial)+L"C-",0)==0;
+                if (decode(invitation,serial,self,auth,continuous)) break;
                 if (MessageBoxW(nullptr,L"未找到同版本的有效配对邀请。请在开发机复制邀请并同步剪贴板。",
                     title,MB_RETRYCANCEL|MB_ICONWARNING|MB_SETFOREGROUND)!=IDRETRY) return false;
             }
@@ -175,13 +180,19 @@ struct Run {
     std::wstring prompt() const {
         if (!active) return L"";
         auto label=host?L"\n配对房主":L"\n配对客机";
+        if (continuous) return std::wstring(label)+L"　核对码 "+check_code(invitation)+
+            L"\n\n确认本次连续测试？最长 90 分钟，需有人值守。"
+            L"\n仅接受本次配对端的固定指令，回传脱敏诊断。"
+            L"\n允许正常关闭测试游戏、更新签名测试版、重新"
+            L"\n预检并重启隔离副本。可以在工作站随时结束。"
+            L"\n若核对码不一致或不信任对方，请选否。";
         return std::wstring(label)+L"　核对码 "+check_code(invitation)+
             L"\n仅在两端核对码一致且信任对方时点是。\n允许本轮的受限游戏命令与脱敏诊断。";
     }
-    void start(DWORD pid) {
+    void start(DWORD pid,bool resumed=false) {
         remove_profile();
         check(SetEnvironmentVariableA("MGMP_LAB_KEY",key.c_str())!=FALSE,L"Local key unavailable.");
-        if (host) {
+        if (host && !resumed) {
             auto msg=L"PID、DLL、只读主菜单均已验证。\n核对码 "+check_code(invitation)+
                 L"\n\n复制一次性邀请到剪贴板？请在五分钟内启动可信客机。\n不要把邀请粘贴到聊天、命令行或日志。";
             check(MessageBoxW(nullptr,msg.c_str(),title,MB_YESNO|MB_DEFBUTTON2|MB_SETFOREGROUND)==IDYES,
@@ -191,7 +202,7 @@ struct Run {
         }
         check(lab_rpc::start(pid,auth),L"配对服务未启动，请正常关闭测试游戏。");
         SecureZeroMemory(&auth,sizeof auth);
-        if (host) {
+        if (host && !continuous) {
             const auto pipe=GetStdHandle(STD_OUTPUT_HANDLE);
             const auto line=std::to_string(pid)+"\n";
             DWORD n=0;

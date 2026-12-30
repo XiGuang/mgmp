@@ -23,6 +23,7 @@ int main(int argc,char** argv) {
         if (GetEnvironmentVariableA("MGMP_FIXTURE_CYCLE",nullptr,0)) {
             cycle.started=GetTickCount64();
             cycle.serial=7;
+            cycle.kit_commit=std::string(40,'a');
             cycle.generation=1;
             auth.expires=cycle.started+Cycle::max_age;
             station.attach(cycle);

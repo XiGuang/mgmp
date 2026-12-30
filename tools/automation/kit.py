@@ -74,6 +74,8 @@ def content(source, commit, pair=False):
             "Developer host: use the source checkout and mgmp_ctl --pair. Do not share the invitation.\r\n"
             "只有可信开发机发出本轮邀请且核对码一致时才选配对。否则选否，保持只读。\r\n"
             "配对时双方使用新建测试副本。仅接受固定游戏命令，回传脱敏诊断。禁止分享邀请或原始日志。\r\n"
+            "Continuous tests require separate approval. Close the session window to stop.\r\n"
+            "连续模式需另行同意，限有人值守的 90 分钟，仅重启测试副本。工作站窗口可随时停止。\r\n"
             "AGPL-3.0."))
         files["README.txt"] = readme.encode("utf-8-sig")
     # The stable local launcher is never replaced by a channel update.

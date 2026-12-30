@@ -360,7 +360,7 @@ Json Station::execute(const Call& q,uint64_t deadline) {
             stop(); // A cycle can never unfreeze the current deployment.
             result["reason"]=c.committed?"cycle_accepted":"cycle_prepared";
         }
-        result["station"]={{"generation",c.generation},{"serial",c.serial},
+        result["station"]={{"generation",c.generation},{"serial",c.serial},{"kit_commit",c.kit_commit},
             {"remaining_ms",Cycle::max_age-(now-c.started)},{"previous_clean",c.previous_clean},
             {"prepared",bool(c.prepared)},{"committed",bool(c.committed)},{"target",c.target}};
         return result;
