@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from automation import lab, save_lab as saves
+from automation import lab, save_lab as saves, save_templates as templates
 
 FIXTURE = None
 if __name__ == '__main__' and len(sys.argv) >= 3:
@@ -165,6 +165,103 @@ class Saves(unittest.TestCase):
         data = self.original[:18]+b'\2\2'+self.original[20:]
         self.assertEqual(saves.project(data), saves.project(self.original))
         self.assertEqual(data[18:20], b'\2\2')
+
+    def test_private_template_is_reproducible_without_original_directory(self):
+        plan = dict(pair=[2, 1], gold=0, food=10, pack=[2], unpack=[1], swap_worn=[2])
+        created = templates.create(self.handle, plan)
+        name = created['template']
+        self.assertEqual(created['scope'], 'offline_structure')
+        self.assertEqual(created['native_load'], 'NOT_RUN')
+        self.assertNotIn('sha256', json.dumps(created))
+        self.assertEqual(self.file.read_bytes(), self.original)
+        self.file.unlink()
+        result = templates.verify(name)
+        self.assertEqual(result['plan']['pair'], [2, 1])
+        self.assertEqual(result['changes'], created['changes'])
+        _, (b, after) = saves.read_package(name)
+        self.assertEqual(self.original, b)
+        self.assertEqual(saves.read_source(name), (after, None))
+        before, view = saves.project(b, after)
+        self.assertEqual([view['gold'], view['food']], [0, 10])
+        self.assertEqual([cat['worn'][2]['item'] for cat in view['cats']], ['Helmet', 'Original'])
+        self.assertEqual(view['inventory']['backpack'], [before['inventory']['storage'][1]])
+        self.assertEqual(view['inventory']['storage'][-1], before['inventory']['backpack'][0])
+        self.assertEqual(templates.stock(before), templates.stock(view))
+        for k in ('cats', 'files', 'properties'):
+            self.assertEqual(result['changes']['tables'][k]['changed'], 2)
+        self.assertFalse(any(result['changes']['collections'].values()))
+        self.assertEqual(before['flags'], view['flags'])
+
+    def test_unequip_preserves_every_other_row_and_mode(self):
+        for mode in (b'\1\1', b'\2\2'):
+            b = self.original[:18]+mode+self.original[20:]
+            after, _, d = templates.derive(b, dict(pair=[1, 2], unequip=[dict(cat=2, slot=2)]))
+            self.assertEqual(after[18:20], mode)
+            before, home = saves.project(b, after)
+            self.assertIsNone(home['cats'][1]['worn'][2])
+            self.assertEqual(home['inventory']['storage'][-1], before['cats'][1]['worn'][2])
+            self.assertEqual(d['tables']['cats']['changed'], 1)
+            self.assertEqual(d['tables']['files']['changed'], 1)
+            self.assertFalse(any(d['tables']['properties'].values()))
+            self.assertEqual(templates.derive(after, dict(pair=[1, 2]))[0], after)
+
+    def test_no_write_for_invalid_recipes(self):
+        for bad in (dict(pair=[1]), dict(pair=[1, 1]), dict(pair=[1, True]), dict(pair=[1, 3]),
+                    dict(day=3), dict(gold=-1), dict(gold=101), dict(food=False), dict(food=1.5),
+                    dict(award='Stick'), dict(path='elsewhere'), dict(pack=[1, 1]), dict(pack=[4]),
+                    dict(unpack=[2]), dict(swap_worn=[1]), dict(swap_worn=[2, 2]), dict(swap_worn=[5]),
+                    dict(unequip=[dict(cat=3, slot=2)]), dict(unequip=[dict(cat=1, slot=0)]),
+                    dict(unequip=[dict(cat=1, slot=2)]*2), dict(unequip=[dict(cat=1, slot=2)], swap_worn=[2])):
+            with self.subTest(bad=bad), self.assertRaises(lab.Stop):
+                templates.create(self.handle, {'pair': [1, 2], **bad})
+        self.assertFalse(list(self.root.glob('template-*')))
+        self.assertEqual(self.file.read_bytes(), self.original)
+
+    def test_adventure_quest_and_capacity_guards(self):
+        with self.assertRaisesRegex(lab.Stop, 'home_required'):
+            templates.derive(image('adventure'), dict(pair=[1, 2]))
+        with self.assertRaisesRegex(lab.Stop, 'quest_item'):
+            templates.derive(image('quest'), dict(pair=[1, 2], pack=[1]))
+        with saves.database(self.original) as db:
+            storage = saves.data_file(db, 'inventory_storage')[4:]
+            backpack = saves.data_file(db, 'inventory_backpack')[4:]
+        for key, record, plan, message in [
+            ('inventory_storage', (18).to_bytes(4, 'little')+storage*6, dict(unpack=[1]), 'storage_limit'),
+            ('inventory_backpack', (32).to_bytes(4, 'little')+backpack*32, dict(pack=[1]), 'backpack_limit')]:
+            data = altered(self.original, 'UPDATE files SET data=? WHERE key=?', (record, key))
+            with self.assertRaisesRegex(lab.Stop, message):
+                templates.derive(data, dict(pair=[1, 2], **plan))
+
+    def test_copy_only_and_collision_never_overwrite_an_existing_template(self):
+        recipe = dict(pair=[1, 2])
+        with patch.object(templates.secrets, 'token_hex', return_value='a'*16):
+            name = templates.create(self.handle, recipe)['template']
+            with self.assertRaises(FileExistsError):
+                templates.create(self.handle, dict(recipe, food=0))
+        self.assertEqual(list(templates.packages()), [name])
+        self.assertTrue(templates.verify(name)['changes']['bytes_equal'])
+        with self.assertRaisesRegex(lab.Stop, 'verified_lab_required'):
+            templates.create(name, recipe)
+        path = self.root/name/'candidate.sav'
+        self.assertFalse(os.path.samefile(self.file, path))
+        self.assertFalse(os.path.samefile(path, self.root/name/'source.sav'))
+        path.write_bytes(image('guest'))
+        with self.assertRaisesRegex(lab.Stop, 'template_changed'):
+            templates.verify(name)
+        self.assertEqual(list(templates.packages()), [])
+        self.assertEqual(self.file.read_bytes(), self.original)
+
+    def test_recipe_replay_detects_changed_but_valid_database_after_hash_refresh(self):
+        name = templates.create(self.handle, dict(pair=[1, 2], food=0))['template']
+        meta, _ = saves.read_package(name)
+        folder = self.root/name
+        (folder/'candidate.sav').write_bytes(self.original)
+        meta['candidate_sha256'] = meta['source_sha256']
+        (folder/'recipe.json').write_text(json.dumps(meta), encoding='ascii')
+        with self.assertRaisesRegex(lab.Stop, 'template_replay_mismatch'):
+            templates.verify(name)
+        with self.assertRaisesRegex(lab.Stop, 'duplicate_field'):
+            json.loads('{"pair":[1,2],"pair":[2,1]}', object_pairs_hook=saves.unique)
 
     def test_probe_is_framed_and_bounded(self):
         packet, _ = saves.payload(self.original)

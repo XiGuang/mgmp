@@ -21,6 +21,7 @@ else:
 PROBE = lab.ROOT / 'build/Release/mgmp_save_probe.exe'
 MAX_BYTES = 4 << 20
 SOURCE = re.compile(r'(lab-[0-9]{8}-[0-9]{6}-[a-z0-9_-]{8})/(solo|host|guest)')
+TEMPLATE = re.compile(r'template-[0-9a-f]{16}')
 BUCKETS = ('storage', 'backpack', 'trash')
 TABLES = ('cats', 'files', 'properties', 'furniture', 'winning_teams')
 check = lab.check
@@ -64,9 +65,35 @@ def standalone(path):
         check(not os.path.lexists(str(path)+ext), 'uncheckpointed_copy')
 
 
+def unique(pairs):
+    check(len(pairs) == len(dict(pairs)), 'duplicate_field')
+    return dict(pairs)
+
+
+def read_package(handle):
+    check(TEMPLATE.fullmatch(handle), 'invalid_template')
+    root = directory(handle)
+    meta = json.loads(read_file(root/'recipe.json', 16384), object_pairs_hook=unique)
+    check(type(meta) is dict and meta.get('schema') == 'lab-home-v1'
+          and meta.get('mod') == lab.BUILD and meta.get('game_build') == lab.STEAM_BUILD
+          and type(meta.get('plan')) is dict, 'invalid_template')
+    images = []
+    for key in ('source', 'candidate'):
+        path = root / (key+'.sav')
+        standalone(path)
+        image = read_file(path)
+        standalone(path)
+        check(hashlib.sha256(image).hexdigest() == meta.get(key+'_sha256'), 'template_changed', 'FAIL')
+        images.append(image)
+    return meta, images
+
+
 def read_source(handle):
     # Callers cannot name a path, an account or a game slot. Only the current
     # checkout's preflighted runs are searchable. Never look under APPDATA.
+    if TEMPLATE.fullmatch(handle):
+        _, images = read_package(handle)
+        return images[1], None
     match = SOURCE.fullmatch(handle)
     check(match, 'bad_source')
     role = directory(*match.groups())
@@ -177,20 +204,28 @@ def payload(image):
         return b''.join(struct.pack('<I', len(b))+b for b in blocks), balances
 
 
-def project(*images):
-    check(len(images) in (1, 2), 'invalid_image_count')
+def probe(mode, packet):
+    check(mode in ('--inspect', '--compare', '--derive'), 'unsupported_probe')
     check(PROBE.is_file(), 'build_save_probe')
     plain(PROBE)
-    packets = [payload(image) for image in images]
-    packet = b''.join(item[0] for item in packets)
-    mode = '--inspect' if len(images) == 1 else '--compare'
     run = subprocess.run([PROBE, mode], input=packet, capture_output=True, timeout=15)
     if run.returncode:
         reason = run.stderr.decode('ascii', 'ignore')
         known = ('unsupported_campaign', 'home_required', 'invalid_route_flags', 'duplicate_resident',
-                 'invalid_adventure', 'invalid_inventory', 'invalid_flag_value', 'bad_resident', 'invalid_flags')
+                 'invalid_adventure', 'invalid_inventory', 'invalid_flag_value', 'bad_resident', 'invalid_flags',
+                 'invalid_index', 'duplicate_item', 'quest_item', 'backpack_limit', 'invalid_pair',
+                 'bad_slot', 'duplicate_slot', 'empty_slot', 'not_selected', 'outfit_roundtrip',
+                 'loadout_rejected', 'inventory_changed')
         raise lab.Stop(reason if reason in known else 'probe_failed')
-    result = json.loads(run.stdout)
+    return run.stdout
+
+
+def project(*images):
+    check(len(images) in (1, 2), 'invalid_image_count')
+    packets = [payload(image) for image in images]
+    packet = b''.join(item[0] for item in packets)
+    mode = '--inspect' if len(images) == 1 else '--compare'
+    result = json.loads(probe(mode, packet))
     check(type(result) is list and len(result) == len(images), 'invalid_projection')
     for view, (_, balances) in zip(result, packets, strict=True):
         view['adventure'] = balances
@@ -274,7 +309,10 @@ def main():
         p.add_argument('source')
         if command == 'diff':
             p.add_argument('other')
-    args = parser.parse_args()
+    return report_command(parser.parse_args(), execute)
+
+
+def report_command(args, action):
     report = dict(scenario=args.command, mode='offline_lab_copy', started=lab.utc(),
                   mod=lab.BUILD, game_build=lab.STEAM_BUILD, status='BLOCKED', reason=None,
                   battles=0, player_actions=0, host_actions=0, guest_actions=0, compared_turns=0,
@@ -282,7 +320,7 @@ def main():
     try:
         report['commit'] = subprocess.check_output(['git', '-C', lab.ROOT, 'rev-parse', 'HEAD'],
                                                    stderr=subprocess.DEVNULL, text=True).strip()
-        report.update(execute(args), status='PASS')
+        report.update(action(args), status='PASS')
     except lab.Stop as exc:
         report.update(reason=str(exc), status=exc.status)
     except (OSError, UnicodeError, sqlite3.Error, ValueError, TypeError, KeyError,

@@ -37,6 +37,27 @@ python -B tools/automation/save_lab.py diff $copies[0] $copies[1]
 - `cat` 为单份快照中的顺序号，`ref` 只在一次调用内按猫的持久身份匹配。`variant` 在同一次比较中按完整装备字节去重，包括次数和磨损。不同调用的序号不能互用。未解出的可选属性为 `null`。
 - 差异包含资源、可选路线、允许的进度标记、装备与库存变化，也统计各表增删改的行数。未解码的 NPC 或解锁记录只报告是否变化。输出只在本机使用，不提交原始 JSON、存档或预检日志。退出码 0 表示离线结构检查成功，1 表示验证失败，2 表示来源或格式阻塞。不能据此推断游戏可以成功加载或联机。
 
+### 独立住宅模板
+
+`save_templates.py` 不会部署模板。先用 `save_lab.py inspect` 确认来源为住宅，按该快照的 `cat` 编号选两只合格猫。以下示例只固定组合。编号不适用于其他存档或实机命令。
+
+```powershell
+'{"pair":[1,2]}' | python -B tools/automation/save_templates.py create $copies[0]
+$templates = (python -B tools/automation/save_templates.py list | ConvertFrom-Json).templates
+python -B tools/automation/save_templates.py verify $templates[0]
+python -B tools/automation/save_lab.py inspect $templates[0]
+```
+
+| 配方字段 | 可选操作 |
+| --- | --- |
+| `pair` | 必填。两个互不相同的合格猫编号，起始值 1。组合写入配方，不删除其他猫或提前装箱 |
+| `gold`、`food` | 整数目标值，从 0 到来源原值。省略保留原值 |
+| `pack`、`unpack` | 从原仓库移入背包、从原背包移入仓库的序号数组，均从 1 开始。不得重复或移动任务物品 |
+| `swap_worn` | 交换两猫同一已占用槽位。传槽号数组，头、脸、颈、武器、饰品对应 0 至 4 |
+| `unequip` | 卸下选中猫的非任务装备并移入仓库，例如 `[{"cat":1,"slot":2}]`。不能重复操作同一槽 |
+
+生成过程检查背包上限和仓库容量、装备字节守恒、还原穿戴后的猫档、未指定数据库行及原有出发检查。新目录 `build/test-results/template-*/` 保留独立来源、候选住宅与配方。原目录不必继续存在。`verify` 使用独立来源重新生成并逐字节核对候选。模板摘要只用于检查本机文件一致性，不可据此信任外来包。禁止上传这些文件或将其覆盖到正式档。离线 PASS 只表示结构和来源检查通过。原版对穿戴、加载、出发的实际判定仍为 `NOT_RUN`。
+
 ## 两台电脑的 Steam 观察包
 
 ```powershell

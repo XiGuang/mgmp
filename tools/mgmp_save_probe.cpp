@@ -4,6 +4,7 @@
 #include "mgmp_expedition_store.h"
 #include "mgmp_lab_jobs.h"
 #include "json.hpp"
+#include <windows.h>
 #include <fcntl.h>
 #include <io.h>
 #include <cstdio>
@@ -108,6 +109,133 @@ struct Labels {
         return r;
     }
 };
+unsigned index_of(const Json& n,size_t maximum) {
+    require(n.is_number_unsigned() && n>=1 && n<=maximum,"invalid_index");
+    return n.get<unsigned>()-1;
+}
+
+void emit_block(const Bytes& v) {
+    const auto n=uint32_t(v.size());
+    require(std::fwrite(&n,1,sizeof n,stdout)==sizeof n && std::fwrite(v.data(),1,n,stdout)==n,
+            "write_error");
+}
+
+Bytes encode(const Items& items) {
+    Bytes b(4);
+    require(append_items(b,items),"invalid_inventory");
+    return b;
+}
+
+// Plans only redistribute existing v5 records. There is deliberately no
+// way to supply an item payload, a new identity, arbitrary SQL or a path.
+void derive() {
+    require(GetFileType(GetStdHandle(STD_OUTPUT_HANDLE))==FILE_TYPE_PIPE,"private_pipe_required");
+    const auto image=block();
+    Home h;
+    require(!check_solo(image) && !read_home(image,h),"home_required");
+    Items storage,bag;
+    require(read_items(block(),storage) && read_items(block(),bag),"invalid_inventory");
+    const auto raw=block(4096);
+    require(std::fgetc(stdin)==EOF && std::feof(stdin),"unexpected_data");
+    auto plan=Json::parse(raw,nullptr,false);
+    require(plan.is_object() && plan.size()==5,"invalid_plan");
+    for (auto field:{"pair","pack","unpack","swap_worn","unequip"})
+        require(plan.contains(field) && plan[field].is_array(),"invalid_plan");
+    const auto& ids=plan.at("pair");
+    require(ids.size()==2 && ids[0]!=ids[1],"invalid_pair");
+    Pair source;
+    Outfit worn[2],prior[2];
+    std::set<uint64_t> identities;
+    for (const auto& c:h.cats) require(c.info.identity && identities.insert(c.info.identity).second,
+                                     "duplicate_resident");
+    for (unsigned i=0;i<2;++i) {
+        source[i]=h.cats[index_of(ids[i],h.cats.size())].cat;
+        Details d;
+        require(describe(source[i].record,d,&worn[i]),"bad_resident");
+        prior[i]=worn[i];
+    }
+    using Stock=std::multiset<Bytes>;
+    auto stock=[&] {
+        Stock all;
+        for (const auto& cat:worn) for (const auto& item:cat)
+            if (!item.empty()) all.insert(item.bytes);
+        for (const auto* bucket:{&storage,&bag}) for (const auto& item:*bucket) all.insert(item.bytes);
+        return all;
+    };
+    auto original=stock();
+    auto take=[](Items& list,const Json& indices) {
+        std::set<unsigned> used;
+        Items moved,kept;
+        for (const auto& n:indices) {
+            unsigned i=index_of(n,list.size());
+            require(used.insert(i).second,"duplicate_item");
+            require(!list[i].quest(),"quest_item");
+            moved.push_back(list[i]);
+        }
+        for (unsigned i=0;i<list.size();++i) if (!used.count(i)) kept.push_back(list[i]);
+        list.swap(kept);
+        return moved;
+    };
+    // Both sets of indices refer to the original buckets.
+    const auto into_bag=take(storage,plan["pack"]),into_storage=take(bag,plan["unpack"]);
+    bag.insert(bag.end(),into_bag.begin(),into_bag.end());
+    storage.insert(storage.end(),into_storage.begin(),into_storage.end());
+    require(bag.size()<=32,"backpack_limit");
+    std::set<std::pair<unsigned,unsigned>> used;
+    auto reserve=[&](unsigned cat,const Json& n) {
+        require(n.is_number_unsigned() && n<5,"bad_slot");
+        const unsigned slot=n.get<unsigned>();
+        require(used.emplace(cat,slot).second,"duplicate_slot");
+        require(!worn[cat][slot].quest(),"quest_item");
+        return slot;
+    };
+    for (const auto& n:plan["swap_worn"]) {
+        const unsigned slot=reserve(0,n);
+        reserve(1,n);
+        require(!worn[0][slot].empty() && !worn[1][slot].empty(),"empty_slot");
+        std::swap(worn[0][slot],worn[1][slot]);
+    }
+    for (const auto& entry:plan["unequip"]) {
+        require(entry.is_object() && entry.size()==2 && entry.contains("cat") &&
+                entry.at("cat").is_number_unsigned() && entry.contains("slot"),"invalid_plan");
+        const auto& cat=entry.at("cat");
+        require(cat==ids[0] || cat==ids[1],"not_selected");
+        const auto i=unsigned(cat==ids[1]);
+        auto& item=worn[i][reserve(i,entry.at("slot"))];
+        require(!item.empty(),"empty_slot");
+        storage.push_back(item);
+        item=Item{"",Bytes{5,0,0,0,0}};
+    }
+    require(original==stock(),"inventory_changed");
+    Loadout kit;
+    kit.day=uint32_t(h.day);
+    kit.cats=source;
+    kit.bag=bag;
+    for (unsigned i=0;i<2;++i) {
+        bool changed=false;
+        for (unsigned j=0;j<5;++j) changed|=prior[i][j].bytes!=worn[i][j].bytes;
+        if (!changed) continue;
+        const auto& before=source[i].record;
+        auto& after=kit.cats[i].record;
+        Bytes restored,raw_before,raw_restored;
+        Details d;
+        require(describe(before,d) && return_cat(before,before,worn[i],after) &&
+                return_cat(before,after,prior[i],restored) &&
+                preview_raw(before,d.identity,raw_before) && preview_raw(restored,d.identity,raw_restored) &&
+                raw_before==raw_restored,"outfit_roundtrip");
+    }
+    require(!verify_private_loadout(image,source,kit),"loadout_rejected");
+    // Only return the two selected records and buckets to the local parent
+    // process. It must match each original row and independently check the DB.
+    const auto stash=encode(storage),packed=encode(bag);
+    _setmode(_fileno(stdout),_O_BINARY);
+    emit_block(stash);
+    emit_block(packed);
+    for (unsigned i=0;i<2;++i) {
+        emit_block(source[i].record);
+        emit_block(kit.cats[i].record);
+    }
+}
 } // namespace
 
 int main(int argc,char** argv) {
@@ -115,6 +243,7 @@ int main(int argc,char** argv) {
     try {
         require(argc==2,"invalid_mode");
         const std::string_view mode=argv[1];
+        if (mode=="--derive") {derive();return 0;}
         require(mode=="--inspect" || mode=="--compare","invalid_mode");
         Labels labels;
         Json images=Json::array();
