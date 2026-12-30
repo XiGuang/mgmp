@@ -61,6 +61,23 @@ inline Json player(const Json& b) {
     }
     return result;
 }
+inline Json previous(const Json& b) {
+    if (flag(b,"observed") || !b.contains("previous")) return nullptr;
+    const auto& v=b.at("previous");
+    const auto id=digest(v,"battle_id"),turn=count(v,"turn"),total=count(v,"count"),
+               base=count(v,"player_base"),native=count(v,"native_applies");
+    if (id.is_null() || id=="0000000000000000" || turn.is_null() || total.is_null() ||
+        total==0 || total>254 || base.is_null() || native.is_null() || !v.contains("actions")) return nullptr;
+    const auto& a=v.at("actions");
+    const auto sent=count(a,"sent"),current=count(a,"applied");
+    if (sent.is_null() || current.is_null() || sent>current || base>current || count(a,"pending")!=0 ||
+        !a.contains("outstanding") || a.at("outstanding")!=false) return nullptr;
+    const auto decision=player(v),last=applied(v);
+    if ((current==base)!=decision.is_null() || (native==0)!=last.is_null()) return nullptr;
+    return {{"battle_id",id},{"turn",turn},{"count",total},{"player_base",base},
+            {"native_applies",native},{"last_apply",last},{"last_player",decision},
+            {"actions",{{"sent",sent},{"applied",current},{"pending",0},{"outstanding",false}}}};
+}
 inline Json rows(const Json& data,bool& complete) {
     auto list=data.find("actors");
     if (list==data.end() || !list->is_array() || list->empty() || list->size()>254) return nullptr;

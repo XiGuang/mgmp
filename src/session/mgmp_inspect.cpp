@@ -202,7 +202,8 @@ Json snapshot() {
     if (t.stage()!=Stage::Off && session_native_box()) party(out);
     const bool accepts=out["scene_controllable"]==true && !savefile_switching();
     out["prep"]=prep_snapshot(out["scene"].get_ref<const std::string&>(),accepts);
-    out["battle"]=battle_snapshot(battle,out["scene"]=="Battle" && accepts,GetTickCount64());
+    out["battle"]=battle_snapshot(battle,out["scene"]=="Battle" && accepts,GetTickCount64(),
+                                  out["scene"]=="Map" && accepts);
     out["map"]=map_snapshot(out["scene"]=="Map" && accepts,
                             battle || out["scene"]=="WorldEvent" || out["scene"]=="Shop",GetTickCount64());
 #ifdef MGMP_GEAR_EVIDENCE

@@ -593,6 +593,41 @@ class LiveReader(unittest.TestCase):
         self.drive(p, 'scene halted')
         self.assertNotIn('last_player', self.query(p, 'snapshot')['state']['battle'])
 
+    def test_map_retains_only_confirmed_previous_battle_values(self):
+        p, _ = self.server('solo')
+        for initial in ('network', 'battle'):
+            self.drive(p, 'scene '+initial)
+            self.drive(p, 'scene return-map')
+            self.assertNotIn('previous', self.query(p, 'snapshot')['state']['battle'])
+        self.drive(p, 'scene network')
+        self.drive(p, 'scene firstturn')
+        self.drive(p, 'scene peerchoice')
+        self.drive(p, 'scene reaction')
+        active = self.query(p, 'snapshot')['state']['battle']
+        self.drive(p, 'scene return-map')
+        v = self.query(p, 'map inspect')['state']['battle']
+        self.assertFalse(v['observed'])
+        previous = v['previous']
+        self.assertEqual(set(previous), {'battle_id', 'turn', 'count', 'actions', 'native_applies',
+                                         'player_base', 'last_apply', 'last_player'})
+        self.assertEqual(previous['last_player'], active['last_player'])
+        self.assertEqual(previous['last_apply']['target'], [9, 1])
+        self.assertEqual(previous['last_player']['target'], [3, 2])
+        self.assertEqual(self.query(p, 'game status')['state']['battle'], v)
+        self.query(p, 'battle actions', False)
+        self.drive(p, 'scene newnode')
+        self.assertNotIn('previous', self.query(p, 'game status')['state']['battle'])
+
+    def test_bad_or_partial_battle_cannot_be_recovered_as_complete(self):
+        p, _ = self.server('solo')
+        for bad in ('halted', 'changedchoice', 'unmeasured', 'newnode'):
+            with self.subTest(case=bad):
+                self.drive(p, 'scene network')
+                self.drive(p, 'scene firstturn')
+                self.drive(p, 'scene '+bad)
+                self.drive(p, 'scene return-map')
+                self.assertNotIn('previous', self.query(p, 'snapshot')['state']['battle'])
+
     def test_network_observer_fixture(self):
         p, _ = self.server('solo')
         self.drive(p, 'scene network')

@@ -450,6 +450,19 @@ class Receipts(PairFixture):
                 driver.verify_action(marker, expected)
         self.assertEqual(len(driver.battle_checks), 4)
         self.assertFalse(driver.frozen)
+        for game in (self.h, self.g):
+            self.drive(game, 'scene return-map')
+        points = driver.both('map inspect')
+        for side in paired.SIDES:
+            previous = points[side]['map']['previous']
+            self.assertEqual(previous['native_applies'], 3)
+            self.assertEqual(previous['actions']['applied'], 3)
+            self.assertEqual(previous['actions']['sent'], 3 if side == owner else 0)
+            self.assertEqual(previous['last_player']['skill'], dict(kind='spell', index=1))
+            self.assertEqual(previous['last_player']['owner'], owner)
+            self.assertNotIn('input', previous)
+            self.assertNotIn('poll_ms', json.dumps(previous))
+            self.assertNotIn('end_turn', json.dumps(previous))
 
     def test_host_receipts(self):
         self.check_abilities('host')

@@ -412,6 +412,10 @@ Json Station::shared_map(const Json& s,const Json& d) {
     Json point={{"observed",true},{"frame",map_sequence_},{"receipt",receipt},{"party",group},
             {"act",a},{"round",r["round"]},{"preference",r["preference"]},
             {"count",m["count"]},{"at",m["at"]},{"fingerprint",hash}};
+    if (s.contains("battle")) {
+        auto previous=battle::previous(s["battle"]);
+        if (!previous.is_null()) point["previous"]=std::move(previous);
+    }
     exits(point,m,d["nodes"]);
     return point;
 }
