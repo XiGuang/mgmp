@@ -179,11 +179,61 @@ def create(handle, recipe):
     return dict(template=name, plan=plan, changes=changes, scope='offline_structure', native_load='NOT_RUN')
 
 
-def verify(handle):
+def replay(handle):
     meta, (before, actual) = saves.read_package(handle)
     expected, plan, changes = derive(before, meta['plan'])
     check(expected == actual and plan == meta['plan'], 'template_replay_mismatch', 'FAIL')
+    return actual, plan, changes
+
+
+def verify(handle):
+    _, plan, changes = replay(handle)
     return dict(template=handle, plan=plan, changes=changes, scope='offline_replay', native_load='NOT_RUN')
+
+
+ACTS = ('alley', 'desert', 'lab')
+PREFERENCES = ('normal', 'hard', 'crazy', 'impossible')
+
+
+def exchange(mode, request, *images):
+    blocks = [json.dumps(request, separators=(',', ':')).encode('ascii'), *images]
+    packet = b''.join(struct.pack('<I', len(b))+b for b in blocks)
+    return json.loads(saves.probe(mode, packet))
+
+
+def launch(home, checkpoint):
+    before, after = saves.project(home, checkpoint)
+    check(before['phase'] == 'home' and after['phase'] == 'adventure' and len(after['cats']) == 2,
+          'private_start_required')
+    handles = {c['ref']: c['cat'] for c in before['cats']}
+    check(all(c['ref'] in handles for c in after['cats']), 'unknown_departing_cat')
+    pair = [handles[c['ref']] for c in after['cats']]
+    evidence = exchange('--launch', dict(host=pair), home, checkpoint)
+    return dict(scope='offline_private_launch', pair=pair, **evidence)
+
+
+def pair(host, guest, act='alley', preference='normal', starts=None):
+    check(host != guest, 'two_templates_required')
+    check(act in ACTS and preference in PREFERENCES, 'invalid_choice')
+    a, h, _ = replay(host)
+    b, g, _ = replay(guest)
+    views = saves.project(a, b)
+    common = [name for name in ACTS if all(name in v['routes'] for v in views)]
+    check(sum(len(v['inventory']['backpack']) for v in views) <= 32, 'combined_backpack_limit')
+    request = dict(host=h['pair'], guest=g['pair'], act=ACTS.index(act)+1,
+                   difficulty=PREFERENCES.index(preference))
+    if starts is None:
+        starts = (b'', b'')
+    else:
+        check(len(starts) == 2 and all(starts), 'incomplete_starts')
+    r = exchange('--pair', request, a, starts[0], b, starts[1])
+    mask = r.pop('common_mask')
+    check(common == [name for i, name in enumerate(ACTS) if mask & (1 << i)]
+          and r['verified_cats'] == 4 and r['owners'] == [2, 2] and r['round'] > 0
+          and r['joint_launch'] is bool(starts[0]), 'pair_receipt_changed', 'FAIL')
+    return dict(scope='offline_joint_launch' if starts[0] else 'offline_box_vote',
+                common=common, act=act, preference=preference, native_load='NOT_RUN',
+                settlement='NOT_RUN', **r)
 
 
 def packages():
@@ -197,6 +247,11 @@ def packages():
 
 
 def execute(args):
+    if args.command == 'launch':
+        return launch(saves.read_source(args.home)[0], saves.read_source(args.checkpoint)[0])
+    if args.command == 'pair':
+        starts = [saves.read_source(h)[0] for h in args.starts] if args.starts else None
+        return pair(args.host, args.guest, args.act, args.preference, starts)
     if args.command == 'verify':
         return verify(args.source)
     if args.command == 'list':
@@ -213,6 +268,15 @@ def main():
     sub.add_parser('list')
     sub.add_parser('create', help='read the recipe from stdin').add_argument('source')
     sub.add_parser('verify').add_argument('source')
+    start = sub.add_parser('launch')
+    start.add_argument('home')
+    start.add_argument('checkpoint')
+    both = sub.add_parser('pair')
+    both.add_argument('host')
+    both.add_argument('guest')
+    both.add_argument('--act', choices=ACTS, default='alley')
+    both.add_argument('--preference', choices=PREFERENCES, default='normal')
+    both.add_argument('--starts', nargs=2, metavar=('HOST_LAUNCH', 'GUEST_LAUNCH'))
     return saves.report_command(parser.parse_args(), execute)
 
 

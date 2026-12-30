@@ -205,7 +205,7 @@ def payload(image):
 
 
 def probe(mode, packet):
-    check(mode in ('--inspect', '--compare', '--derive'), 'unsupported_probe')
+    check(mode in ('--inspect', '--compare', '--derive', '--launch', '--pair'), 'unsupported_probe')
     check(PROBE.is_file(), 'build_save_probe')
     plain(PROBE)
     run = subprocess.run([PROBE, mode], input=packet, capture_output=True, timeout=15)
@@ -215,7 +215,11 @@ def probe(mode, packet):
                  'invalid_adventure', 'invalid_inventory', 'invalid_flag_value', 'bad_resident', 'invalid_flags',
                  'invalid_index', 'duplicate_item', 'quest_item', 'backpack_limit', 'invalid_pair',
                  'bad_slot', 'duplicate_slot', 'empty_slot', 'not_selected', 'outfit_roundtrip',
-                 'loadout_rejected', 'inventory_changed')
+                 'loadout_rejected', 'inventory_changed', 'selection_changed', 'private_launch_rejected',
+                 'box_exchange_failed', 'route_exchange_failed', 'box_selection_failed', 'overlapping_cats',
+                 'roster_changed', 'owner_changed', 'box_ready_failed', 'ready_unconfirmed', 'route_unavailable',
+                 'route_not_agreed', 'actual_route_changed', 'loadout_prepare_failed', 'joint_launch_rejected',
+                 'joint_inspection_failed', 'incomplete_starts')
         raise lab.Stop(reason if reason in known else 'probe_failed')
     return run.stdout
 

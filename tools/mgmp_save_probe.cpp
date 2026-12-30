@@ -3,6 +3,7 @@
 // label two images consistently without exporting cat names or identities.
 #include "mgmp_expedition_store.h"
 #include "mgmp_lab_jobs.h"
+#include "mgmp_save_pair.h"
 #include "json.hpp"
 #include <windows.h>
 #include <fcntl.h>
@@ -236,6 +237,40 @@ void derive() {
         emit_block(kit.cats[i].record);
     }
 }
+Json rehearse(bool single) {
+    auto raw=block(1024);
+    const auto request=Json::parse(raw,nullptr,false);
+    require(request.is_object(),"invalid_plan");
+    auto selection=[&](const char* side) {
+        require(request.contains(side) && request[side].is_array() && request[side].size()==2,
+                "invalid_pair");
+        return std::array<unsigned,2>{index_of(request[side][0],4096),index_of(request[side][1],4096)};
+    };
+    save_pair::Peer host,guest;
+    host.begin(block(),selection("host"),false);
+    const auto first=block();
+    Json report;
+    if (single) {
+        require(request.size()==1 && !first.empty(),"invalid_plan");
+        host.departure(first);
+        report={{"verified_cats",2},{"bag",host.kit.bag.size()}};
+    } else {
+        require(request.size()==4 && request.contains("act") && request.contains("difficulty") &&
+                request["difficulty"].is_number_unsigned() && request["difficulty"]<=3,"invalid_plan");
+        const auto act=uint8_t(index_of(request["act"],3)+1);
+        guest.begin(block(),selection("guest"),true);
+        const auto second=block();
+        require(first.empty()==second.empty(),"incomplete_starts");
+        save_pair::agree(host,guest,act,request["difficulty"].get<uint8_t>());
+        report={{"verified_cats",4},{"owners",{2,2}},{"common_mask",host.mask & guest.mask},
+                {"day_mismatch",host.trip.home().day!=guest.trip.home().day},
+                {"normal_only",host.mask==1 || guest.mask==1},{"round",host.vote.view().round},
+                {"joint_launch",!first.empty()}};
+        if (!first.empty()) report["shared_bag"]=save_pair::replay(host,guest,first,second);
+    }
+    require(std::fgetc(stdin)==EOF && std::feof(stdin),"unexpected_data");
+    return report;
+}
 } // namespace
 
 int main(int argc,char** argv) {
@@ -243,6 +278,10 @@ int main(int argc,char** argv) {
     try {
         require(argc==2,"invalid_mode");
         const std::string_view mode=argv[1];
+        if (mode=="--pair" || mode=="--launch") {
+            const auto out=rehearse(mode=="--launch").dump();
+            return std::fputs(out.c_str(),stdout)==EOF?1:0;
+        }
         if (mode=="--derive") {derive();return 0;}
         require(mode=="--inspect" || mode=="--compare","invalid_mode");
         Labels labels;
@@ -254,6 +293,7 @@ int main(int argc,char** argv) {
         require(out.size()<=16*1024*1024,"oversized_projection");
         return std::fputs(out.c_str(),stdout)==EOF?1:0;
     } catch (const Error& e) { std::fputs(e.reason,stderr); }
+      catch (const save_pair::Error& e) { std::fputs(e.reason,stderr); }
       catch (...) { std::fputs("probe_error",stderr); }
     return 1;
 }

@@ -263,6 +263,63 @@ class Saves(unittest.TestCase):
         with self.assertRaisesRegex(lab.Stop, 'duplicate_field'):
             json.loads('{"pair":[1,2],"pair":[2,1]}', object_pairs_hook=saves.unique)
 
+    def package(self, data, plan=None):
+        self.file.write_bytes(data)
+        return templates.create(self.handle, plan or dict(pair=[1, 2]))['template']
+
+    def test_different_homes_agree_only_on_overlapping_routes(self):
+        host = self.package(self.original)
+        guest = self.package(image('guest'))
+        for a, b in [(host, guest), (guest, host)]:
+            r = templates.pair(a, b)
+            self.assertEqual(r['scope'], 'offline_box_vote')
+            self.assertEqual(r['verified_cats'], 4)
+            self.assertEqual(r['owners'], [2, 2])
+            self.assertTrue(r['day_mismatch'] and r['normal_only'])
+            self.assertEqual(r['common'], ['alley'])
+            self.assertFalse(r['joint_launch'])
+            for choice in [dict(act='desert'), dict(preference='hard')]:
+                with self.assertRaisesRegex(lab.Stop, 'route_unavailable'):
+                    templates.pair(a, b, **choice)
+        extra = altered(image('guest'), "UPDATE properties SET data=1 WHERE key='mapflag_DesertUnlocked'")
+        result = templates.pair(host, self.package(extra), 'desert', 'hard')
+        self.assertFalse(result['normal_only'])
+        self.assertEqual(result['common'], ['alley', 'desert'])
+        self.assertEqual(result['preference'], 'hard')
+
+    def test_two_historical_starts_require_independent_identity_and_original_inventory(self):
+        host = self.package(self.original)
+        guest = self.package(image('guest'))
+        a, b = image('adventure'), image('guest-start')
+        self.assertEqual(templates.launch(self.original, a)['pair'], [2, 1])
+        with self.assertRaisesRegex(lab.Stop, 'unknown_departing_cat'):
+            templates.launch(self.original, b)
+        r = templates.pair(host, guest, starts=[a, b])
+        self.assertEqual(r['scope'], 'offline_joint_launch')
+        self.assertEqual(r['shared_bag'], 2)
+        self.assertTrue(r['joint_launch'])
+        self.assertEqual(r['native_load'], 'NOT_RUN')
+        self.assertEqual(r['settlement'], 'NOT_RUN')
+        self.assertTrue(templates.pair(guest, host, starts=[b, a])['joint_launch'])
+        for starts, reason in [([a, a], 'private_launch_rejected'), ([b, a], 'private_launch_rejected'),
+                               ([a, image('guest-other')], 'actual_route_changed'),
+                               ([image('extra-item'), b], 'loadout_rejected'), ([a], 'incomplete_starts')]:
+            with self.subTest(reason=reason), self.assertRaisesRegex(lab.Stop, reason):
+                templates.pair(host, guest, starts=starts)
+
+    def test_duplicate_and_combined_bag_limits(self):
+        host = self.package(self.original)
+        with self.assertRaisesRegex(lab.Stop, 'two_templates_required'):
+            templates.pair(host, host)
+        with self.assertRaisesRegex(lab.Stop, 'overlapping_cats'):
+            templates.pair(host, self.package(self.original, dict(pair=[2, 1])))
+        with saves.database(self.original) as db:
+            item = saves.data_file(db, 'inventory_backpack')[4:]
+        full = altered(image('guest'), "UPDATE files SET data=? WHERE key='inventory_backpack'",
+                       ((32).to_bytes(4, 'little')+item*32,))
+        with self.assertRaisesRegex(lab.Stop, 'combined_backpack_limit'):
+            templates.pair(host, self.package(full))
+
     def test_probe_is_framed_and_bounded(self):
         packet, _ = saves.payload(self.original)
         for content in (b'', packet[:-1], packet+b'x', b'\xff'*4):

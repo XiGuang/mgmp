@@ -27,12 +27,15 @@ int main(int argc,char** argv) {
         auto item=gear("Quest");
         item.bytes[item.bytes.size()-2]=1;
         db.file("inventory_storage",bucket({item}));
-    } else if (mode=="guest") {
-        db.put_cat(1,cat(301,7,1,0,"Shield"));
-        db.put_cat(2,cat(302,7));
+    } else if (mode=="guest" || mode=="guest-start" || mode=="guest-other") {
+        db.set("current_day",90);
+        db.put_cat(1,cat(301,87,1,0,"Shield"));
+        db.put_cat(2,cat(302,87));
         db.set("mapflag_DesertUnlocked",0);
-    } else if (mode=="adventure") {
+        if (mode!="guest") private_scene(db,true,mode=="guest-start"?"alley":"desert");
+    } else if (mode=="adventure" || mode=="extra-item") {
         private_scene(db,false,"alley");
+        if (mode=="extra-item") db.file("inventory_backpack",bucket({gear("Unowned")}));
     } else if (mode!="home") return 1;
     _setmode(_fileno(stdout),_O_BINARY);
     const auto image=db.bytes();

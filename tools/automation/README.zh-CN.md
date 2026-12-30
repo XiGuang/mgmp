@@ -58,6 +58,20 @@ python -B tools/automation/save_lab.py inspect $templates[0]
 
 生成过程检查背包上限和仓库容量、装备字节守恒、还原穿戴后的猫档、未指定数据库行及原有出发检查。新目录 `build/test-results/template-*/` 保留独立来源、候选住宅与配方。原目录不必继续存在。`verify` 使用独立来源重新生成并逐字节核对候选。模板摘要只用于检查本机文件一致性，不可据此信任外来包。禁止上传这些文件或将其覆盖到正式档。离线 PASS 只表示结构和来源检查通过。原版对穿戴、加载、出发的实际判定仍为 `NOT_RUN`。
 
+### 离线双端预检
+
+用 `save_templates.py list` 查看模板编号，选择两份不同模板。下列示例中的 `$home` 与 `$start` 是历史住宅、出发后检查点的本机副本编号。
+
+```powershell
+python -B tools/automation/save_templates.py pair $templates[0] $templates[1] --act alley --preference normal
+python -B tools/automation/save_templates.py launch $home $start
+python -B tools/automation/save_templates.py pair $templates[0] $templates[1] --starts $hostStart $guestStart
+```
+
+- `pair` 分别重放模板，通过现有的装箱和路线协议，在进程内编码和解码双方消息，检查各端所见的两只本地猫和两只来访猫。四个持久身份必须互不重叠。两份住宅的初始背包合计不超过 32 件。仅一方可选的章节或难度会被拒绝。实际难度仍需原版证据。
+- `launch` 只核对一份已有的原版双猫起点和候选住宅，按身份找到猫后使用模组的出发与物品来源检查。它不会发起冒险。
+- `pair --starts` 还要求双方各自的出发存档可与模板匹配，在内存中复核共同地图、背包及四猫归属。没有对应的两个起点时只运行 `pair`。输出区分 `offline_box_vote`、`offline_private_launch`、`offline_joint_launch`。所有模式均不能证明网络传输、原版加载、战斗或结算通过。
+
 ## 两台电脑的 Steam 观察包
 
 ```powershell
