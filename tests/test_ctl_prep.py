@@ -55,6 +55,38 @@ class Preparation(unittest.TestCase):
         self.assertEqual(json.loads(r.stdout)['reason'], 'invalid_request')
         self.assertIsNone(self.query(p, "prep inspect")["data"]["entries"][0]["assigned_to"])
 
+    def test_launch_requires_observed_class_confirmation_and_fresh_edge(self):
+        for profile, result, reason in [
+            ("control", "success", "native_start_returned"),
+            ("control-launch-act", "success", "chapter_page_observed"),
+            ("control-launch-repeat", "failed", "multiple_starts"),
+            ("control-launch-prompt", "failed", "unexpected_prompt"),
+            ("control-launch-ignore", "timeout", "deadline"),
+        ]:
+            with self.subTest(profile=profile):
+                p, _ = self.server(profile)
+                self.pack(p)
+                self.control(p, 5, "adventure prepare")
+                self.control(p, 6, "adventure launch", "refused")
+                self.control(p, 7, "class select", cat=1, job="Fighter")
+                self.control(p, 8, "prep focus", cat=2)
+                self.control(p, 9, "class select", cat=2, job="Medic")
+                self.control(p, 10, "class confirm")
+                self.control(p, 11, "adventure launch", "refused", act="alley")
+                r = self.control(p, 11, "adventure launch", result, timeout_ms=600)
+                self.assertEqual(r["reason"], reason)
+                self.assertTrue(r["dispatched"])
+                self.assertTrue(self.control(p, 11, "adventure launch", result)["replayed"])
+                self.control(p, 12, "adventure launch", "refused")
+                state = self.query(p, "status")["state"]
+                if profile == "control":
+                    self.assertEqual(state["scene"], "Map")
+                    self.assertEqual(state["last_start"]["sequence"], 1)
+                    self.assertIn("after_ms", state["last_start"])
+                if profile == "control-launch-act":
+                    self.assertEqual(state["scene"], "ActSelection")
+                    self.assertNotIn("last_start", state)
+
     def test_classes_and_focus(self):
         p = self.prepared()
         choose = dict(cat=1, job="Fighter")

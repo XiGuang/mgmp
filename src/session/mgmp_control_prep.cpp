@@ -83,6 +83,9 @@ const char* plan_prep(const PrepParty& p,Op op,const Arguments& args,PrepPlan& s
         if (state.focus==args.cat) return "already_focused";
         if (v.index==INT32_MAX) return "prep_index_limit";
         binding="selector_2"; // next, +1 modulo the two verified residents
+    } else if (op==Op::Launch) {
+        if (v.classes) return "wrong_prep_page";
+        binding="storage_1";
     } else if (!v.classes) return "wrong_prep_page";
     else if (op==Op::ClassConfirm) {
         if (!state.jobs[0] || !state.jobs[1]) return "unassigned_class";

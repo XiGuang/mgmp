@@ -96,6 +96,7 @@ bool departure(Op op,Departure& out,bool prompt=false) {
            box.local().cats[0].key==keys[0] && box.local().cats[1].key==keys[1];
 }
 PrepParty prepared;
+bool storage_confirmed=false;
 bool owns_prep() {
     if (!prepared.valid() || !hooks_is_live(T_ButtonUpdate)) return false;
     const auto& trip=expedition::trip();
@@ -116,6 +117,7 @@ bool permitted(Op op) {
     if (!enabled() || !redirect_ready() || session_request_pending()) return false;
     if (op==Op::Play || op==Op::LoadLab)
         return solo() && !savefile_local_selected() && page()==(op==Op::Play?Page::Menu:Page::Picker);
+    if (op==Op::Launch && (!storage_confirmed || !hooks_is_live(T_StartAdventureCb))) return false;
     if (prep_op(op)) return page()==Page::Prep && !leave_scene_attached("YesNoPrompt") && owns_prep();
     if (page()!=Page::Home) return false;
 #ifdef MGMP_LAB_PAIR
@@ -152,6 +154,7 @@ struct Result {
     Departure departure{};
     PrepParty party{};
     PrepPlan plan{};
+    unsigned starts=0;
     bool dispatched=false,confirmed=false;
     const char* status=nullptr;
     const char* reason=nullptr;
@@ -242,6 +245,7 @@ void start(Op op,const Arguments& args) {
     PrepPlan plan;
     if (depart_op(op)) {
         prepared={};
+        storage_confirmed=false;
         party=capture_party(d.a,d.b,d.run,d.roster);
     }
     if (prep_op(op)) {
@@ -255,6 +259,7 @@ void start(Op op,const Arguments& args) {
             latest.departure=d;
             latest.party=party;
             latest.plan=plan;
+            if (op==Op::Launch) latest.starts=inspect::start_progress().count;
             armed.store(op);
             return;
         }
@@ -316,6 +321,22 @@ void advance() {
             else if (v.phase==RoutePhase::Agreed) finish("success","route_agreed");
             break;
         }
+        case Op::Launch: {
+            if (prepared.run && (!session_ready() || expedition::trip().id()!=prepared.run ||
+                expedition::trip().stage()==expedition::Stage::Aborted))
+                return finish("failed","roster_or_session_changed");
+            const auto edge=inspect::start_progress();
+            if (edge.count!=r.starts) {
+                if (edge.count!=r.starts+1) return finish("failed","multiple_starts");
+                if (edge.returned) finish("success","native_start_returned");
+                break;
+            }
+            if (page()==Page::Prompt) return finish("failed","unexpected_prompt");
+            if (page()==Page::Prep && owns_prep())
+                for (const auto& s:inspect::scenes()) if (s.controllable && s.name=="ActSelection")
+                    return finish("success","chapter_page_observed");
+            break;
+        }
         case Op::PrepFocus:
         case Op::ClassSelect:
         case Op::ClassConfirm:
@@ -323,9 +344,11 @@ void advance() {
                 expedition::trip().stage()==expedition::Stage::Aborted))
                 finish("failed","roster_or_session_changed");
             else if (page()==Page::Prompt) finish("failed","unexpected_prompt");
-            else if (permitted(r.op) && observed_prep(prepared,r.op,r.args,r.plan))
+            else if (permitted(r.op) && observed_prep(prepared,r.op,r.args,r.plan)) {
+                if (r.op==Op::ClassConfirm) storage_confirmed=true;
                 finish("success",r.op==Op::ClassSelect?"class_observed":
                        r.op==Op::PrepFocus?"focus_observed":"storage_observed");
+            }
             break;
         case Op::Prepare:
             if (!solo()) finish("failed","scene_or_profile_changed");
@@ -498,7 +521,7 @@ void button_updated(void* button) {
     if (button && prep_op(op)) {
         try {
             if (!inspect::prep::candidate(button,op==Op::ClassSelect?"class_tag":
-                    op==Op::PrepFocus?"selector_2":"chooser_1")) return;
+                    op==Op::PrepFocus?"selector_2":op==Op::Launch?"storage_1":"chooser_1")) return;
             Result r;
             {Lock lock;r=latest;}
             if (r.op!=op || r.status || r.dispatched) return;
@@ -513,7 +536,13 @@ void button_updated(void* button) {
             // Mirror the native press handler's call only for a press-bound
             // tag with no additional press callback. Button::Click itself
             // rechecks input ownership, scene, state, mode and cooldown.
-            if (claim(op,r.id)) click(button,target.press);
+            if (op==Op::Launch && inspect::start_progress().count!=r.starts)
+                return finish("refused","prep_changed");
+            if (claim(op,r.id)) {
+                // An ambiguous result must not permit another departure click.
+                if (op==Op::Launch) storage_confirmed=false;
+                click(button,target.press);
+            }
         } catch (...) {finish("failed","control_error");}
         return;
     }

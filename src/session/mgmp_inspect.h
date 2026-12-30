@@ -8,6 +8,8 @@ namespace inspect {
 struct Scene { std::string name; bool suspended; bool controllable=false; };
 std::vector<Scene> scenes();
 void start_edge(bool before) noexcept;
+struct StartProgress {unsigned count;bool returned;};
+StartProgress start_progress() noexcept;
 void map_updated(const void* map,const void* entering=nullptr) noexcept;
 struct Departure {
     expedition::RouteView vote{};

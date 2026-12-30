@@ -57,6 +57,7 @@ void place(void* target,void* actor) {
 void scene(const char*,bool,bool);
 extern void (*prep_click_in_fixture)(void*,bool);
 static void** prep_controls=nullptr;
+bool storage_clicked=false;
 void tick_prep_fixture() {
     if (prep_controls) for (size_t i=0;i<4;++i) {
         control::button_updated(prep_controls[i]);
@@ -98,6 +99,7 @@ bool prep_scene(const std::string& mode) {
             put(selector,kCatSelector_CurrentCat,selected_cat);
             put(controller,warehouse?kInvScreen2_CurrentCat:kClassChooser_CurrentCat,selected_cat);
         } else if (b==buttons[3] && !warehouse) prep_scene("prep-control-items");
+        else if (b==buttons[3] && !storage_clicked) storage_clicked=true;
         else std::abort();
     };
     std::memset(buckets,0,sizeof buckets);

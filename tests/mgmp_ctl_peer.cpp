@@ -34,6 +34,7 @@ void scene(const char*,bool,bool);
 bool battle_scene(const std::string&);
 bool prep_scene(const std::string&);
 void tick_prep_fixture();
+extern bool storage_clicked;
 void poll_battle_fixture();
 #ifdef MGMP_LAB_PAIR
 void lab_callbacks();
@@ -95,8 +96,8 @@ struct Sim {
     std::string actual;
 #ifdef MGMP_OBSERVER_FIXTURE
     enum class UI { None, Menu, Picker, House, Prompt, Classes } page=UI::None;
-    std::string popup;
-    bool disabled_play=false,disabled_depart=false;
+    std::string popup,launch_mode;
+    bool disabled_play=false,disabled_depart=false,map_sample=false;
     inline static unsigned plays=0,loads=0;
     void control_tick() {
         control::tick();
@@ -169,7 +170,26 @@ struct Sim {
                 CHECK(prep_scene("prep-control"));
             }
             expected_button=nullptr;
-        } else if (page==UI::Classes) tick_prep_fixture();
+        } else if (page==UI::Classes) {
+            tick_prep_fixture();
+            if (!storage_clicked) return;
+            page=UI::None;
+            if (launch_mode=="control-launch-ignore") return;
+            if (launch_mode=="control-launch-act") return scene("ActSelection",false,false);
+            if (launch_mode=="control-launch-prompt") return scene("YesNoPrompt",false,false);
+            if (session_ready()) {
+                CHECK(agreed.run && agreed.act);
+                launch(agreed.act);
+            } else {
+                inspect::start_edge(true);
+                CHECK(battle_scene("stationary"));
+                inspect::start_edge(false);
+                if (launch_mode=="control-launch-repeat") {
+                    inspect::start_edge(true);
+                    inspect::start_edge(false);
+                }
+            }
+        }
     }
 #endif
 
@@ -201,6 +221,7 @@ struct Sim {
         if (profile.rfind("control",0)==0) {
             if (profile=="control-resources") std::ofstream(root/"resources.gpak")<<"different test index";
             init_box_fixture(profile);
+            launch_mode=profile;
             page=UI::Menu;
             port=port?port:available_port();
             cfg["net"]["port"]=port;
@@ -277,6 +298,10 @@ struct Sim {
 #ifdef MGMP_OBSERVER_FIXTURE
 #ifdef MGMP_LAB_PAIR
         if (config().pair_station) lab_callbacks();
+        if (storage_clicked && started && trip().stage()==Stage::Adventure && !map_sample) {
+            CHECK(battle_scene("stationary"));
+            map_sample=true;
+        }
 #endif
         poll_battle_fixture();
         inspect::tick();

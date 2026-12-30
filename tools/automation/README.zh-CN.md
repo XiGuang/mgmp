@@ -101,6 +101,7 @@ python tools/automation/lab.py box
 python tools/automation/lab.py prep
 python tools/automation/lab.py prep-view
 python tools/automation/lab.py classes
+python tools/automation/lab.py launch
 ```
 
 - 每条实机命令独立运行，使用全新预检、独立配置、本轮随机密钥和一份已验证的测试副本。进入选档前检查主菜单自身的暂停和输入限制，启动时可能同时存在 Tutorial、Cutscene 和 PauseMenu。脚本通过原版 Play 按钮进入选档，只允许 1 号测试副本，经游戏已有的镜像重定向进入住宅。确认可读的测试住宅后返回猫咪数量。箱子尚未观察到时 `box_observed=false`，不能据此断言箱子为空。
@@ -109,6 +110,7 @@ python tools/automation/lab.py classes
 - `prep` 单端装入两只猫后点击原版出发按钮，若出现可验证的两猫出发确认则处理一次。读到可操作的原版整备页才算成功。报告中的 `dispatched_actions` 记录已发起的玩家操作，`player_actions` 仅计结果已核实的操作。确认按钮单独计数。
 - `prep-view` 在单端进入职业页后要求至少两次观察一致，核对实际队伍、本地焦点和每项已分配职业，并至少一个职业按钮显示就绪。只记录数量及已识别按钮的就绪数。该场景不点选职业。
 - `classes` 只选择两只可用的无职业猫，在原版职业栏依次选择战士 `Fighter` 和医师 `Medic`。需要切换时使用原版选择器，逐步核验实际职业分配。进入仓库并读到稳定的两猫名单、焦点和非空物品列表后停止。缺少合适的猫或职业时会报告阻塞。
+- `launch` 重复上述流程，在仓库不额外分配装备，点击一次原版继续按钮。按观察到的结果将 `launch_checkpoint` 记为 `ActSelection` 或 `Map`。后一种情况要求仅有一次新回调返回和两个不同时间的静止地图样本。仅验证单端，遇到选章页停在该页。
 - 仅对脚本自己创建且仍符合进程、生成时间和模块路径检查的客户端发命令。遇到拒绝或超时立即停止发命令，正常关闭本轮客户端，核对正式档，撤下临时控制配置。只记录白名单场景和结果。完整原始文件保存在忽略目录。详见[控制协议](../MGMP-CTL.zh-CN.md#独立测试操作)。
 
 ## 一条命令到职业选择页

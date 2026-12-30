@@ -84,6 +84,7 @@ bool candidate(const void* button,const char* kind) {
     char raw[256]{};
     const auto name=native_lambda(handler,raw);
     if (!strcmp(kind,"selector_2")) return name.find("2>@?1??init@CatSelector@glaiel@@")==0;
+    if (!strcmp(kind,"storage_1")) return name.find("1>@?1??init@InventoryScreen2@glaiel@@")==0;
     if (!strcmp(kind,"chooser_1")) return name.find("1>@?1??init@ClassChooser@glaiel@@")==0;
     return !strcmp(kind,"class_tag") && name.find("1>@?1??init@ClassTagBox@glaiel@@")==0;
 }

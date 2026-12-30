@@ -261,6 +261,9 @@ struct Publisher {
 }
 // Retain only copied names and flags. This also works in solo lab play,
 // where the cooperative departure trace deliberately stays inactive.
+StartProgress start_progress() noexcept {
+    return {starts,before_start.tick!=0 && after_start.tick>=before_start.tick};
+}
 void start_edge(bool before) noexcept {
     if (!enabled()) return;
     if (before) { ++starts; before_start={}; after_start={}; }

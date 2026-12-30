@@ -204,6 +204,33 @@ class LabTests(unittest.TestCase):
             run.box(dict(state=dict(local=dict(ids=[])), data=dict(cats=[
                 dict(id=1, job="Mage"), dict(id=2, job="Colorless")])))
 
+    def test_native_launch_separates_chapter_ui_and_new_map_ticks(self):
+        run = object.__new__(lab.Lab)
+        run.report = dict(checks=[])
+        base = dict(role="solo", scene_controllable=True, connected=False, switching=False)
+        storage = dict(state=dict(base, scene="StorageItems"))
+        menu = dict(state=dict(base, scene="ActSelection"))
+        with patch.object(run, "read", return_value=storage), patch.object(run, "act", return_value=menu):
+            run.depart()
+            self.assertEqual(run.report["launch_checkpoint"], "ActSelection")
+            self.assertNotIn("start_callbacks", run.report)
+
+        def sample(ms, seq=1):
+            return dict(state=dict(base, scene="Map", last_start=dict(sequence=seq, after_ms=88),
+                                   map=dict(observed=True, marker_read=True, at=1, next=None, selected=None,
+                                            fingerprint="0123456789abcdef", count=14, sample_ms=ms)))
+
+        with patch.object(run, "read", side_effect=[storage, sample(100), sample(101)]) as read, \
+                patch.object(run, "act", return_value=sample(100)), patch.object(lab.time, "sleep"):
+            run.depart()
+            self.assertEqual(read.call_count, 3)
+            self.assertEqual(run.report["launch_checkpoint"], "Map")
+            self.assertEqual(run.report["map_nodes"], 14)
+            self.assertNotIn("0123456789abcdef", json.dumps(run.report))
+        with patch.object(run, "read", return_value=storage), patch.object(run, "act", return_value=sample(101, 2)):
+            with self.assertRaisesRegex(lab.Stop, "multiple_starts"):
+                run.depart()
+
     def test_positive_preflight_only(self):
         good = b"LAB     12345678\nVERIFIED   4 files"
         lab.verify_preflight(0, good)

@@ -31,7 +31,8 @@ BUILD = "P57-R1"
 STEAM_BUILD = "25143593"
 BOOT_NAMES = ("MainMenu", "SaveSelectionScreen", "House", "Map", "Battle", "Tutorial",
               "Cutscene", "PauseMenu", "YesNoPrompt", "ClassChooser", "StorageItems", "ActSelection")
-PREP_SCENARIOS = ("prep", "prep-view", "classes")
+CLASS_SCENARIOS = ("classes", "launch")
+PREP_SCENARIOS = ("prep", "prep-view", *CLASS_SCENARIOS)
 CONTROL_SCENARIOS = ("home", "listen", "box", *PREP_SCENARIOS)
 PREP_ERRORS = ("outside_prep", "prep_blocked", "prep_detached", "prep_controller_unavailable",
                "prep_focus_pending", "prep_roster_pending", "prep_roster_invalid", "prep_entries_unavailable", "prep_tag_unreadable",
@@ -49,6 +50,7 @@ OUTCOMES = ("picker_observed", "lab_home_observed", "loopback_listener", "connec
             "proposal_observed", "route_agreed", "route_changed", "stale_route", "wrong_role",
             "route_not_editable", "route_unavailable", "disconnected", "deadline", "precondition",
             "build_incompatible", "resources_incompatible", "handshake_refused", "scene_or_profile_changed",
+            "chapter_page_observed", "native_start_returned", "multiple_starts",
             "safety_gate", *PREP_ERRORS, "invalid_job", "prep_unavailable", "prep_party_changed",
             "prep_assignment_invalid", "not_local_cat", "already_focused", "prep_index_limit",
             "wrong_prep_page", "unassigned_class", "wrong_focus", "class_already_set",
@@ -467,7 +469,7 @@ class Lab:
         check(isinstance(initial, list), "box_unobserved", "INCONCLUSIVE")
         check(not initial, "box_already_in_use")
         self.mark("verified_empty_box")
-        if self.scenario == "classes":
+        if self.scenario in CLASS_SCENARIOS:
             keys = [c["id"] for c in home["data"]["cats"]
                     if not c.get("unavailable") and c.get("job") == "Colorless"]
             check(len(keys) >= 2, "need_two_colorless_residents")
@@ -566,6 +568,41 @@ class Lab:
         self.inspect_prep(cats, "StorageItems")
         self.mark("native_classes_to_storage")
 
+    def depart(self):
+        before = self.read("solo")["state"]
+        check(before["scene"] == "StorageItems" and before["scene_controllable"] and
+              not before["connected"] and not before["switching"] and not before.get("last_start"),
+              "storage_changed", "FAIL")
+        view = self.act("adventure launch")
+        until = time.monotonic()+10
+        previous = None
+        while time.monotonic() < until:
+            s = view["state"]
+            check(s["role"] == "solo" and not s["connected"], "unexpected_session", "FAIL")
+            edge = s.get("last_start", {})
+            if edge:
+                check(edge.get("sequence") == 1, "multiple_starts", "FAIL")
+            ready = s["scene_controllable"] and not s["switching"]
+            if ready and s["scene"] == "ActSelection" and not edge:
+                self.report["launch_checkpoint"] = "ActSelection"
+                self.mark("native_chapter_page")
+                return
+            m = s.get("map", {})
+            if (ready and s["scene"] == "Map" and edge.get("after_ms") and m.get("observed") and
+                    m["marker_read"] and type(m["at"]) is int and 0 <= m["at"] < m["count"] and
+                    m["next"] is None and m["selected"] is None):
+                key = (m["fingerprint"], m["count"], m["at"])
+                if previous and previous[0] == key and previous[1] < m["sample_ms"]:
+                    self.report.update(launch_checkpoint="Map", map_nodes=m["count"], start_callbacks=1)
+                    self.mark("native_single_map")
+                    return
+                previous = (key, m["sample_ms"])
+            else:
+                previous = None
+            time.sleep(.1)
+            view = self.read("solo")
+        raise Stop("launch_unconfirmed", "INCONCLUSIVE")
+
     def home(self):
         picker = self.act("game play")
         check(picker["state"]["scene"] == "SaveSelectionScreen", "picker_unconfirmed", "INCONCLUSIVE")
@@ -588,8 +625,10 @@ class Lab:
             self.mark("native_prep_page")
             if self.scenario == "prep-view":
                 self.inspect_prep(cats)
-            elif self.scenario == "classes":
+            elif self.scenario in CLASS_SCENARIOS:
                 self.classes(cats)
+                if self.scenario == "launch":
+                    self.depart()
         if self.scenario == "listen":
             s = self.act("session host")["state"]
             check(s["role"] == "host" and not s["connected"], "listener_not_idle", "FAIL")

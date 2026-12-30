@@ -16,7 +16,7 @@ constexpr const char* help=
     "game play | game load-lab | session host | session join | session disconnect\n"
     "box add | box remove   (requires a positive integer cat from the local lab home)\n"
     "adventure prepare (solo) | box ready (connected)\n"
-    "prep focus (cat) | class select (cat, job) | class confirm\n"
+    "prep focus (cat) | class select (cat, job) | class confirm | adventure launch\n"
     "route propose | route accept   (requires run, round, act and preference)\n"
     "Requires an explicitly enabled local control build and MGMP_LAB_KEY from this lab run.\n";
 
@@ -42,6 +42,7 @@ Op parse(const std::string& name) {
     if (name=="prep focus") return Op::PrepFocus;
     if (name=="class select") return Op::ClassSelect;
     if (name=="class confirm") return Op::ClassConfirm;
+    if (name=="adventure launch") return Op::Launch;
     if (name=="adventure prepare") return Op::Prepare;
     if (name=="box ready") return Op::Ready;
     if (name=="route propose") return Op::Propose;
