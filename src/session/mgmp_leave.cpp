@@ -389,21 +389,35 @@ bool leave_map_equipment_open() {
     return map && items;
 }
 
+static bool scene_accepts_input(const void* scene) {
+    const auto* p=static_cast<const uint8_t*>(scene);
+    uint8_t paused=1,blocked=1,suspended=1,dying=1;
+    return p && mem_read(p+kScene_Paused,&paused,1) && !paused &&
+           mem_read(p+kScene_ControlsPrevented,&blocked,1) && !blocked &&
+           mem_read(p+kScene_Suspended,&suspended,1) && !suspended &&
+           mem_read(p+kScene_Destroying,&dying,1) && !dying;
+}
+
 bool leave_map_inventory_safe() {
     SceneList scenes{};
     if (!read_scenes(scenes)) return false;
     bool map=false;
     for (uint32_t i=0;i<scenes.count;++i) {
         const char* name=scenes.name[i];
-        if (!*name || item_screen(name) || !strcmp(name,"PauseMenu") ||
+        if (!*name || item_screen(name) ||
             strstr(name,"Shop") || strstr(name,"Event") || strstr(name,"LevelUp") ||
             strstr(name,"Treasure") || strstr(name,"Battle")) return false;
-        if (!strcmp(name,"Map") && !scenes.dying[i] && !scenes.suspended[i]) {
-            // A pause overlay can leave the Map attached and unsuspended.
-            // Neither intercept the sidebar's input nor reload under it.
-            uint8_t paused=0;
-            const auto* ptr=static_cast<const uint8_t*>(scenes.ptr[i]);
-            if (!ptr || !mem_read(ptr+kScene_Paused,&paused,1) || paused) return false;
+        // LAB-006: build 25143593 keeps PauseMenu in the scene vector on
+        // an idle map. Esc blocks the underlying Map without suspending it.
+        // Wait through sidebar teardown and require one input-ready Map.
+        if (!strcmp(name,"PauseMenu")) {
+            const auto* p=static_cast<const uint8_t*>(scenes.ptr[i]);
+            uint8_t dying=1;
+            if (!p || scenes.dying[i] || !mem_read(p+kScene_Destroying,&dying,1) || dying) return false;
+        }
+        if (!strcmp(name,"Map")) {
+            if (map || scenes.dying[i] || scenes.suspended[i] ||
+                !scene_accepts_input(scenes.ptr[i])) return false;
             map=true;
         }
     }
@@ -419,13 +433,7 @@ std::vector<inspect::Scene> inspect::scenes() {
         if (s.dying[i] || !s.name[i][0]) continue;
         // PauseMenu and Tutorial can remain attached at the title. The
         // actual page's guards are the same ones used by menu::title_enabled.
-        const auto* p=static_cast<const uint8_t*>(s.ptr[i]);
-        uint8_t paused=1,blocked=1,suspended=1,dying=1;
-        const bool ready=p && !s.suspended[i] &&
-            mem_read(p+kScene_Paused,&paused,1) && !paused &&
-            mem_read(p+kScene_ControlsPrevented,&blocked,1) && !blocked &&
-            mem_read(p+kScene_Suspended,&suspended,1) && !suspended &&
-            mem_read(p+kScene_Destroying,&dying,1) && !dying;
+        const bool ready=!s.suspended[i] && scene_accepts_input(s.ptr[i]);
         result.push_back({s.name[i],s.suspended[i],ready});
     }
     return result;

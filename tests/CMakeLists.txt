@@ -198,7 +198,8 @@ set(tcp_outcomes box_bonus box_inventory_wait box_event_wait box_busy box_pause_
 set(steam_outcomes box_bonus_steam box_inventory_wait_steam box_event_wait_steam box_busy_steam box_steam box_lab box_solo_lab box_solo_code steam_invite steam_code lab_copy lost_selection lost_selection_ack selection_timeout slow_selection
                    steam_lost_snapshot steam_lost_prepared steam_lost_review steam_lost_pick steam_lost_approval)
 list(APPEND tcp_outcomes box_intro_host box_route box_route_cancel box_route_drop box_route_wrong box_route_mixed box_pause_map_drop)
-list(APPEND steam_outcomes box_intro_steam box_route_steam)
+list(APPEND tcp_outcomes box_idle_pause)
+list(APPEND steam_outcomes box_intro_steam box_route_steam box_idle_pause_steam)
 foreach(outcome IN LISTS tcp_outcomes steam_outcomes)
     add_test(NAME test_expedition_${outcome} COMMAND test_expedition_link ${outcome})
     set_tests_properties(test_expedition_${outcome} PROPERTIES TIMEOUT 25)
