@@ -490,6 +490,21 @@ class Return(PairFixture):
         self.assertEqual(origin[6], driver.joint_key[6])
         self.assertNotEqual(origin[5], driver.joint_key[5])
         self.assertNotIn('private_test', json.dumps(driver.last_return_evidence))
+        run = object.__new__(paired.Run)
+        run.out = self.root
+        run.report = dict(status='PASS', uncovered=['battle'], mode='fixture', generation=1,
+                          started='fixture', kit_commit='c'*40)
+        run.save(driver)
+        summary = run.out / 'summary.json'
+        self.addCleanup(summary.unlink)
+        command = [sys.executable, '-B', paired.battle_sync.__file__, summary, '--last-return']
+        replay = subprocess.run(command, text=True, capture_output=True)
+        self.assertEqual((replay.returncode, replay.stderr), (0, ''), replay.stdout)
+        self.assertEqual(json.loads(replay.stdout), dict({k: v for k, v in proof.items() if k != 'utc'},
+                                                       mode='fixture', source='offline_replay'))
+        changed = json.loads(summary.read_bytes())
+        changed['commands'][-1]['parameters']['request'] += 1
+        self.assertEqual(paired.battle_return.audit(changed)['reason'], 'missing_final_command')
         for action, marker in ((driver.end_turn, guest['end_point']),
                                (lambda p: driver.verify_action(p, dict(kind='ability', target=[1, 1],
                                 direction=[1, 0], skill=dict(kind='move', index=0))), guest['action_point'])):

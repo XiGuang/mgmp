@@ -368,6 +368,16 @@ python -B tools/automation/battle_sync.py before.json after.json --expect expect
 3. 结果写入 `battle_returns`。缺一个方向为 `INCONCLUSIVE`，证据冲突时 `FAIL` 并冻结操作。`completed_battles` 统计已证明回图的场次，`bidirectional_battles` 统计其中双向覆盖的场次。`traced_player_actions` 与驱动直接发出的命令分开，已完成战斗的对比回合按日志计数，避免重复累计输入点。回图后旧操作点失效，可在同一地图选择下一处直接相邻的战斗。
 4. `scope=battle_return` 的 `PASS` 仅证明本场到共同地图的同步和双向覆盖。胜负、返家和私人存档结算仍须额外证据。原始双端读取及本轮标签仅保存在本机。
 
+### 在本机重算已保存的回图结果
+
+```powershell
+python -B tools/automation/battle_sync.py summary.json --last-return
+```
+
+也可传入连续测试中对应的 `round-NNN.json`。只读取文件，不启动游戏或联系工作站。要求同轮标识、选猫归属、选点前两次地图更新、房主入场命令、双端稳定输入、回图后的两次更新和日志诊断齐全。终局结束回合另核对原命令的请求与回执。结果与两个存档位置的记录不符时拒绝通过。输出标明来源模式与 `offline_replay`，不计为新战斗。退出码 0 表示本项通过，1 表示证据冲突或故障，2 表示证据不足。该命令检查记录的内部一致性，无法鉴定外部提供文件的真伪。
+
+连续测试正常交接后 `writes_frozen` 仍为真。仅当关闭前双方状态正常、两份诊断可用、工作站确认正常关闭、正式档校验无变化且本轮通过时，才接受已经结束的观察。早先缺少关闭前状态的冻结报告仍为证据不足。
+
 ### 从工作站读取最近一次战斗的回图证据
 
 `diagnostic summary` 的 `diagnostics.trace.combat` 只跟踪本工作站当前部署的日志。先由待进入节点的共同检查点建立记录，检查原版入场、双方控制、屏障、从 0 开始的全量回合哈希与逐回合确认。跟踪每个玩家输入和后续原生应用，区分 AI 及反应。提交下一代无待进入节点的地图后，才具备回图条件。

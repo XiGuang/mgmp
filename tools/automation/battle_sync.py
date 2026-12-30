@@ -301,6 +301,21 @@ def agreed(summary):
     return result, pair
 
 
+def gameplay_intact(summary):
+    """A clean two-phase shutdown seals writes even on a healthy round."""
+    if summary.get('writes_frozen') is False:
+        return True
+    diagnostics = summary.get('diagnostics')
+    return (summary.get('writes_frozen') is True and summary.get('continuous') is True
+            and summary.get('gameplay_frozen_before_close') is False
+            and summary.get('local_clean_exit') is True and summary.get('local_campaign_bytes_unchanged') is True
+            and summary.get('status') == 'PASS' and type(summary.get('ended')) is str and bool(summary['ended'])
+            and not summary.get('action_error') and not summary.get('first_divergence')
+            and type(diagnostics) is dict and not first_fault(summary)
+            and all(type(diagnostics.get(s)) is dict and all(diagnostics[s].get(k) is False
+                    for k in ('unavailable', 'frozen', 'halted', 'mismatch', 'aborted')) for s in SIDES))
+
+
 def audit(before, after, expected):
     """Two station reports, before and after one decision. No game access."""
     if (not number(before.get('generation')) or not before['generation']
@@ -326,7 +341,7 @@ def audit(before, after, expected):
            for s in SIDES):
         return dict(scope='battle_player_receipt', status='INCONCLUSIVE', reason='stale_poll', compared_turns=0)
     result = action_confirmed(first[1][-1], last[1][-1], expected)
-    if result['status'] == 'PASS' and any(s.get('writes_frozen') is not False or s.get('action_error')
+    if result['status'] == 'PASS' and any(not gameplay_intact(s) or s.get('action_error')
                                           for s in (before, after)):
         return dict(scope='battle_player_receipt', status='INCONCLUSIVE', reason='station_frozen', compared_turns=0)
     return result
@@ -411,10 +426,20 @@ def main():
     parser.add_argument('repeat', nargs='?', type=Path)
     parser.add_argument('--expect', type=Path, help='Strict JSON action file. Requires two fresh paired reports.')
     parser.add_argument('--last-observation', action='store_true', help='Recheck a saved verify-action result.')
+    parser.add_argument('--last-return', action='store_true', help='Recheck the last joint map return offline.')
     args = parser.parse_args()
     try:
         first = load(args.summary)
-        if args.last_observation:
+        if args.last_return:
+            if args.repeat or args.expect or args.last_observation:
+                raise ValueError
+            if __package__:
+                from . import battle_return
+            else:
+                import battle_return
+            report = battle_return.audit(first)
+            summaries = []  # audit checks both the saved window and the enclosing round for faults.
+        elif args.last_observation:
             if args.repeat or args.expect:
                 raise ValueError
             summaries = [first]
@@ -441,10 +466,11 @@ def main():
             if fault:
                 report = dict(scope='battle_input', status='FAIL', reason=fault, compared_turns=0)
                 break
-            if summary.get('writes_frozen') is not False and report['status'] != 'FAIL':
+            if not gameplay_intact(summary) and report['status'] != 'FAIL':
                 report = dict(scope='battle_input', status='INCONCLUSIVE', reason='station_frozen', compared_turns=0)
     except (KeyError, OSError, ValueError, RecursionError):
-        report = dict(scope='battle_input', status='INCONCLUSIVE', reason='invalid_summary', compared_turns=0)
+        report = dict(scope='battle_return' if args.last_return else 'battle_input',
+                      status='INCONCLUSIVE', reason='invalid_summary', compared_turns=0)
     print(json.dumps(report, separators=(',', ':'), allow_nan=False))
     return {'PASS': 0, 'FAIL': 1, 'INCONCLUSIVE': 2}[report['status']]
 

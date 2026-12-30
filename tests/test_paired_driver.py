@@ -44,7 +44,7 @@ class AttendedChecks(unittest.TestCase):
 
     def test_only_matched_commits_seal_once(self):
         self.driver.sequence.update(host=22, guest=35)
-        self.lease.switch(8)
+        self.assertIs(self.lease.switch(8), True)
         self.assertTrue(self.lease.sealed and self.driver.frozen)
         self.assertEqual(self.calls, [('host', 'status', 23), ('guest', 'status', 36),
                                       ('guest', 'prepare', 37), ('host', 'prepare', 24),
@@ -55,6 +55,37 @@ class AttendedChecks(unittest.TestCase):
         with self.assertRaisesRegex(lab.Stop, 'writes_frozen'):
             self.driver.call('host', 'game play')
         self.assertEqual(len(self.calls), 6)
+
+    def test_status_failure_at_normal_shutdown_is_not_an_administrative_freeze(self):
+        for stop in ('previous', 'host', 'guest', 'none'):
+            with self.subTest(stop=stop), tempfile.TemporaryDirectory() as tmp:
+                self.setUp()
+                run = object.__new__(paired.Run)
+                run.out = Path(tmp)
+                run.args = Mock(continuous=True)
+                run.generation = 2
+                run.commit = 'c'*40
+                run.completed = []
+                run.driver, run.lease = self.driver, self.lease
+                run.report = dict(run.new_report('map'), status='PASS')
+                run.station = Mock()
+                run.station.stdout.readline.return_value = b'closed 2 0\n'
+                run.before = None
+                self.driver.diagnostics = Mock(return_value={})
+                if stop == 'previous':
+                    self.driver.frozen = True
+                if stop in ('host', 'guest'):
+                    self.responses = [lambda r: r.update(frozen=r['side'] == stop)]*2
+                run.end_round(0)
+                run.archive()
+                record = json.loads((run.out/'round-002.json').read_bytes())
+                self.assertIs(record['writes_frozen'], True)
+                self.assertIs(record['gameplay_frozen_before_close'], stop != 'none')
+                self.assertIs(record['local_clean_exit'], True)
+                self.assertEqual(record['status'], 'PASS' if stop == 'none' else 'INCONCLUSIVE')
+                self.assertTrue(self.lease.sealed)
+                with self.assertRaisesRegex(lab.Stop, 'writes_frozen'):
+                    run.driver.call('host', 'game play')
 
     def test_steam_resume_evidence_is_numeric_and_local_to_each_poll(self):
         detail = dict(hello_restarts=2, frame=1, result=35, state=5, reason=5003)

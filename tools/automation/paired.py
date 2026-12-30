@@ -192,6 +192,7 @@ class Driver:
         self.battle_checks = []
         self.battle_returns = []
         self.last_return_evidence = None
+        self.entry_maps = []
         self.kit = None
         self._end = None
         self.action_error = None
@@ -362,8 +363,10 @@ class Driver:
                       'stable_battle_point_required')
             check(all(r['state'].get('scene') == 'Map' for r in self.both().values()), 'not_on_common_map')
             until = time.monotonic()+10
-        packet = self.last_return_evidence = dict(before=prior, entry=self.entry, origin=self.joint_key,
-                                                readings=[], expected=expected)
+        packet = self.last_return_evidence = dict(
+            before=prior, entry=self.entry, origin=self.joint_key, entry_maps=self.entry_maps,
+            choice=dict(self.choice, round=self.joint_key[3]), readings=[], expected=expected,
+            selected={s: [dict(tag=c['tag']) for c in self.selected[s]] for s in SIDES})
         try:
             proof, key = self._return_check(packet, until)
         except (KeyError, TypeError, ValueError, AttributeError, lab.Stop) as exc:
@@ -400,6 +403,9 @@ class Driver:
             if current:
                 key, frames = current
                 battle_return.map_boundary(self.joint_key, self.entry, key, views)
+                if self.entry_maps:
+                    check(all(views[s]['map']['frame'] > self.entry_maps[-1][s]['map']['frame'] for s in SIDES),
+                          'stale_map_sample', 'INCONCLUSIVE')
                 if previous:
                     check(previous[0] == key, 'map_changed_during_comparison', 'FAIL')
                     if all(a < b for a, b in zip(previous[1], frames, strict=True)):
@@ -701,9 +707,10 @@ class Driver:
                       'unconfirmed_map_selection', 'FAIL')
                 self.entry = dict(index=choice['node'], type=choice['type'], count=self.joint_key[0],
                                   fingerprint=self.joint_key[4])
+                self.entry_maps = [previous[2], views]
                 self.mark('host_native_entry')
                 break
-            previous = choice, frames
+            previous = choice, frames, views
             time.sleep(.1)
         else:
             raise lab.Stop('no_direct_combat_button', 'INCONCLUSIVE')
@@ -853,10 +860,12 @@ class Lease:
         check(type(target) is int and (target == 0 or self.serial <= target <= 0x7fffffff),
               'invalid_target')
         self.check_pair()
+        healthy = not self.driver.frozen  # Both final status receipts precede the administrative fence.
         self.driver.frozen = self.sealed = True
         for phase in ('prepare', 'commit'):
             for side in ('guest', 'host'):
                 self._request(side, phase, target)
+        return healthy
 
 
 def source_index():
@@ -1091,8 +1100,9 @@ class Run:
             if driver.battle_returns:
                 closed = [e for e in driver.battle_returns if e['returned']]
                 ids = {e['battle_id'] for e in closed}
+                binding = {k: self.report.get(k) for k in ('generation', 'kit_commit', 'started', 'mode')}
                 self.report.update(battle_returns=driver.battle_returns,
-                                   last_return_evidence=driver.last_return_evidence,
+                                   last_return_evidence=dict(driver.last_return_evidence, binding=binding),
                                    completed_battles=len(closed),
                                    bidirectional_battles=sum(e['status'] == 'PASS' for e in closed),
                                    compared_turns=sum(e['compared_turns'] for e in closed)
@@ -1211,7 +1221,9 @@ class Run:
             self.report.update(status='INCONCLUSIVE', reason='diagnostics_incomplete')
         self.report['requested_serial'] = target
         self.save(self.driver)
-        self.lease.switch(target)
+        self.report['gameplay_frozen_before_close'] = not self.lease.switch(target)
+        if self.report['gameplay_frozen_before_close'] and self.report['status'] == 'PASS':
+            self.record_failure('INCONCLUSIVE', 'stopped_before_close')
         closed(self.station, self.generation, target)
         self.report['local_clean_exit'] = True
         self.check_campaign()

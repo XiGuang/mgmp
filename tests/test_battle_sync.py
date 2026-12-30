@@ -177,6 +177,13 @@ class Actions(unittest.TestCase):
         for key in ('action_error', 'writes_frozen'):
             self.assertEqual(sync.audit(first, dict(finish(), **{key: True}), action)['status'], 'INCONCLUSIVE')
         self.assertEqual(sync.audit(first, dict(finish(), first_divergence={'private': 1}), action)['status'], 'FAIL')
+        normal = dict(finish(), continuous=True, ended='end', status='PASS', writes_frozen=True,
+                      gameplay_frozen_before_close=False, local_clean_exit=True, local_campaign_bytes_unchanged=True,
+                      diagnostics={s: dict(frozen=False, unavailable=False, mismatch=False, aborted=False,
+                                           halted=False) for s in sync.SIDES})
+        self.assertEqual(sync.audit(first, normal, action)['status'], 'PASS')
+        normal['gameplay_frozen_before_close'] = True
+        self.assertEqual(sync.audit(first, normal, action)['reason'], 'station_frozen')
 
     def test_expect_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -429,6 +436,87 @@ class ReturnChecks(unittest.TestCase):
             d.verify_action(self.marker, self.expected)
         with self.assertRaisesRegex(lab.Stop, 'joint_battle_required'):
             d.return_check()
+
+    def replay_packet(self):
+        d = self.driver
+        self.out.report.update(started='case', mode='fixture', kit_commit='c'*40, generation=3)
+        for f in (1, 2):
+            window = json.loads(json.dumps(self.dest))
+            for s, reply in window.items():
+                reply['dispatched'] = False
+                reply['map'].pop('previous')
+                reply['map'].update(frame=f, at=0, receipt=d.joint_key[5],
+                                    direct_combat=[dict(index=1, type=5, ready=s == 'host',
+                                                        reason='available' if s == 'host' else 'disabled')])
+                self.dest[s]['map']['frame'] = f
+            d.entry_maps.append(window)
+        d.events.append(dict(side='host', command='map select', battle_id='1'*16, joint_entry=True,
+                             dispatched=True, result='success', parameters=dict(at=0, node=1, type=5, frame=2)))
+        d.return_check(point=self.marker, expected=self.expected)
+        return json.loads((self.out.out/'summary.json').read_bytes())
+
+    def test_recompute_external_terminal_action_without_trusting_success(self):
+        report = self.replay_packet()
+        proof = battle_return.audit(report)
+        self.assertEqual(proof['status'], 'PASS', proof)
+        self.assertEqual(proof['source'], 'offline_replay')
+        self.assertEqual(proof['mode'], 'fixture')
+        self.assertEqual(proof['last_player']['skill'], self.expected['skill'])
+        self.assertNotIn('action_point', json.dumps(proof))
+        for path, val, reason in [
+            ('generation', 1, 'invalid_round_evidence'),
+            ('generation', True, 'invalid_round_evidence'),
+            ('kit_commit', 'b'*40, 'invalid_round_evidence'),
+            ('mode', 'two_real_steam', 'invalid_round_evidence'),
+            ('started', 'old', 'invalid_round_evidence'),
+            ('writes_frozen', True, 'station_frozen'),
+            ('first_divergence', {'turn': 2}, 'station_failed'),
+            ('diagnostics.host.trace.first_fault', dict(event='mismatch'), 'mismatch'),
+            ('last_return_evidence.origin', [], 'missing_journey'),
+            ('last_return_evidence.selected.guest', [], 'missing_selection'),
+            ('last_return_evidence.entry_maps', [], 'missing_map_samples'),
+            ('last_return_evidence.entry.index', 2, 'map_entry_changed'),
+            ('last_return_evidence.expected.target', [4, 4], 'unexpected_player_action'),
+            ('last_return_evidence.event.host_actions', 3, 'return_report_mismatch'),
+            ('last_return_evidence.diagnostics.guest.trace.combat.agreed', 0, 'unconfirmed_return_checkpoint'),
+            ('last_return_evidence.diagnostics.guest.trace.combat.receipt', '6'*32, 'combat_receipt_mismatch')]:
+            with self.subTest(field=path):
+                copy = json.loads(json.dumps(report))
+                change(dict(guest=copy), path, val)
+                self.assertEqual(battle_return.audit(copy)['reason'], reason)
+        for key in ('commands', 'battle_returns', 'battle_checks', 'last_return_evidence'):
+            for invalid in (None, [], [None], {}, 'untrusted'):
+                with self.subTest(field=key, val=invalid):
+                    self.assertNotEqual(battle_return.audit(dict(report, **{key: invalid}))['status'], 'PASS')
+
+    def test_normal_shutdown_must_preserve_verified_evidence(self):
+        report = self.replay_packet()
+        report.update(continuous=True, writes_frozen=True, ended='end', local_clean_exit=True,
+                      local_campaign_bytes_unchanged=True, gameplay_frozen_before_close=False)
+        self.assertEqual(battle_return.audit(report)['status'], 'PASS')
+        for key, value in [('gameplay_frozen_before_close', True), ('continuous', False),
+                           ('local_clean_exit', None), ('local_campaign_bytes_unchanged', False),
+                           ('status', 'INCONCLUSIVE'), ('ended', None)]:
+            with self.subTest(field=key):
+                self.assertNotEqual(battle_return.audit(dict(report, **{key: value}))['status'], 'PASS')
+        report['diagnostics']['guest']['unavailable'] = True
+        self.assertNotEqual(battle_return.audit(report)['status'], 'PASS')
+
+    def test_original_map_frames_and_current_presence_are_required(self):
+        report = self.replay_packet()
+        for window in ('entry_maps', 'readings'):
+            for field, value, reason in [
+                ('map.frame', 1, 'stale_map_sample'), ('map.observed', 1, 'missing_map_samples'),
+                ('map.party.members', [], 'party_changed'), ('map.journey', '2'*32, 'joint_map_mismatch'),
+                ('state.pair.frozen', True, 'missing_map_samples'), ('dispatched', True, 'missing_map_samples')]:
+                with self.subTest(window=window, field=field):
+                    copy = json.loads(json.dumps(report))
+                    change(copy['last_return_evidence'][window][1], field, value)
+                    self.assertEqual(battle_return.audit(copy)['reason'], reason)
+        # Stored result and summary allegedly agree, but the actual log counters do not.
+        report['battle_returns'][0]['compared_turns'] = 1
+        report['last_return_evidence']['event']['compared_turns'] = True
+        self.assertEqual(battle_return.audit(report)['reason'], 'return_report_mismatch')
 
     def test_conflict_records_first_error_and_freezes(self):
         change(self.diagnostics, 'trace.combat.receipt', '4'*32)

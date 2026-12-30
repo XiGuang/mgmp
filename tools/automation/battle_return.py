@@ -1,4 +1,6 @@
 """Validate one map return against the paired station's trace and the last observed player input."""
+import json
+
 if __package__:
     from . import battle_sync as sync, lab
 else:
@@ -146,3 +148,109 @@ def confirm(packet):
         measured(old is not None and states[side] is not None, 'missing_final_boundary')
         require(old == states[side], 'final_receipt_changed')
     return verify(prior['readings'][-1], packet['entry'], states, packet['diagnostics'], packet['expected'])
+
+
+def same(left, right):
+    """JSON exact equality, including scalar types (True is not 1)."""
+    return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(right, sort_keys=True, allow_nan=False)
+
+
+def replay_maps(packet, checkpoint, direct):
+    selected, choice, entry = packet['selected'], packet['choice'], packet['entry']
+    measured(set(selected) == set(sync.SIDES) and all(
+        len(selected[s]) == 2 and all(sync.digest(c['tag'], 32) for c in selected[s]) for s in sync.SIDES),
+        'missing_selection')
+    measured(choice['act'] in ('alley', 'desert', 'lab') and choice['preference'] in
+             ('normal', 'hard', 'crazy', 'impossible') and sync.number(choice['round']), 'missing_route')
+    origin, frames = packet['origin'], [0, 0]
+    measured(len(origin) == 7 and all(sync.number(entry.get(k)) for k in ('count', 'index', 'type')),
+             'missing_journey')
+    measured(len(packet['entry_maps']) == len(packet['readings']) == 2, 'missing_map_samples')
+    destination = params = None
+    for i, pair in enumerate(packet['entry_maps'] + packet['readings']):
+        for side in sync.SIDES:
+            row = pair[side]
+            state = row['state']
+            station = state['pair']
+            measured(row.get('dispatched') is False and row['map']['observed'] is True
+                     and row['map']['party']['four'] is True and state['connected'] is True
+                     and state['controllable'] is True and state['switching'] is False
+                     and sync.number(state['starts']) and sync.number(row['map']['round'])
+                     and station['matched'] is True and station['ready'] is True
+                     and station['hosting'] is (side == 'host') and station['frozen'] is False,
+                     'missing_map_samples')
+            require(state['halted'] is False and state['diverged'] is False, 'battle_fault')
+        key, fresh = checkpoint(pair, selected, choice)
+        measured(all(a < b for a, b in zip(frames, fresh, strict=True)), 'stale_map_sample')
+        frames = fresh
+        if i < 2:
+            require(same(key, origin), 'map_changed_before_entry')
+            target = direct(pair)
+            require(target == dict(at=key[1], node=entry['index'], type=entry['type']), 'map_entry_changed')
+            params = dict(target, frame=frames[0])
+        else:
+            map_boundary(origin, entry, key, pair)
+            if destination:
+                require(key == destination, 'map_changed_during_comparison')
+            destination = key
+    return params
+
+
+def replay(summary, checkpoint, direct):
+    """Recompute from local evidence. Do not trust a saved PASS or count."""
+    fault = sync.first_fault(summary)
+    require(not fault, fault)
+    require(not summary.get('first_divergence') and summary.get('status') != 'FAIL', 'station_failed')
+    measured(sync.gameplay_intact(summary) and not summary.get('action_error'), 'station_frozen')
+    packet = summary['last_return_evidence']
+    binding = packet['binding']
+    measured(sync.number(binding['generation']) and binding['generation']
+             and sync.digest(binding['kit_commit'], 40) and type(binding['started']) is str
+             and binding['started'] and binding['mode'] in ('fixture', 'two_real_steam')
+             and all(same(binding[k], summary[k]) for k in ('generation', 'kit_commit', 'started', 'mode')),
+             'invalid_round_evidence')
+    params = replay_maps(packet, checkpoint, direct)
+    prior = packet['before']
+    check = prior['event']
+    points = summary['battle_checks']
+    measured(type(points) is list and points.count(check) == 1, 'missing_input')
+    i = points.index(check)
+    point, readings = sync.agreed(dict(last_agreed=prior, battle_checks=points[:i+1]))
+    lab.check(point['status'] == 'PASS', point['reason'], point['status'])
+    battle = point['battle_id']
+    measured(not any(e.get('battle_id') == battle and e.get('status') == 'PASS' for e in points[i+1:]),
+             'superseded_input')
+    commands = [e for e in summary['commands'] if e.get('battle_id') == battle]
+    measured(commands and commands[0]['command'] == 'map select' and commands[0]['side'] == 'host'
+             and commands[0]['joint_entry'] is True and same(commands[0]['parameters'], params)
+             and all(e['result'] == 'success' and e['dispatched'] is True for e in commands)
+             and all(e['command'] == 'battle end-turn' and e.get('synchronized') is True for e in commands[1:]),
+             'missing_entry_command')
+    result = confirm(packet)
+    if packet['expected'] == {'kind': 'endturn'}:
+        last = commands[-1]
+        measured(len(commands) > 1 and last.get('returned') is True and last['side'] == point['owner']
+                 and same(last['parameters'], sync.end_request(readings[-1]))
+                 and same(last['receipt'], result['last_player']), 'missing_final_command')
+    else:
+        measured(not any(e.get('returned') for e in commands), 'unexpected_terminal_command')
+    events = summary['battle_returns']
+    measured(type(events) is list and events and sum(e['battle_id'] == battle for e in events) == 1,
+             'missing_return_record')
+    require(same(events[-1], packet['event']) and same({k: v for k, v in events[-1].items() if k != 'utc'},
+                                                     result), 'return_report_mismatch')
+    return dict(result, mode=binding['mode'], source='offline_replay')
+
+
+def audit(summary):
+    try:
+        if __package__:
+            from . import paired
+        else:
+            import paired
+        return replay(summary, paired.map_checkpoint, paired.direct_target)
+    except lab.Stop as exc:
+        status, reason = ('FAIL' if exc.status == 'FAIL' else 'INCONCLUSIVE'), str(exc)
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError):
+        status, reason = 'INCONCLUSIVE', 'invalid_return_evidence'
+    return dict(scope='battle_return', status=status, reason=reason, compared_turns=0)
