@@ -20,8 +20,9 @@ import time
 import zipfile
 
 if __package__:
-    from . import duo, lab
+    from . import battle_sync, duo, lab
 else:
+    import battle_sync
     import duo
     import lab
 
@@ -158,6 +159,8 @@ class Driver:
         self.last = None
         self.selected = None
         self.map_summary = None
+        self.battle_checks = []
+        self.last_agreed = self.first_combat_error = None
 
     def mark(self, name):
         self.marks.append(name)
@@ -222,6 +225,43 @@ class Driver:
             check(s['pair']['ready'] and s['pair']['hosting'] is (side == 'host') and
                   not s['pair']['frozen'], 'pair_identity_changed', 'FAIL')
         return rows
+
+    def sync_check(self):
+        """Read both sides twice without changing either game's input."""
+        def sample():
+            values = {}
+            for side in SIDES:
+                r = self.call(side, 'battle status')
+                check(r.get('dispatched') is False and type(r.get('state')) is dict,
+                      'invalid_battle_receipt', 'FAIL')
+                values[side] = r['state']
+            return values
+
+        readings = []
+        try:
+            readings.append(sample())
+            result = battle_sync.compare(readings[0])
+            if not self.frozen and result['status'] == 'PASS':
+                readings.append(sample())
+                result = battle_sync.stable(*readings)
+            if self.frozen and result['status'] != 'FAIL':
+                result = dict(scope='battle_input', status='INCONCLUSIVE', reason='station_frozen', compared_turns=0)
+        except lab.Stop as e:
+            self.frozen = True
+            result = dict(scope='battle_input', status='FAIL' if e.status == 'FAIL' else 'INCONCLUSIVE',
+                          reason=str(e), compared_turns=0)
+        event = dict(result, utc=lab.utc())
+        self.battle_checks.append(event)
+        if result['status'] == 'FAIL':
+            self.frozen = True
+            if self.first_combat_error is None:
+                self.first_combat_error = dict(event=event, readings=readings)
+                self.save(self)
+                self.diagnostics()
+        elif result['status'] == 'PASS':
+            self.last_agreed = dict(event=event, readings=readings)
+        self.save(self)
+        return event
 
     def wait(self, goal, ready, command='game status'):
         until = time.monotonic()+10
@@ -633,6 +673,10 @@ def interactive(driver, station, on_goal, on_cycle=None):
                 except (KeyError, TypeError, ValueError) as exc:
                     raise CycleStop('invalid_round_evidence', 'FAIL') from exc
                 continue
+            if 'battle' in item:
+                check(item == {'battle': 'sync-check'}, 'invalid_battle_request')
+                emit(dict(event='battle', **driver.sync_check(), frozen=driver.frozen))
+                continue
             if 'goal' in item:
                 goal = item.pop('goal')
                 check(not driver.frozen, 'writes_frozen', 'FAIL')
@@ -708,6 +752,14 @@ class Run:
             self.report.update(checks=driver.marks, commands=driver.events, last_sample=driver.latest,
                                writes_frozen=driver.frozen, diagnostics=driver.evidence,
                                joint_map=driver.map_summary)
+            if driver.battle_checks:
+                points = {(e['battle_id'], e['turn']) for e in driver.battle_checks if e['status'] == 'PASS'}
+                self.report.update(battle_checks=driver.battle_checks, last_agreed=driver.last_agreed,
+                                   compared_turns=len(points), battles=len({e['battle_id'] for e in
+                                       driver.battle_checks if 'battle_id' in e}))
+                if driver.first_combat_error and not self.report.get('first_divergence'):
+                    self.report['first_divergence'] = driver.first_combat_error
+                    self.record_failure('FAIL', driver.first_combat_error['event']['reason'])
             self.report['confirmed_commands'] = {
                 side: sum(e['side'] == side and e.get('dispatched') is True and e['result'] == 'success'
                           for e in driver.events) for side in SIDES}

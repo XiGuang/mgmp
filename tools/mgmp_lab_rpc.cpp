@@ -405,7 +405,23 @@ Json Station::execute(const Call& q,uint64_t deadline) {
                     {"native_applies",count(b,"native_applies")},{"last_apply",battle::applied(b)},
                     {"agreements",count(b,"agreements")},{"desyncs",count(b,"desyncs")},
                     {"input",battle::input(b)}};
-            if (q.kind==Kind::BattleActions && detail.at("input").is_null())
+            // Do not count repeated CLI reads of the same native poll as
+            // separate observations. The monotonic time stays local.
+            auto& input=detail["input"];
+            if (!input.is_null()) {
+                const auto& p=b.at("input");
+                if (!s.contains("tick_ms") || !s.at("tick_ms").is_number_unsigned() ||
+                    !p.contains("poll_ms") || !p.at("poll_ms").is_number_unsigned()) input=nullptr;
+                else {
+                    const auto now=s.at("tick_ms").get<uint64_t>(), tick=p.at("poll_ms").get<uint64_t>();
+                    if (!tick || tick>now || now-tick>750 || tick<poll_tick_) input=nullptr;
+                    else {
+                        if (tick!=poll_tick_) {poll_tick_=tick;++poll_sequence_;}
+                        input["frame"]=poll_sequence_;
+                    }
+                }
+            }
+            if (q.kind==Kind::BattleActions && input.is_null())
                 return failure(q.id,"no_fresh_input");
             if (q.kind==Kind::BattleActors) {
                 const size_t offset=q.act*24;

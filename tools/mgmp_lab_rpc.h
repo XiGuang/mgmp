@@ -39,6 +39,7 @@ private:
     std::vector<Cat> cats_;
     std::string run_;
     uint64_t map_tick_=0,map_sequence_=0;
+    uint64_t poll_tick_=0,poll_sequence_=0;
     lab_digest::History history_;
     Call last_{};
     Json receipt_,last_action_,latest_;

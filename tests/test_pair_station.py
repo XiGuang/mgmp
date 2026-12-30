@@ -304,7 +304,13 @@ class Paired(PairFixture):
         views = [self.request(side, 1, 'battle actors')['state']['battle'] for side in paired.SIDES]
         self.assertEqual(views[0]['roster_tag'], views[1]['roster_tag'])
         self.assertRegex(views[0]['roster_tag'], r'^[a-f0-9]{32}$')
-        self.assertEqual(self.request('guest', 2, 'battle actions')['state']['battle']['input']['actor'], 0)
+        p = self.request('guest', 2, 'battle actions')['state']['battle']['input']
+        self.assertEqual(p['actor'], 0)
+        self.assertGreater(p['frame'], views[1]['input']['frame'])
+        self.assertNotIn('poll_ms', p)
+        repeat = self.request('guest', 2, 'battle actions')
+        self.assertTrue(repeat['replayed'])
+        self.assertEqual(repeat['state']['battle']['input'], p)
         self.drive(self.g, 'scene facing')
         page = self.request('guest', 3, 'battle actors')
         self.assertEqual(page['actors'][0]['facing'], [-1, 0])
