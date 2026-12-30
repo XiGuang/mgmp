@@ -145,6 +145,9 @@ target_compile_definitions(test_expedition_loot PRIVATE WIN32_LEAN_AND_MEAN NOMI
 target_link_libraries(test_expedition_loot PRIVATE mgmp_expedition)
 add_test(NAME test_expedition_loot COMMAND test_expedition_loot)
 
+add_executable(test_pair_link test_pair_link.cpp)
+target_include_directories(test_pair_link PRIVATE ${CMAKE_SOURCE_DIR}/src/session ${CMAKE_SOURCE_DIR}/src/net)
+add_test(NAME test_pair_link COMMAND test_pair_link)
 add_executable(test_expedition_wire test_expedition_wire.cpp)
 target_include_directories(test_expedition_wire PRIVATE ${CMAKE_SOURCE_DIR}/src/net)
 add_test(NAME test_expedition_wire COMMAND test_expedition_wire)
