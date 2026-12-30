@@ -254,7 +254,7 @@ void station(bool hosting=false) {
     }
     check(summary.menu,L"Read-only menu not confirmed. Do not select any save.");
 #ifdef MGMP_LAB_PAIR
-    lab_rpc::Station local(pid);
+    lab_rpc::Station local(pid,paired.auth.ticket);
     bool paired_once=false,pair_failed=false;
     if (paired.active) paired.start(pid);
     else

@@ -10,6 +10,9 @@ import tempfile
 import time
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+from automation import lab, paired
+
 import test_ctl_live as live
 
 RPC = None
@@ -137,10 +140,13 @@ class Paired(unittest.TestCase):
         self.pair()
         self.request('guest', 1, 'session steam-join', False)
         self.request('host', 1, 'session steam-host', False, port=27600)
+        tags = {}
         for side in ('host', 'guest'):
             self.request(side, 2, 'game play')
             self.request(side, 3, 'game load-lab')
-            self.request(side, 4, 'cats list')
+            for c in self.request(side, 4, 'cats list')['cats']:
+                self.assertRegex(c['tag'], '^[0-9a-f]{32}$')
+                tags[c['tag']] = side
             self.request(side, 5, 'box add', cat=1)
             self.request(side, 6, 'session steam-host', False)
             self.request(side, 7, 'box add', cat=2)
@@ -160,6 +166,8 @@ class Paired(unittest.TestCase):
             self.wait(p, lambda s: s['stage']=='home' and len(s['remote']['ids'])==2)
             r = self.request(side, 22, 'party inspect')
             self.assertTrue(r['party']['four'])
+            self.assertEqual(len(tags), 4)
+            self.assertEqual({a['tag']: a['owner'] for a in r['party']['members']}, tags)
             self.assertTrue(r['state']['connected'] and r['state']['pair']['matched'])
             self.assertEqual(r['state']['role'], side)
             self.request(side, 23, 'session steam-approve', False)
@@ -182,6 +190,28 @@ class Paired(unittest.TestCase):
                 return
             time.sleep(.05)
         self.fail('room offer missing')
+
+    def test_scripted_scenario(self):
+        self.pair()
+        endpoint = paired.Endpoint(live.CLI, self.h.pid, self.hostkey)
+        driver = paired.Driver(endpoint, dict(act='alley', preference='normal'))
+        driver.probe('menu')
+        driver.probe('home')
+        driver.probe('prep', dict(host=[1, 2], guest=[2, 1]))
+        self.assertIn('four_matching_owners', driver.marks)
+        self.assertIn('same_agreed_route', driver.marks)
+        self.assertFalse(driver.frozen)
+        self.assertEqual(len(driver.events), 15)
+        self.assertEqual({r['latest']['scene'] for r in driver.diagnostics().values()}, {'ClassChooser'})
+        views = driver.both('party inspect')
+        for v in views.values():
+            v['state']['stage'] = 'home'
+            for side in ('local', 'remote'):
+                v['state'][side]['ready'] = False
+        views['guest']['party']['members'][0]['owner'] = 'host'
+        views['guest']['party']['members'][0]['tag'] = '0'*32
+        with self.assertRaisesRegex(lab.Stop, 'party_changed'):
+            paired.verify_party(views, driver.selected)
 
     def test_wrong_invitation_and_key(self):
         self.h, _ = self.start('--host')

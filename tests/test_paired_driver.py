@@ -1,0 +1,86 @@
+"""Negative checks for the paired scenario driver. No game, station, or credentials."""
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import Mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+from automation import lab, paired
+
+
+def cats(*tags):
+    return [dict(cat=n, tag=f'{t:032x}', boxed=False) for n, t in enumerate(tags, 1)]
+
+
+class DriverChecks(unittest.TestCase):
+    def test_distinct_parties_and_explicit_order(self):
+        pools = dict(host=cats(3, 10, 1, 4), guest=cats(3, 10))
+        chosen = paired.select(pools)
+        self.assertEqual([r['cat'] for r in chosen['host']], [3, 4])
+        chosen = paired.select(pools, dict(guest=[2, 1], host=[4, 3]))
+        self.assertEqual([r['cat'] for r in chosen['guest']], [2, 1])
+        self.assertEqual([r['cat'] for r in chosen['host']], [4, 3])
+        with self.assertRaisesRegex(lab.Stop, 'need_four'):
+            paired.select(pools, dict(host=[2, 3]))
+        for handles in ([3, 3], [0, 1], [True, 2], [5, 2]):
+            with self.assertRaisesRegex(lab.Stop, 'unknown_resident'):
+                paired.select(pools, dict(host=handles))
+
+    def test_required_identity_and_empty_box(self):
+        for overrides in ({'tag': 'private'}, {'tag': None}, {'cat': 0}, {'cat': True}, {'boxed': True}):
+            pools = dict(host=cats(1, 2), guest=cats(3, 4))
+            pools['guest'][0].update(overrides)
+            with self.assertRaisesRegex(lab.Stop, 'unverified_residents'):
+                paired.select(pools)
+        with self.assertRaisesRegex(lab.Stop, 'ambiguous_residents'):
+            paired.select(dict(host=cats(2, 2), guest=cats(1, 3)))
+
+    def test_lock_after_failure_preserves_diagnostics(self):
+        endpoint = Mock()
+        endpoint.request.side_effect = [
+            dict(ok=False, result='timeout', reason='deadline'),
+            dict(ok=True, result='success', reason='observed', frozen=True, diagnostics=dict(frozen=True)),
+            lab.Stop('link_stopped', 'FAIL')]
+        driver = paired.Driver(endpoint, {})
+        with self.assertRaisesRegex(lab.Stop, 'deadline'):
+            driver.call('guest', 'game play')
+        with self.assertRaisesRegex(lab.Stop, 'writes_frozen'):
+            driver.call('host', 'game play')
+        d = driver.diagnostics()
+        self.assertTrue(d['host']['frozen'])
+        self.assertTrue(d['guest']['unavailable'])
+        self.assertEqual(endpoint.request.call_count, 3)
+        self.assertEqual(len(driver.events), 1)
+        self.assertEqual(driver.events[0]['result'], 'timeout')
+
+    def test_untrusted_commands_and_malformed_receipts(self):
+        endpoint = Mock()
+        driver = paired.Driver(endpoint, {})
+        for cmd in ('shell', 'session join', 'game load-lab 2', 'log read'):
+            with self.assertRaisesRegex(lab.Stop, 'unsupported'):
+                driver.call('guest', cmd)
+        endpoint.request.assert_not_called()
+        for corrupt in (dict(replayed=True, dispatched=True), dict(dispatched=False)):
+            driver = paired.Driver(endpoint, {})
+            endpoint.request.return_value = dict(ok=True, result='success', reason='observed', **corrupt)
+            with self.assertRaises(lab.Stop):
+                driver.call('host', 'game play')
+            self.assertTrue(driver.frozen)
+
+    def test_owner_swap_is_a_failure(self):
+        chosen = dict(host=cats(1, 2), guest=cats(3, 4))
+        views = {}
+        for role in paired.SIDES:
+            party = [dict(owner=side, tag=r['tag']) for side in paired.SIDES for r in chosen[side]]
+            views[role] = dict(state=dict(role=role, stage='home', connected=True, pair=dict(matched=True),
+                                          local=dict(count=2, ready=False), remote=dict(count=2, ready=False)),
+                               party=dict(four=True, members=party))
+        paired.verify_party(views, chosen)
+        rows = views['guest']['party']['members']
+        rows[0]['owner'], rows[2]['owner'] = rows[2]['owner'], rows[0]['owner']
+        with self.assertRaisesRegex(lab.Stop, 'party_changed'):
+            paired.verify_party(views, chosen)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -71,6 +71,20 @@ python tools/automation/kit.py --pair
 python tools/automation/station_channel.py --pair --serial $nextSerial
 ```
 
+### 两台电脑一条命令进入整备
+
+两边都应已具备签名启动器。开发机在测试分支构建配对诊断目标后执行下例。`$kit` 指向原有的已签名工作站目录。驱动验证启动器、执行签名更新，并要求安装清单与当前测试分支的归档清单一致。客机只打开 `mgmp_test.exe`，按上节核对并接受邀请。启动时仍需操作确认窗口。
+
+```powershell
+python -B tools/automation/paired.py --kit "$kit" --goal prep --interactive
+```
+
+`--goal` 还可选 `menu`、`home`、`boxed`、`room`。从 `home` 开始时，可在交互会话中分别输入 `{"side":"guest","command":"cats list"}` 和 `{"side":"host","command":"cats list"}`，再用 `{"goal":"prep","guest":[1,2],"host":[1,2]}` 选择本轮名单。也可在启动时传 `--guest-cats 1 2 --host-cats 1 2`。省略编号时按名单顺序选择两端不重复的四只猫。每次装箱后和联机后重新核验。用于跨机比对的临时身份标记以本次邀请为密钥，只保留在本轮交互中。
+
+交互会话自行维护每端请求序号。输入 `{"side":"guest","command":"diagnostic summary"}` 读取客机诊断，输入 `quit` 结束驱动。游戏窗口仍由测试员正常关闭，若传入 `--close-host`，则在结束前请求已核对的本地房主正常退出。驱动不操作来历不明的窗口。测试员须确认两端的退出和正式存档核对结果。
+
+独立的 `build/test-results/pair-*/summary.json` 在每次写入指令之前与收到回执之后更新。`PASS` 只覆盖所选终点和已确认的命令。关闭窗口、战斗和回合比对需要独立证据。工作站报告和原始日志留在各机，不得直接提交。
+
 ## 从命令行进入测试住宅
 
 以下实机场景会实际操作游戏。与上面的观察构建分开配置。

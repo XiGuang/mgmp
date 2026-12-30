@@ -312,6 +312,8 @@ if(MGMP_TEST_PYTHON)
         "${CMAKE_CURRENT_SOURCE_DIR}/test_strict_trace.py")
     add_test(NAME test_automation_lab COMMAND "${MGMP_TEST_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test_automation_lab.py")
+    add_test(NAME test_paired_driver COMMAND "${MGMP_TEST_PYTHON}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_paired_driver.py")
     add_test(NAME test_automation_duo COMMAND "${MGMP_TEST_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test_automation_duo.py" "$<TARGET_FILE:mgmp_ctl>" "$<TARGET_FILE:test_ctl_observer>")
     set_tests_properties(test_automation_duo PROPERTIES TIMEOUT 60 LABELS tcp)

@@ -1,12 +1,14 @@
 #pragma once
 #include "mgmp_lab_rpc_wire.h"
 #include "mgmp_lab_digest.h"
+#include <array>
 #include <vector>
 
 namespace lab_rpc {
 using mgmp::rpc::Call;
 using mgmp::rpc::Kind;
 using lab_digest::Json;
+using Group=std::array<uint64_t,2>;
 const char* name(Kind);
 bool parse(const std::string& line,Call& out);
 Json failure(uint64_t id,const char* reason,const char* result="refused");
@@ -15,7 +17,7 @@ Json failure(uint64_t id,const char* reason,const char* result="refused");
 // State lives in the station, outside the game and any player saves.
 class Station {
 public:
-    explicit Station(uint32_t pid):pid_(pid) {}
+    explicit Station(uint32_t pid,Group group={}):pid_(pid),group_(group) {}
     Json invoke(const Call&,uint64_t deadline=0);
     void sample(const Json& frame);
     void stop() { frozen_=true; }
@@ -23,6 +25,7 @@ public:
     Json diagnostics() const;
 private:
     uint32_t pid_;
+    Group group_{};
     bool frozen_=false,connected_=false;
     struct Cat {uint64_t key,identity;};
     std::vector<Cat> cats_;

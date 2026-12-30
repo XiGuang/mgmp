@@ -4,6 +4,7 @@
 #include "mgmp_lab_rpc.h"
 #include "mgmp_build.h"
 #include "mgmp_inspect_json.h"
+#include <bcrypt.h>
 #include <set>
 
 namespace lab_rpc {
@@ -67,7 +68,22 @@ Json status(const Json& s) {
     }
     return p;
 }
-Json party(const Json& rows) {
+// The same cat may have different save keys on opposite PCs. Compare
+// per-invitation labels without exposing reusable identities or row keys.
+Json tag(const Json& row,const Group& key) {
+    if (!key[0] || !key[1] || !row.contains("identity") ||
+        !row["identity"].is_number_unsigned() || row["identity"]==0) return nullptr;
+    auto id=row["identity"].get<uint64_t>();
+    BYTE digest[32]{};
+    auto secret=reinterpret_cast<PUCHAR>(const_cast<uint64_t*>(key.data()));
+    if (BCryptHash(BCRYPT_HMAC_SHA256_ALG_HANDLE,secret,sizeof key,reinterpret_cast<PUCHAR>(&id),
+                   sizeof id,digest,sizeof digest)!=0) return nullptr;
+    std::string v;
+    constexpr char digits[]="0123456789abcdef";
+    for (int i=0;i<16;++i) {v+=digits[digest[i]>>4];v+=digits[digest[i]&15];}
+    return v;
+}
+Json party(const Json& rows,const Group& group) {
     if (!rows.is_array() || rows.size()>4) return nullptr;
     std::set<uint64_t> identities;
     auto members=Json::array();
@@ -78,7 +94,7 @@ Json party(const Json& rows) {
         if (who=="guest") ++guest;
         if (c.contains("identity") && c["identity"].is_number_unsigned() && c["identity"]!=0)
             identities.insert(c["identity"].get<uint64_t>());
-        members.push_back({{"owner",who},{"job",job(c,"job")},{"preview_job",job(c,"preview_job")},
+        members.push_back({{"tag",tag(c,group)},{"owner",who},{"job",job(c,"job")},{"preview_job",job(c,"preview_job")},
             {"source",label(c,"source",{"last_lab_save","verified_launch","preview","boxed"})}});
     }
     return {{"four",identities.size()==4 && host==2 && guest==2},{"members",members}};
@@ -173,7 +189,7 @@ Json Station::roster(const Json& s,const Json& d) {
         pending.push_back(a);
         bool boxed=false;
         for (auto& id:s["local"]["ids"]) if (id==a.key) boxed=true;
-        rows.push_back({{"cat",pending.size()},{"job",job(c,"job")},
+        rows.push_back({{"tag",tag(c,group_)},{"cat",pending.size()},{"job",job(c,"job")},
                         {"level",count(c,"level")},{"boxed",boxed}});
     }
     // Never silently rebind an existing handle to another cat.
@@ -213,7 +229,7 @@ Json Station::execute(const Call& q,uint64_t deadline) {
             if (cats.is_null()) return failure(q.id,"roster_unavailable");
             result["cats"]=std::move(cats);
         }
-        if (q.kind==Kind::Party) result["party"]=party(d.at("party"));
+        if (q.kind==Kind::Party) result["party"]=party(d.at("party"),group_);
         if (q.kind==Kind::Route) {
             result["route"]=vote(s.at("route"));
             if (s.contains("run") && s["run"].is_string()) run_=s.at("run").get<std::string>();

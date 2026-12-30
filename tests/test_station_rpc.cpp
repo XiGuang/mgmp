@@ -11,7 +11,7 @@ int main(int argc,char** argv) {
     if (mode=="--host" || mode=="--guest" || mode=="--wrong") {
         unsigned pid=0;
         if (!(std::cin>>pid)) return 2;
-        Station station(pid);
+        Station station(pid,{101,102});
         mgmp::pair::Access auth{mgmp::steam::room::kIndividual+501,{101,102},{}};
         if (mode!="--host") auth.guest={103,104};
         if (mode=="--wrong") auth.ticket[0]++;
