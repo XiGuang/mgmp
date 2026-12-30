@@ -206,7 +206,8 @@ struct Sim {
         leave_set_base(0);
         CHECK(config().net_loopback_only && config().net_native_box && !session_start());
         DB db(home(base,day));
-        if (profile!="direct" && (!guest || profile!="mixed")) db.set("mapflag_DesertUnlocked",1);
+        if (profile!="direct" && profile!="control-direct" && (!guest || profile!="mixed"))
+            db.set("mapflag_DesertUnlocked",1);
         if (profile=="all" || (!guest && profile=="default")) db.set("mapflag_LabUnlocked",1);
         for (int key:{1,2}) db.put_cat(key,resident(key));
         db.file("inventory_storage",bucket({gear("Keep"),gear(guest?"Boots":"Hat"),

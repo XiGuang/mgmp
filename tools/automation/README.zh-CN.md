@@ -41,6 +41,20 @@ python tools/automation/lab.py prep
 - `prep` 单端装入两只猫后点击原版出发按钮，若出现可验证的两猫出发确认则处理一次。读到可操作的原版整备页才算成功。报告中的 `dispatched_actions` 记录已发起的玩家操作，`player_actions` 仅计结果已核实的操作。确认按钮单独计数。
 - 仅对脚本自己创建且仍符合进程、生成时间和模块路径检查的客户端发命令。遇到拒绝或超时立即停止发命令，正常关闭本轮客户端，核对正式档，撤下临时控制配置。只记录白名单场景和结果。完整原始文件保存在忽略目录。详见[控制协议](../MGMP-CTL.zh-CN.md#独立测试操作)。
 
+## 一条命令到职业选择页
+
+先在 `build_control` 编译 Release 的 `mgmp_ctl` 和 `test_ctl_observer`，实机模式还需要同目录的操作版 DLL、加载器和预检工具。以下两条命令各执行一次模拟双端测试，不启动游戏。
+
+```powershell
+python tools/automation/duo.py --mode fixture
+python tools/automation/duo.py --mode fixture --direct
+```
+
+- 默认读取 [prep.json](../../tests/scenarios/prep.json)。`--scenario` 可指定同结构的 JSON。只接受版本 1、终点 `ClassChooser`、章节 `alley/desert/lab` 和偏好 `normal/hard/crazy/impossible`。没有共同解锁的选项会停止测试。`--direct` 只用于模拟双方都仅有第一章的情况。
+- 两个模拟进程使用独立的合成存档和密钥，启动只读取端口，后续均经过 `mgmp_ctl --live` 和 `--control`。先按本地编号从两份住宅名单中找出永久身份互异的四只猫，再逐只核对装箱结果。建房后按 PID 验证系统回环监听，再加入并在双方核对会话、四只猫的身份与归属。房主就绪后等待客机观察到，再由客机就绪。有投票时核对新一轮提案后才接受。双方进入可操作职业页且约定路线一致才算 PASS。
+- `python tools/automation/duo.py --mode real` 只使用原版启动入口，两份受控配置均先离线启动。只有本轮两个经过验证的真实进程都到主菜单后才会选择测试副本。已知本机同路径二次启动受 LAB-001 限制，失败将保留 BLOCKED，在没有新的启动条件时无需重试。脚本不会混用或改用模拟端。
+- 每轮写独立的 `build/test-results/lab-*/report.json` 并输出 JSON。退出码 0、1、2、3、4 分别表示 PASS、FAIL、BLOCKED、INCONCLUSIVE、NOT_RUN。玩家操作按执行侧计数，建房和加入单独记录。报告不含进程号、账号、密钥、猫名、身份值或会话编号。通过仅覆盖至职业页，仍无实战、职业应用、装备或地图证据。
+
 ## 双端战斗日志严格判定
 
 ```powershell

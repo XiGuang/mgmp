@@ -40,7 +40,8 @@ OUTCOMES = ("picker_observed", "lab_home_observed", "loopback_listener", "connec
             "room_unavailable", "not_boxed", "unknown_origin", "invalid_cat",
             "prompt_owner", "prompt_missing", "unexpected_prompt", "prompt_roster",
             "prep_observed", "ready_observed", "roster_or_session_changed",
-            "disconnected", "deadline", "precondition", "scene_or_profile_changed", "safety_gate",
+            "proposal_observed", "route_agreed", "route_changed", "stale_route", "wrong_role",
+            "route_not_editable", "route_unavailable", "disconnected", "deadline", "precondition", "scene_or_profile_changed", "safety_gate",
             "button_unavailable", "connection_unavailable", "control_error", "reader_left",
             "invalid_request", "stale_or_conflicting_id", "busy", "control_unavailable",
             "pid_mismatch", "missing_lab_key", "reply_timeout", "reply_lost", "pipe_busy")
@@ -190,13 +191,13 @@ def loader_result(code, log):
     check(not code, "loader_failed")
 
 
-def snapshot(folder, pid):
+def snapshot(folder, pid, *, source="game"):
     p = run([folder / "mgmp_ctl.exe", "--live", "--json", "--pid", str(pid), "snapshot"],
             timeout=6)
     check(not p.returncode, "observer_unavailable")
     r = json.loads(p.stdout)
     s = r["state"]
-    check(r["ok"] is True and r["mode"] == "live" and s["source"] == "game" and
+    check(r["ok"] is True and r["mode"] == "live" and s["source"] == source and
           s["schema"] == 1 and s["build"] == BUILD and s["pid"] == pid, "observer_mismatch")
     return r
 
@@ -225,10 +226,14 @@ def startup(history, state):
             and state["switching"] is False and state.get("scene_controllable") is True)
 
 
-def control(folder, pid, key, request_id, command, timeout_ms=10000, *, cat=None):
+def control(folder, pid, key, request_id, command, timeout_ms=10000, *, cat=None, run=None,
+            round=None, act=None, preference=None):
     request = dict(id=request_id, command=command, timeout_ms=timeout_ms)
     if cat is not None:
         request["cat"] = cat
+    if any(x is not None for x in (run, round, act, preference)):
+        check(command in ("route propose", "route accept") and cat is None, "invalid_route_fields")
+        request.update(run=run, round=round, act=act, preference=preference)
     result = subprocess.run([folder / "mgmp_ctl.exe", "--control", "--pid", str(pid),
                              "--json", "--batch"], input=(json.dumps(request)+"\n").encode(),
                             env=dict(os.environ, MGMP_LAB_KEY=key), capture_output=True,
@@ -265,7 +270,8 @@ class Lab:
         self.clients = {}
         self.slots = {}
         self.key = secrets.token_hex(16) if scenario in CONTROL_SCENARIOS else None
-        self.sequence = 0
+        self.keys = {"solo": self.key} if self.key else {}
+        self.sequences = {}
         self.before = None
         RESULTS.mkdir(parents=True, exist_ok=True)
         self.root = Path(tempfile.mkdtemp(prefix="lab-"+time.strftime("%Y%m%d-%H%M%S-"), dir=RESULTS))
@@ -280,6 +286,9 @@ class Lab:
     def mark(self, item):
         self.report["checks"].append(item)
 
+    def profile(self, role):
+        return configuration("solo" if role in self.keys else role, self.port, self.keys.get(role))
+
     def prepare(self):
         check(os.name == "nt", "requires_windows")
         check(not processes(), "preexisting_game")
@@ -287,7 +296,7 @@ class Lab:
         environment()
         cache = (self.bin.parent / "CMakeCache.txt").read_text(encoding="utf-8")
         check("MGMP_LIVE_INSPECT:BOOL=ON" in cache.splitlines(), "requires_diagnostic_build")
-        if self.key:
+        if self.keys:
             check("MGMP_LIVE_CONTROL:BOOL=ON" in cache.splitlines(), "requires_control_build")
         self.before = profiles()
         with socket.socket() as sock:
@@ -299,7 +308,7 @@ class Lab:
             folder.mkdir()
             for name in BINARIES:
                 shutil.copyfile(self.bin / name, folder / name)
-            cfg = configuration(role, self.port, self.key)
+            cfg = self.profile(role)
             (folder / "mgmp.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
             p = run([folder / "mgmp_preflight.exe", "--quiet"], timeout=120, cwd=folder)
             (folder / "preflight.log").write_bytes(p.stdout + p.stderr)
@@ -338,7 +347,7 @@ class Lab:
         check(installed() == (self.game, self.account), "installation_changed")
         check(processes_match(processes(), self.clients), "unexpected_process")
         check(all(sha(folder / name) == sha(self.bin / name) for name in BINARIES)
-              and json.loads((folder / "mgmp.json").read_bytes()) == configuration(role, self.port, self.key)
+              and json.loads((folder / "mgmp.json").read_bytes()) == self.profile(role)
               and self.slots[role] == sha(folder / "mgmp-lab" / self.account / "campaign01.sav"),
               "deployment_changed")
         # The documented explicit-path launch still runs the original Steam
@@ -374,7 +383,7 @@ class Lab:
                     raise
                 time.sleep(.25)
                 continue
-            if startup(history, s) and s["role"] == role:
+            if startup(history, s) and s["role"] == ("solo" if role in self.keys else role):
                 check(len(list(folder.glob("mgmp_trace_*.log"))) == 1, "missing_trace")
                 self.mark(role + "_menu_and_trace")
                 check(s.get("battle") == {"observed": False, "reason": "outside_battle"},
@@ -388,29 +397,37 @@ class Lab:
         return snapshot(self.root / role, self.clients[role]["pid"])
 
     def act(self, command, timeout_ms=10000, *, cat=None):
-        check(self.key and set(self.clients) == {"solo"} and processes_match(processes(), self.clients),
+        return self.dispatch("solo", command, timeout_ms, cat=cat)
+
+    def check_control(self, role, command):
+        check(role in self.keys and set(self.clients) == set(self.keys) and
+              processes_match(processes(), self.clients),
               "control_process_changed")
         check(installed() == (self.game, self.account), "installation_changed")
-        folder = self.root / "solo"
+        folder = self.root / role
         check(sha(folder / "mgmp_ctl.exe") == sha(self.bin / "mgmp_ctl.exe"), "controller_changed")
         if command == "game load-lab":
             slot = folder / "mgmp-lab" / self.account / "campaign01.sav"
             check(slot.is_file() and slot.stat().st_nlink == 1 and slot.resolve() == slot
-                  and sha(slot) == self.slots["solo"] and profiles() == self.before, "slot_changed")
-        self.sequence += 1
-        result = control(folder, self.clients["solo"]["pid"], self.key, self.sequence, command, timeout_ms, cat=cat)
-        record = dict(id=self.sequence, operation=command, result=result["result"],
+                  and sha(slot) == self.slots[role] and profiles() == self.before, "slot_changed")
+        return folder, self.clients[role]["pid"]
+
+    def dispatch(self, role, command, timeout_ms=10000, **args):
+        folder, pid = self.check_control(role, command)
+        sequence = self.sequences[role] = self.sequences.get(role, 0) + 1
+        result = control(folder, pid, self.keys[role], sequence, command, timeout_ms, **args)
+        record = dict(side=role, id=sequence, operation=command, result=result["result"],
                       reason=result.get("reason") if result.get("reason") in OUTCOMES else "unknown",
                       dispatched=result.get("dispatched") is True,
                       confirmation_dispatched=result.get("confirmation_dispatched") is True)
         self.report.setdefault("operations", []).append(record)
-        if command.startswith(("game ", "box ", "adventure ")):
+        if not command.startswith("session "):
             self.report["dispatched_actions"] = (self.report.get("dispatched_actions", 0)
                                                  + int(record["dispatched"])
                                                  + int(record["confirmation_dispatched"]))
         if not result["ok"]:
             try:
-                s = self.read("solo")["state"]
+                s = self.read(role)["state"]
                 record["last_scene"] = s["scene"] if s["scene"] in BOOT_NAMES else "other"
                 record["attached"] = [row["name"] for row in s["scenes"] if row["name"] in BOOT_NAMES]
                 record["available"] = [row["name"] for row in s["scenes"] if row.get("controllable")
@@ -420,10 +437,11 @@ class Lab:
         check(result["ok"], "command_" + result["result"],
               {"timeout": "INCONCLUSIVE", "refused": "BLOCKED"}.get(result["result"], "FAIL"))
         check(record["dispatched"] and result["replayed"] is False, "invalid_receipt", "FAIL")
-        if command.startswith(("game ", "box ", "adventure ")):
+        if not command.startswith("session "):
             self.report["player_actions"] += 1 + int(record["confirmation_dispatched"])
-            self.report["solo_actions"] = self.report["player_actions"]
-        return self.read("solo")
+            self.report[role + "_actions"] = self.report.get(role + "_actions", 0) + 1 + int(
+                record["confirmation_dispatched"])
+        return self.read(role)
 
     def box(self, home):
         keys = [c.get("id") for c in home["data"]["cats"] if not c.get("unavailable")]
@@ -522,24 +540,27 @@ class Lab:
         if self.before is not None:
             check(profiles() == self.before, "campaign_changed", "FAIL")
             self.mark("campaign_bytes_unchanged")
-        if self.key:
-            cfg = self.root / "solo/mgmp.json"
+        for role in self.keys:
+            cfg = self.root / role / "mgmp.json"
             if cfg.is_file() and cfg.resolve() == cfg and cfg.stat().st_nlink == 1:
-                if json.loads(cfg.read_bytes()) == configuration("solo", self.port, self.key):
+                if json.loads(cfg.read_bytes()) == self.profile(role):
                     cfg.write_text(json.dumps(configuration("solo", self.port), indent=2), encoding="utf-8")
                     self.mark("control_config_retired")
+
+    def needs_cleanup(self):
+        return os.name == "nt" and (bool(self.clients) or self.before is not None)
 
     def execute(self):
         try:
             try:
                 self.probe()
             finally:
-                if os.name == "nt" and (self.clients or self.before is not None):
+                if self.needs_cleanup():
                     self.cleanup()
             self.report["status"] = "PASS"
         except Stop as e:
             self.report.update(reason=str(e), status=e.status)
-        except (OSError, subprocess.SubprocessError, ValueError, KeyError) as e:
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as e:
             self.report.update(reason=type(e).__name__, status="BLOCKED")
         finally:
             self.report["ended"] = utc()
