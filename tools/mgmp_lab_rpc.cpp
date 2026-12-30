@@ -27,7 +27,8 @@ constexpr Label commands[]={
     {Kind::Launch,"adventure launch"},{Kind::Map,"map inspect"},
     {Kind::StationStatus,"station status"},{Kind::StationPrepare,"station prepare"},
     {Kind::StationCommit,"station commit"},{Kind::BattleActors,"battle actors"},
-    {Kind::BattleActions,"battle actions"},{Kind::EndTurn,"battle end-turn"}
+    {Kind::BattleActions,"battle actions"},{Kind::EndTurn,"battle end-turn"},
+    {Kind::MapSelect,"map select"}
 };
 Json clean_reason(const Json& r) {
     return label(r,"reason",{"precondition","safety_gate","missing_lab_key","invalid_request",
@@ -53,7 +54,43 @@ Json clean_reason(const Json& r) {
         "prep_tag_unreadable","prep_item_unreadable","prep_buttons_unavailable",
         "multiple_starts","chapter_page_observed","native_start_returned",
         "stale_battle_input","wrong_battle_owner","end_button_unavailable","battle_input_spent",
-        "battle_receipt_changed","end_turn_observed"});
+        "battle_receipt_changed","end_turn_observed","node_entry_observed","map_choice_unavailable",
+        "map_choice_changed","map_choice_spent","map_entry_changed"});
+}
+// The guest may have disabled buttons. Keep topology and local readiness
+// separate, and never forward engine strings or pointer values.
+void exits(Json& point,const Json& m,const Json& nodes) {
+    auto status=label(m,"direct_status",{"observed","unobserved","moving","wrong_source",
+        "source_incomplete","bad_outgoing","ambiguous_node","unknown_node"});
+    if (status!="observed") {point["direct_status"]=status;return;}
+    point["direct_status"]="unobserved";
+    if (!m.contains("direct_combat") || !m["direct_combat"].is_array() ||
+        m["direct_combat"].size()>16) return;
+    auto edges=Json::array();
+    std::set<uint32_t> unique;
+    for (const auto& row:m.at("direct_combat")) {
+        const auto id=count(row,"index"), type=count(row,"type");
+        const auto why=label(row,"reason",{"available","wrong_map","bad_incoming","not_adjacent",
+            "closed_node","unbound_button","wrong_clip","inactive","unsupported_trigger","disabled",
+            "blocked","cooldown"});
+        if (id.is_null() || id>=nodes.size() || id==m["at"] || !unique.insert(id.get<uint32_t>()).second ||
+            type.is_null() || type<5 || type>8 || nodes.at(id.get<uint32_t>()).at("type")!=type ||
+            why=="unknown" || !row.contains("ready") || !row["ready"].is_boolean() ||
+            flag(row,"ready")!=(why=="available")) return;
+        edges.push_back({{"index",id},{"type",type},{"ready",flag(row,"ready")},{"reason",why}});
+    }
+    point["direct_status"]=status;
+    point["direct_combat"]=std::move(edges);
+}
+bool available(const Json& point,const Call& q) {
+    if (point.at("direct_status")=="observed") for (const auto& e:point.at("direct_combat"))
+        if (e.at("index")==q.cat && e.at("type")==q.act && flag(e,"ready")) return true;
+    return false;
+}
+bool map_host(const Json& s) {
+    if (s.at("role")!="host" || !s.contains("pair")) return false;
+    const auto& p=s.at("pair");
+    return flag(p,"ready") && flag(p,"matched") && flag(p,"hosting") && !flag(p,"frozen");
 }
 Json job(const Json& c,const char* field) {
     const auto it=c.find(field);
@@ -164,6 +201,9 @@ bool parse(const std::string& line,Call& out) {
     const bool end=q.kind==Kind::EndTurn;
     if (end && (!number("actor",q.cat) || !number("turn",q.round) ||
                 !number("request",q.act) || !number("applied",q.level))) return false;
+    const bool select=q.kind==Kind::MapSelect;
+    if (select && (!number("node",q.cat) || !number("at",q.round) ||
+                   !number("type",q.act) || !number("frame",q.level))) return false;
     const bool page=q.kind==Kind::BattleActors && r.contains("page");
     if (page && !number("page",q.act)) return false;
     if (q.kind==Kind::ClassSelect) {
@@ -177,7 +217,7 @@ bool parse(const std::string& line,Call& out) {
         while (q.level<4 && r["preference"]!=mgmp::inspect::levels[q.level]) ++q.level;
     }
     if (r.size()!=2u+r.contains("timeout_ms")+has_cat(q.kind)+(q.kind==Kind::ClassSelect)+
-        3u*route(q.kind)+2u*lifecycle(q.kind)+page+4u*end || !q.valid()) return false;
+        3u*route(q.kind)+2u*lifecycle(q.kind)+page+4u*end+4u*select || !q.valid()) return false;
     out=q;
     return true;
 }
@@ -197,6 +237,17 @@ void Station::sample(const Json& frame) {
         throw std::runtime_error("unexpected observer");
     history_.add(s);
     latest_=status(s);
+    if (s.at("scene")!="Map" || !map_host(s)) observed_map_=nullptr;
+    if (map_tick_ && s.at("scene")=="Battle" && s.contains("map") &&
+        s["map"].contains("last_entry_request") && s.at("tick_ms").is_number_unsigned()) {
+        const auto& e=s["map"].at("last_entry_request");
+        const auto id=count(e,"index"),type=count(e,"type"),size=count(e,"count"),hash=digest(e,"fingerprint");
+        if (e.contains("sample_ms") && e["sample_ms"].is_number_unsigned() &&
+            e["sample_ms"]>map_tick_ && e["sample_ms"]<=s["tick_ms"] &&
+            !id.is_null() && !size.is_null() && id<size && size<=512 &&
+            !type.is_null() && type>=5 && type<=8 && !hash.is_null() && hash!="0000000000000000")
+            latest_["entry"]={{"index",id},{"type",type},{"count",size},{"fingerprint",hash}};
+    }
     bool active=flag(s,"connected");
     if (history_.failed() || (connected_ && !active)) stop();
     connected_|=active;
@@ -349,9 +400,11 @@ Json Station::shared_map(const Json& s,const Json& d) {
     const auto receipt=label_bytes(group_,encoded.data(),ULONG(encoded.size()));
     if (receipt.is_null()) return nullptr;
     if (sample!=map_tick_) {map_tick_=sample;++map_sequence_;}
-    return {{"observed",true},{"frame",map_sequence_},{"receipt",receipt},{"party",group},
+    Json point={{"observed",true},{"frame",map_sequence_},{"receipt",receipt},{"party",group},
             {"act",a},{"round",r["round"]},{"preference",r["preference"]},
             {"count",m["count"]},{"at",m["at"]},{"fingerprint",hash}};
+    exits(point,m,d["nodes"]);
+    return point;
 }
 
 Json Station::execute(const Call& q,uint64_t deadline) {
@@ -448,7 +501,9 @@ Json Station::execute(const Call& q,uint64_t deadline) {
         }
         if (q.kind==Kind::Party) result["party"]=party(d.at("party"),group_);
         if (q.kind==Kind::Map) {
+            observed_map_=nullptr;
             const auto checkpoint=shared_map(s,d);
+            if (!frozen_ && map_host(s)) observed_map_=checkpoint;
             result["map"]=checkpoint.is_null()?Json{{"observed",false}}:checkpoint;
         }
         if (q.kind==Kind::Prep) {
@@ -463,6 +518,19 @@ Json Station::execute(const Call& q,uint64_t deadline) {
     }
     if (frozen_) return failure(q.id,"writes_frozen");
     Json local={{"id",q.id},{"command",name(q.kind)}};
+    if (q.kind==Kind::MapSelect) {
+        auto observed=std::move(observed_map_);
+        observed_map_=nullptr;
+        if (!map_host(s)) return failure(q.id,"wrong_role");
+        if (observed.is_null() || observed.at("frame")!=q.level || observed.at("at")!=q.round)
+            return failure(q.id,"stale_map_choice");
+        const auto current=shared_map(s,d);
+        if (current.is_null() || current.at("frame")<q.level) return failure(q.id,"stale_map_choice");
+        for (auto k:{"receipt","fingerprint","at","count","party","act","round","preference"})
+            if (current.at(k)!=observed.at(k)) return failure(q.id,"stale_map_choice");
+        if (!available(observed,q) || !available(current,q)) return failure(q.id,"map_choice_unavailable");
+        local.update({{"fingerprint",current.at("fingerprint")},{"node",q.cat},{"at",q.round},{"type",q.act}});
+    }
     if (q.kind==Kind::EndTurn) {
         auto observed=std::move(battle_poll_);
         battle_poll_=nullptr;

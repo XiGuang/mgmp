@@ -281,6 +281,10 @@ public:
         slot.start(e.call,e.issued+e.call.timeout_ms);
         slot.report(out);
     }
+    bool matches_map(uint64_t node,uint64_t at,uint32_t type) const {
+        const auto& q=local_.call;
+        return hosting() && q.kind==rpc::Kind::MapSelect && q.cat==node && q.round==at && q.act==type;
+    }
     bool matches_end(uint64_t actor,uint64_t turn,uint32_t request,uint32_t applied) const {
         const auto& q=local_.call;
         return q.kind==rpc::Kind::EndTurn && q.cat==actor && q.round==turn && q.act==request && q.level==applied;

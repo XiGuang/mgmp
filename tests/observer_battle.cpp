@@ -217,7 +217,7 @@ bool battle_scene(const std::string& name) {
             if (route.mode=="path-ignore") return;
             route.tick=false;
             map_updated(route.screen.data,route.pointers[route.mode=="path-other"?2:1]);
-            battle_scene("solo-end");
+            battle_scene(route.mode=="path-paired"?"owner-host":"solo-end");
         };
         return true;
     }

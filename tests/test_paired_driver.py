@@ -150,6 +150,100 @@ class AttendedChecks(unittest.TestCase):
             self.assertNotIn('key', first)
 
 
+class EntryChecks(unittest.TestCase):
+    def setUp(self):
+        self.driver = paired.Driver(Mock(), dict(act='alley', preference='normal'))
+        self.driver.selected = dict(host=cats(1, 2), guest=cats(3, 4))
+        self.driver.mark('joint_map_verified')
+        self.driver.joint_key = (4, 0, 'alley', 1, 'a'*16, 'b'*32)
+        self.expected = dict(index=2, type=5, count=4, fingerprint='a'*16)
+
+    def sample(self, frame=2):
+        out = {}
+        for side in paired.SIDES:
+            members = [dict(tag=r['tag'], owner=s, source='verified_launch')
+                       for s in paired.SIDES for r in self.driver.selected[s]]
+            pair = dict(matched=True, ready=True, frozen=False, hosting=side == 'host')
+            s = dict(role=side, connected=True, pair=pair, stage='adventure', scene='Map',
+                     controllable=True, switching=False, starts=1, diverged=False, halted=False)
+            edges = [dict(index=i, type=t, ready=side == 'host',
+                          reason='available' if side == 'host' else 'disabled') for i, t in ((1, 8), (2, 5))]
+            m = dict(observed=True, frame=frame, count=4, at=0, act='alley', round=1, preference='normal',
+                     fingerprint='a'*16, receipt='b'*32, party=dict(members=members, four=True),
+                     direct_status='observed', direct_combat=edges)
+            out[side] = dict(state=s, map=m)
+        return out
+
+    def test_older_station_is_observation_only_in_combat(self):
+        paired.require_goal_version('map', dict(serial=7))
+        for goal in ('battle', 'turn'):
+            paired.require_goal_version(goal, dict(serial=8))
+            for value in (7, None, '8', True):
+                with self.assertRaisesRegex(lab.Stop, 'battle_kit_required'):
+                    paired.require_goal_version(goal, dict(serial=value))
+
+    def test_host_only_stable_sorted_selection(self):
+        views = self.sample()
+        self.assertEqual(paired.direct_target(views), dict(node=2, at=0, type=5))
+        for side in paired.SIDES:
+            with self.assertRaisesRegex(lab.Stop, 'stable_map_point_required'):
+                self.driver.call(side, 'map select', node=2, at=0, type=5, frame=2)
+        self.driver.endpoint.request.assert_not_called()
+        views['guest']['map']['direct_combat'].pop()
+        with self.assertRaisesRegex(lab.Stop, 'joint_map_edges_mismatch'):
+            paired.direct_target(views)
+        views['guest']['map']['direct_status'] = 'unobserved'
+        self.assertIsNone(paired.direct_target(views))
+
+    def test_changed_or_invalid_guest_stops_before_dispatch(self):
+        for change in (dict(index=False), dict(type=9), dict(reason='closed_node'),
+                       dict(reason='bad_incoming'), dict(reason='not_adjacent'), dict(ready=True)):
+            self.setUp()
+            views = self.sample(3)
+            views['guest']['map']['direct_combat'][1].update(change)
+            self.driver.both = Mock(side_effect=[self.sample(), views])
+            self.driver.diagnostics = Mock()
+            with self.assertRaises(lab.Stop):
+                self.driver.enter_battle()
+            self.assertTrue(self.driver.frozen)
+            self.driver.diagnostics.assert_called_once()
+            self.driver.endpoint.request.assert_not_called()
+
+    def test_new_checkpoint_must_match_prior_map(self):
+        views = self.sample()
+        for row in views.values():
+            row['map']['receipt'] = 'c'*32
+        self.driver.both = Mock(return_value=views)
+        self.driver.diagnostics = Mock()
+        with self.assertRaisesRegex(lab.Stop, 'map_changed_before_entry'):
+            self.driver.enter_battle()
+        self.driver.endpoint.request.assert_not_called()
+
+    def test_guest_entry_cannot_be_inferred_from_host_or_battle_id(self):
+        for entry, status in [(None, 'INCONCLUSIVE'), (dict(self.expected, index=True), 'INCONCLUSIVE'),
+                              (dict(self.expected, index=1), 'FAIL'), (dict(self.expected, type=7), 'FAIL'),
+                              (dict(self.expected, fingerprint='f'*16), 'FAIL')]:
+            self.setUp()
+            after = self.sample(4)
+            for role, row in after.items():
+                row['state'].update(scene='Battle', battle_id='c'*16, waiting_input=True,
+                                    entry=self.expected if role == 'host' else entry)
+            self.driver.both = Mock(side_effect=[self.sample(), self.sample(), self.sample(3), after])
+            self.driver.endpoint.request.return_value = dict(ok=True, result='success',
+                                                             dispatched=True, reason='node_entry_observed')
+            self.driver.diagnostics = Mock()
+            with self.assertRaises(lab.Stop) as e:
+                self.driver.enter_battle()
+            self.assertEqual(e.exception.status, status)
+            self.assertTrue(self.driver.frozen)
+            self.assertFalse(self.driver.events[-1]['joint_entry'])
+            self.driver.endpoint.request.assert_called_once_with(
+                'host', dict(id=1, command='map select', at=0, node=2, type=5, frame=3))
+            with self.assertRaises(lab.Stop):
+                self.driver.enter_battle()
+            self.driver.endpoint.request.assert_called_once()
+
+
 class DriverChecks(unittest.TestCase):
     def test_distinct_parties_and_explicit_order(self):
         pools = dict(host=cats(3, 10, 1, 4), guest=cats(3, 10))

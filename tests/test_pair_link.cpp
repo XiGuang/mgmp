@@ -98,8 +98,25 @@ void end_turn() {
     EXPECT(ask(l.g,Action::Complete,b+305,end,true).result==Result::Available);
     EXPECT(!l.g.allows(1,end.kind,b+306));
 }
+void map_select() {
+    Lab l;
+    const Call select{1,rpc::Kind::MapSelect,5000,1,0,5,7};
+    EXPECT(select.valid() && !rpc::read(select.kind));
+    EXPECT(ask(l.h,Action::Local,a+291,select).result==Result::Pending);
+    EXPECT(!l.h.allows(1,select.kind,a+292));
+    EXPECT(ask(l.h,Action::Poll,a+293,{},true).call==select);
+    EXPECT(l.h.allows(1,select.kind,a+294) && l.h.matches_map(1,0,5));
+    EXPECT(!l.h.matches_map(2,0,5) && !l.h.matches_map(1,2,5) && !l.h.matches_map(1,0,6));
+    EXPECT(ask(l.h,Action::Complete,a+295,select,true).result==Result::Available);
+    EXPECT(!l.h.allows(1,select.kind,a+296));
+    EXPECT(ask(l.h,Action::Remote,a+297,select).result==Result::Pending);
+    send(l.h,guest,a+298).accept(l.g,host,b+310);
+    EXPECT(ask(l.g,Action::Poll,b+312,{},true).call==select);
+    EXPECT(!l.g.matches_map(1,0,5));
+}
 void commands() {
     end_turn();
+    map_select();
     Lab l;
     auto p=l.request();
     auto bad=p;

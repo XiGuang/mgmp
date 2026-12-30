@@ -108,7 +108,7 @@ python -B -u tools/automation/paired.py --kit "$kit" --goal menu --interactive -
 python -B tools/automation/paired.py --kit "$kit" --goal prep --interactive
 ```
 
-`--goal` 还可选 `menu`、`home`、`boxed`、`room`、`classes`、`map`。从 `home` 开始时，可在交互会话中分别输入 `{"side":"guest","command":"cats list"}` 和 `{"side":"host","command":"cats list"}`，再用 `{"goal":"prep","guest":[1,2],"host":[1,2]}` 选择本轮名单。也可在启动时传 `--guest-cats 1 2 --host-cats 1 2`。省略编号时按名单顺序选择两端不重复的四只猫。每次装箱后和联机后重新核验。用于跨机比对的临时身份标记以本次邀请为密钥，只保留在本轮交互中。
+`--goal` 还可选 `menu`、`home`、`boxed`、`room`、`classes`、`map`、`battle`、`turn`。从 `home` 开始时，可在交互会话中分别输入 `{"side":"guest","command":"cats list"}` 和 `{"side":"host","command":"cats list"}`，再用 `{"goal":"prep","guest":[1,2],"host":[1,2]}` 选择本轮名单。也可在启动时传 `--guest-cats 1 2 --host-cats 1 2`。省略编号时按名单顺序选择两端不重复的四只猫。每次装箱后和联机后重新核验。用于跨机比对的临时身份标记以本次邀请为密钥，只保留在本轮交互中。
 
 `--goal classes` 从相同的双机流程继续，分别复核本端焦点和名单，保留已有职业。对无职业猫优先按战士、医师、猎人、法师等固定顺序选择原版当前可用的职业。两端都到达仓库并取得稳定读数后才算通过。第 2 版只支持到 `prep`，使用新目标前两端均须升级到含整备命令的版本。
 
@@ -117,6 +117,11 @@ python -B tools/automation/paired.py --kit "$kit" --goal map --interactive --clo
 ```
 
 `--goal map` 在仓库不额外分配装备。先由客机点击原版继续，核对两端都收到了该端的已验证出发名单，再让房主继续。如果需要选章或出现意外提示，停止发送操作。进入共同冒险后，两端各取得两个独立更新的静止地图样本，核对路线、出发数据、四只猫的身份和归属、节点顺序及当前位置。只在共同地图已核实后写入 `joint_map`。原始编号和地图种子留在本地。
+
+新版配对诊断构建提供两个短场景。两端都需要支持地图选点和玩家回执，旧的第 7 包仅适用于先前的观察范围。
+
+- `--goal battle` 从上述流程继续。要求两端在同一张静止地图上各获得两个新样本，核对相邻战斗节点集合。按节点类型、编号升序，在房主可用的按钮中选第一项。只允许房主发出一次选点命令。客机按钮可以禁用，但不能缺少相邻关系或显示节点已关闭。两端分别核验入战节点及地图摘要，再核对同一战斗的首个稳定玩家输入点。缺少合法直达节点时报告 `INCONCLUSIVE`。
+- `--goal turn` 再执行一次结束回合，核对两端玩家回执与下一处稳定输入。日志中的 `joint_entry` 和 `synchronized` 分别表示共同入战与单次动作同步。两个短场景均不证明战斗打完或返回地图。失败、超时、证据不足后不会重发。
 
 交互会话自行维护每端请求序号。输入 `{"side":"guest","command":"diagnostic summary"}` 读取客机诊断，输入 `quit` 结束驱动。单次配对的游戏窗口仍由测试员正常关闭，若传入 `--close-host`，则在结束前请求已核对的本地房主正常退出。驱动不操作来历不明的窗口。测试员须确认两端的退出和正式存档核对结果。
 

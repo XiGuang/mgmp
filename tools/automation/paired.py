@@ -33,8 +33,8 @@ READS = frozenset(('game status', 'diagnostic summary', 'party inspect', 'cats l
 WRITES = frozenset(('game play', 'game load-lab', 'box add', 'box remove', 'box ready',
                     'route propose', 'route accept', 'session steam-host', 'session steam-join',
                     'session steam-approve', 'prep focus', 'class select', 'class confirm', 'adventure launch',
-                    'battle end-turn'))
-GOALS = ('menu', 'home', 'boxed', 'room', 'prep', 'classes', 'map')
+                    'map select', 'battle end-turn'))
+GOALS = ('menu', 'home', 'boxed', 'room', 'prep', 'classes', 'map', 'battle', 'turn')
 JOBS = ('Fighter', 'Medic', 'Hunter', 'Mage', 'Tank', 'Thief', 'Necromancer', 'Psychic',
         'Tinkerer', 'Druid', 'Butcher', 'Monk', 'Jester')
 FIRST_LAUNCHER = '632c97f89f313269860c0db6efd6ba7e7b0f67efaa7fba8a9920f8b182449570'
@@ -116,6 +116,31 @@ def map_checkpoint(replies, selected, choice):
     return points[0], frames
 
 
+def direct_target(views):
+    """Compare the edges, never assume the guest's map buttons are enabled."""
+    h, g = (views[s]['map'] for s in SIDES)
+    if any(m.get('direct_status') != 'observed' for m in (h, g)):
+        return None
+    choices = lab.combat_nodes(h)
+    lab.combat_nodes(g)
+    edges = [{(e['type'], e['index']): e['reason'] for e in m['direct_combat']} for m in (h, g)]
+    check(edges[0].keys() == edges[1].keys(), 'joint_map_edges_mismatch', 'FAIL')
+    if not choices:
+        return None
+    kind, node = choices[0]
+    reason = edges[1][kind, node]
+    check(reason not in ('wrong_map', 'bad_incoming', 'not_adjacent', 'closed_node'),
+          'guest_edge_unconfirmed', 'INCONCLUSIVE')
+    return dict(node=node, type=kind, at=h['at'])
+
+
+def verify_entry(state, target):
+    entry = state.get('entry')
+    check(type(entry) is dict and all(type(entry.get(k)) is int for k in ('count', 'index', 'type'))
+          and battle_sync.digest(entry.get('fingerprint')), 'missing_node_entry', 'INCONCLUSIVE')
+    check(entry == target, 'map_entry_changed', 'FAIL')
+
+
 class Endpoint:
     def __init__(self, cli, pid, key):
         self.cli = cli
@@ -159,7 +184,7 @@ class Driver:
         self.evidence = {}
         self.last = None
         self.selected = None
-        self.map_summary = None
+        self.map_summary = self.joint_key = self.entry = self._map = None
         self.battle_checks = []
         self._end = None
         self.action_error = None
@@ -173,6 +198,9 @@ class Driver:
         check(side in SIDES and command in READS | WRITES, 'unsupported_command')
         write = command in WRITES
         check(not write or not self.frozen, 'writes_frozen', 'FAIL')
+        if command == 'map select':
+            grant, self._map = self._map, None
+            check(side == 'host' and grant == params, 'stable_map_point_required')
         if command == 'battle end-turn':
             grant, self._end = self._end, None
             check(grant == (side, params), 'stable_battle_point_required')
@@ -180,6 +208,8 @@ class Driver:
         request = dict(id=self.sequence[side], command=command, **params)
         event = dict(utc=lab.utc(), side=side, id=request['id'], command=command, result='unknown')
         if write:
+            if command == 'map select':
+                event.update(parameters=dict(params), selection='first_direct_combat', joint_entry=False)
             if command == 'class select' and params.get('job') in JOBS:
                 event['job'] = params['job']
             if command == 'battle end-turn':
@@ -243,6 +273,8 @@ class Driver:
                 r = self.call(side, 'battle status')
                 check(r.get('dispatched') is False and type(r.get('state')) is dict,
                       'invalid_battle_receipt', 'FAIL')
+                if self.entry is not None:
+                    verify_entry(r['state'], self.entry)
                 values[side] = r['state']
             return values
 
@@ -462,10 +494,16 @@ class Driver:
         for r in views.values():
             check(expected.items() <= r['route'].items(), 'route_mismatch', 'FAIL')
         self.mark('same_agreed_route')
-        if goal in ('classes', 'map'):
+        if goal in ('classes', 'map', 'battle', 'turn'):
             self.classes()
-        if goal == 'map':
+        if goal in ('map', 'battle', 'turn'):
             self.launch_and_compare(expected)
+        if goal in ('battle', 'turn'):
+            point = self.enter_battle()
+            if goal == 'turn':
+                check(point.get('end_point'), 'end_button_unavailable', 'INCONCLUSIVE')
+                self.end_turn(point['end_point'])
+                self.mark('first_end_turn_synchronized')
 
     def launch_and_compare(self, expected):
         for side in ('guest', 'host'):
@@ -505,12 +543,78 @@ class Driver:
                 key, frames = current
                 check(previous[0] == key, 'map_changed_during_comparison', 'FAIL')
                 if all(a < b for a, b in zip(previous[1], frames, strict=True)):
+                    self.joint_key = key
                     self.map_summary = dict(count=key[0], at=key[1], act=key[2], samples=2)
                     self.mark('joint_map_verified')
                     return
             previous = current
             time.sleep(.1)
         raise lab.Stop('joint_map_unconfirmed', 'INCONCLUSIVE')
+
+    def enter_battle(self):
+        check(not self.frozen and self.joint_key and 'joint_map_verified' in self.marks
+              and self.entry is None, 'joint_map_required')
+        try:
+            return self._enter_battle()
+        except (lab.Stop, KeyError, TypeError, ValueError, AttributeError) as exc:
+            self.frozen = True
+            fault = exc if isinstance(exc, lab.Stop) else lab.Stop('invalid_node_receipt', 'FAIL')
+            self.action_error = dict(utc=lab.utc(), reason=str(fault), status=fault.status,
+                                     event=self.last, readings=dict(self.latest))
+            self.save(self)
+            if not self.first_combat_error:
+                self.diagnostics()
+            raise fault
+        finally:
+            self._map = None
+
+    def _enter_battle(self):
+        previous = None
+        until = time.monotonic()+10
+        while time.monotonic() < until:
+            views = self.both('map inspect')
+            current = map_checkpoint(views, self.selected, self.choice)
+            check(current and self.joint_key == current[0], 'map_changed_before_entry', 'FAIL')
+            _, frames = current
+            choice = direct_target(views)
+            if (choice and previous and choice == previous[0] and
+                    all(a < b for a, b in zip(previous[1], frames, strict=True))):
+                self._map = dict(choice, frame=frames[0])
+                result = self.call('host', 'map select', **self._map)
+                check(result['reason'] == 'node_entry_observed' and not self.frozen,
+                      'unconfirmed_map_selection', 'FAIL')
+                self.entry = dict(index=choice['node'], type=choice['type'], count=self.joint_key[0],
+                                  fingerprint=self.joint_key[4])
+                self.mark('host_native_entry')
+                break
+            previous = choice, frames
+            time.sleep(.1)
+        else:
+            raise lab.Stop('no_direct_combat_button', 'INCONCLUSIVE')
+
+        until = time.monotonic()+10
+        while time.monotonic() < until:
+            states = {s: row['state'] for s, row in self.both().items()}
+            ready = True
+            for side, s in states.items():
+                check(s.get('role') == side and s.get('connected') is True
+                      and s['pair'].get('matched') is True and s.get('stage') == 'adventure',
+                      'battle_session_changed', 'FAIL')
+                check(s.get('halted') is False and s.get('diverged') is False, 'battle_fault', 'FAIL')
+                if s.get('scene') == 'Battle' and s.get('battle_id'):
+                    verify_entry(s, self.entry)
+                if s.get('scene') != 'Battle' or not s.get('battle_id') or s.get('waiting_input') is not True:
+                    ready = False
+            if ready:
+                point = self.sync_check()
+                if point['status'] == 'PASS':
+                    self.events[-1].update(joint_entry=True, battle_id=point['battle_id'])
+                    self.mark('joint_battle_input')
+                    return point
+                if point['status'] == 'FAIL' or self.frozen:
+                    raise lab.Stop(point['reason'], point['status'])
+            time.sleep(.08)
+        raise lab.Stop('joint_battle_input_timeout', 'INCONCLUSIVE')
 
     def prep_view(self, side, page):
         until = time.monotonic()+5
@@ -654,6 +758,11 @@ def source_index():
         digest = hashlib.sha256(z.read('mgmp-P57-R1-station/mgmp_test.exe')).hexdigest()
     check(digest == index['files']['mgmp_test.exe']['sha256'], 'launcher_digest_mismatch')
     return manifest, index
+
+
+def require_goal_version(goal, index):
+    if goal in ('battle', 'turn'):
+        check(type(index.get('serial')) is int and index['serial'] >= 8, 'battle_kit_required')
 
 
 def inspect_kit(root):
@@ -835,7 +944,7 @@ class Run:
         if driver:
             self.report.update(checks=driver.marks, commands=driver.events, last_sample=driver.latest,
                                writes_frozen=driver.frozen, diagnostics=driver.evidence,
-                               joint_map=driver.map_summary)
+                               joint_map=driver.map_summary, requested_entry=driver.entry)
             if driver.battle_checks:
                 points = {(e['battle_id'], e['turn']) for e in driver.battle_checks if e['status'] == 'PASS'}
                 self.report.update(battle_checks=driver.battle_checks, last_agreed=driver.last_agreed,
@@ -878,6 +987,7 @@ class Run:
         check(not lab.processes(), 'game_already_running')
         check(CLI.is_file() and CLI.resolve() == CLI, 'build_paired_cli')
         self.index = inspect_kit(self.root)
+        require_goal_version(self.args.goal, self.index)
         self.before = lab.profiles()
         self.master = secrets.token_hex(16)
         continuous = self.args.continuous
@@ -988,6 +1098,7 @@ class Run:
         options = dict(host=self.args.host_cats, guest=self.args.guest_cats)
         options.update(preferred or {})
         try:
+            require_goal_version(goal, self.index)
             d.probe(goal, options)
             self.report['status'] = 'PASS'
         except lab.Stop as e:

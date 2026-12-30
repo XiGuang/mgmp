@@ -587,6 +587,10 @@ void button_updated(void* button) {
         const auto result=inspect::map_button(r.map,button);
         if (result==inspect::MapMatch::Other) return;
         if (result!=inspect::MapMatch::Ready) return finish("refused","map_choice_changed");
+#ifdef MGMP_LAB_PAIR
+        if (config().pair_station && !pair::link().allows(r.id,rpc::Kind::MapSelect,GetTickCount64()))
+            return finish("refused","safety_gate");
+#endif
         const auto click=reinterpret_cast<void(*)(void*,bool)>(addr_of_call(C_ButtonClick));
         if (!click) return finish("refused","button_unavailable");
         if (claim(op,r.id)) click(button,r.map.press);

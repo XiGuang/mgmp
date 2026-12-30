@@ -93,6 +93,7 @@ rpc::Kind request_kind(control::Op op) {
         case Op::ClassConfirm:return Kind::ClassConfirm;
         case Op::Launch:return Kind::Launch;
         case Op::EndTurn:return Kind::EndTurn;
+        case Op::MapSelect:return Kind::MapSelect;
         case Op::Propose:return Kind::Propose;
         case Op::Accept:return Kind::Accept;
         default:return {};
@@ -125,6 +126,8 @@ bool writes_allowed() noexcept {
     return bridge.ready() && !bridge.frozen();
 }
 bool authorized(uint32_t caller,const control::Request& q) noexcept {
+    if (q.op==control::Op::MapSelect && !bridge.matches_map(q.args.cat,q.args.round,q.args.act))
+        return false;
     if (q.op==control::Op::EndTurn && !bridge.matches_end(q.args.cat,q.args.round,q.args.act,q.args.level))
         return false;
     return caller && config().pair_station==caller &&

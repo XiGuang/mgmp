@@ -9,7 +9,7 @@ enum class Kind : uint32_t {
     Play, LoadLab, BoxAdd, BoxRemove, Ready, Propose, Accept,
     SteamHost, SteamJoin, SteamApprove,
     Prep, PrepFocus, ClassSelect, ClassConfirm, Launch, Map,
-    StationStatus, StationPrepare, StationCommit, BattleActors, BattleActions, EndTurn
+    StationStatus, StationPrepare, StationCommit, BattleActors, BattleActions, EndTurn, MapSelect
 };
 inline bool read(Kind k) {
     return (k>=Kind::Status && k<=Kind::Battle) || k==Kind::Prep || k==Kind::Map ||
@@ -36,6 +36,9 @@ struct Call {
         // EndTurn reuses the four words for actor, turn, request, applied.
         // The station supplies the battle id from its own previous observation.
         if (kind==Kind::EndTurn) return cat<254 && round<UINT32_MAX && act && act<UINT32_MAX && level<UINT32_MAX;
+        // The caller names the host's observed map frame. The station
+        // must still verify the expedition and current map fingerprint.
+        if (kind==Kind::MapSelect) return cat<512 && round<512 && cat!=round && act>=5 && act<=8 && level;
         if (kind==Kind::BattleActors) return !cat && !round && !level && act<=10;
         if (route(kind)) return !cat && act>=1 && act<=3 && level<4 &&
             round<UINT32_MAX && (kind!=Kind::Accept || round);

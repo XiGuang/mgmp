@@ -442,6 +442,44 @@ class Journey(PairFixture):
         samples = {side: self.request(side, 152, 'map inspect') for side in paired.SIDES}
         with self.assertRaisesRegex(lab.Stop, 'joint_map_mismatch'):
             paired.map_checkpoint(samples, driver.selected, driver.choice)
+        self.drive(self.h, 'scene path-paired')
+        self.drive(self.g, 'scene path-disabled')
+        for side in paired.SIDES:
+            m = self.request(side, 153, 'map inspect')['map']
+            self.assertEqual(m['direct_status'], 'observed')
+            edge, = m['direct_combat']
+            self.assertIs(edge['ready'], side == 'host')
+            params = dict(node=1, at=0, type=5, frame=m['frame'])
+            if side == 'host':
+                stale = self.request(side, 154, 'map select', False, **dict(params, frame=params['frame']+1))
+                self.assertEqual(stale['reason'], 'stale_map_choice')
+            res = self.request(side, 155, 'map select', False, **params)
+            self.assertEqual(res['reason'], 'stale_map_choice' if side == 'host' else 'wrong_role')
+            self.assertFalse(res['dispatched'])
+            driver.sequence[side] = 155
+        endpoint = driver.endpoint.request
+
+        def request(side, packet):
+            result = endpoint(side, packet)
+            if packet['command'] == 'map select' and result['ok']:
+                self.assertEqual(side, 'host')
+                self.assertTrue(endpoint(side, packet)['replayed'])
+                # A synthetic guest EnterNode is independent of the host receipt.
+                self.drive(self.g, 'scene entry')
+                self.drive(self.g, 'scene owner-host')
+            return result
+
+        driver.endpoint.request = request
+        point = driver.enter_battle()
+        self.assertEqual(point['status'], 'PASS')
+        self.assertIn('joint_battle_input', driver.marks)
+        self.assertEqual(driver.entry['index'], 1)
+        self.assertEqual([e['side'] for e in driver.events if e.get('joint_entry')], ['host'])
+        for side in paired.SIDES:
+            self.assertEqual(driver.latest[side]['entry'], driver.entry)
+            self.assertNotIn('sample_ms', json.dumps(driver.latest[side]))
+        with self.assertRaisesRegex(lab.Stop, 'joint_map_required'):
+            driver.enter_battle()
 
 
 if __name__ == '__main__':
