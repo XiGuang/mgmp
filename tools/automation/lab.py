@@ -19,6 +19,11 @@ import subprocess
 import tempfile
 import time
 
+if __package__:
+    from .steam_launch import Launch
+else:
+    from steam_launch import Launch
+
 ROOT = Path(__file__).resolve().parents[2]
 RESULTS = ROOT / "build/test-results"
 BINARIES = ("mgmp_loader.exe", "mgmp_preflight.exe", "mgmp_ctl.exe", "mgmp.dll")
@@ -100,7 +105,7 @@ def run(args, timeout=30, **kwargs):
                           creationflags=subprocess.CREATE_NO_WINDOW, **kwargs)
 
 
-def processes(close=None):
+def processes(close=None, *, steam_parent=None):
     # Only JSON data crosses this boundary. No caller-supplied shell commands.
     script = r"""
     $ErrorActionPreference = 'Stop'
@@ -110,20 +115,30 @@ def processes(close=None):
         $birth = $client.StartTime.ToUniversalTime().Ticks.ToString()
         $mods = @($client.Modules | Where-Object ModuleName -eq 'mgmp.dll' |
                   ForEach-Object { $_.FileName })
+        $late = $false
         if ($env:LAB_CLOSE_ID -and $client.Id -eq [int]$env:LAB_CLOSE_ID -and
-            $birth -eq $env:LAB_CLOSE_TIME -and $client.Path -eq $env:LAB_CLOSE_GAME -and
-            $mods.Count -eq 1 -and $mods[0] -eq $env:LAB_CLOSE_MOD) {
-            [void]$client.CloseMainWindow()
+            $birth -eq $env:LAB_CLOSE_TIME -and $client.Path -eq $env:LAB_CLOSE_GAME) {
+            if ($env:LAB_CLOSE_STEAM -and !$mods.Count -and $client.MainWindowHandle) {
+                $record = Get-CimInstance Win32_Process -Filter ("ProcessId=" + $client.Id)
+                $launcher = [Diagnostics.Process]::GetProcessById($record.ParentProcessId)
+                if ($launcher.Path -eq $env:LAB_CLOSE_STEAM -and $launcher.StartTime -lt $client.StartTime) {
+                    $late = $client.CloseMainWindow()
+                }
+            } elseif (!$env:LAB_CLOSE_STEAM -and $mods.Count -eq 1 -and $mods[0] -eq $env:LAB_CLOSE_MOD) {
+                [void]$client.CloseMainWindow()
+            }
         }
-        [pscustomobject]@{pid=$client.Id; birth=$birth; exe=$client.Path; mods=$mods} |
-            ConvertTo-Json -Compress
+        $info = @{pid=$client.Id; birth=$birth; exe=$client.Path; mods=$mods}
+        if ($late) { $info["late_close"] = $true }
+        $info | ConvertTo-Json -Compress
     }
     exit 0
     """
-    env = dict(os.environ, LAB_CLOSE_ID="")
+    env = dict(os.environ, LAB_CLOSE_ID="", LAB_CLOSE_STEAM="")
     if close:
         env.update(LAB_CLOSE_ID=str(close["pid"]), LAB_CLOSE_TIME=close["birth"],
-                   LAB_CLOSE_GAME=close["exe"], LAB_CLOSE_MOD=close["mods"][0])
+                   LAB_CLOSE_GAME=close["exe"], LAB_CLOSE_MOD="" if steam_parent else close["mods"][0],
+                   LAB_CLOSE_STEAM=str(steam_parent) if steam_parent else "")
     ps = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     p = run([ps, "-NoProfile", "-NonInteractive", "-Command", script], env=env, timeout=12)
     check(p.returncode == 0, "process_check_failed")
@@ -163,6 +178,8 @@ def loader_result(code, log):
         if b"0xC0000005" in log:
             raise Stop("access_violation_before_first_frame")
         raise Stop("exited_before_first_frame_no_steam_relaunch")
+    if code and b"No new game ready at" in log:
+        raise Stop("steam_launch_timeout")
     check(not code, "loader_failed")
 
 
@@ -286,6 +303,27 @@ class Lab:
         check(profiles() == self.before, "campaign_changed_during_preparation", "FAIL")
         self.mark("separate_files")
 
+    def retire_late_launch(self, watch):
+        # The test has already failed. Allow a bounded cleanup window only.
+        if not watch:
+            self.mark("steam_launch_unattributed")
+            return
+        until = time.monotonic() + 75
+        sent = False
+        while time.monotonic() < until:
+            current = processes()
+            if not current and sent:
+                self.mark("late_steam_game_closed")
+                return
+            if current and not sent:
+                if len(current) != 1 or current[0]["mods"] or Path(current[0]["exe"]) != self.game:
+                    break
+                if watch.owns(current[0], self.game):
+                    reply = processes(close=current[0], steam_parent=watch.steam)
+                    sent = any(r.get("late_close") is True for r in reply)
+            time.sleep(.4)
+        self.mark("late_steam_close_unconfirmed")
+
     def launch(self, role, explicit=False):
         folder = self.root / role
         check(installed() == (self.game, self.account), "installation_changed")
@@ -298,6 +336,7 @@ class Lab:
         # initialization. A Steam relaunch must create a new process.
         mode = "path" if explicit else "default"
         launch = [folder / "mgmp_loader.exe", self.game if explicit else "--no-update"]
+        watch = Launch.capture() if not explicit and not self.clients else None
         p = run(launch, env=environment(), cwd=folder, timeout=240)
         log = p.stdout + p.stderr
         (folder / ("loader-" + mode + ".log")).write_bytes(log)
@@ -309,6 +348,9 @@ class Lab:
                   "loader_pid_unverified")
             self.clients[role] = client
             self.report["mode"] = "real_pair" if len(self.clients) == 2 else "real_single"
+        if (p.returncode and not explicit and not self.clients and b"starting Mewgenics via Steam" in log
+                and b"No new game ready at" in log and b"Could not start Steam" not in log):
+            self.retire_late_launch(watch)
         loader_result(p.returncode, log)
         check(len(found) == 1, role + "_missing_module")
         check(processes_match(all_games, self.clients), "unexpected_process")

@@ -3,11 +3,12 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from automation import lab
+from automation import lab, steam_launch
 
 
 class LabTests(unittest.TestCase):
@@ -106,6 +107,66 @@ class LabTests(unittest.TestCase):
         with self.assertRaisesRegex(lab.Stop, "access_violation_before_first_frame"):
             lab.loader_result(1, b"[*] first process exited before frame 1 (0xC0000005)")
         lab.loader_result(0, b"[*] first process exited before frame 1 (0x00000000)\n[+] mod loaded.")
+
+    def test_late_steam_launch_evidence(self):
+        with self.assertRaisesRegex(lab.Stop, "steam_launch_timeout"):
+            lab.loader_result(1, b"[!] No new game ready at path")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "logs").mkdir()
+            console = root / "logs/console_log.txt"
+            console.write_bytes(b"old session must not count\n")
+            watch = steam_launch.Launch(root)
+            started = int(watch.started)
+            game = root / "Mewgenics.exe"
+            proc = dict(pid=128, exe=str(game), mods=[],
+                        birth=str(steam_launch.TICKS + (started + 45) * 10_000_000))
+
+            def line(offset, detail):
+                stamp = time.strftime("[%Y-%m-%d %H:%M:%S] ", time.localtime(started + offset))
+                return (stamp + detail + "\n").encode()
+
+            begin = "GameAction [AppID 686060, ActionID 11] : LaunchApp changed task to "
+            added = 'Game process added : AppID 686060 "file", ProcID 128, IP local'
+            event = (line(1, begin + "CheckShaderDepotManifest") + line(44, begin + "CreatingProcess")
+                     + line(45, added) + line(46, begin + "Completed"))
+            with console.open("ab") as stream:
+                stream.write(event)
+            self.assertTrue(watch.owns(proc, game))
+            self.assertFalse(watch.owns(proc, root / "other.exe"))
+            for wrong in (dict(pid=127), dict(mods=["mgmp.dll"]), dict(birth=str(steam_launch.TICKS))):
+                self.assertFalse(watch.owns(dict(proc, **wrong), game))
+            for bad in (event[:-8], event + event, event + line(46, added),
+                        event.replace(b"686060", b"111111"),
+                        event.replace(b"11]", b"12]", 1), event.replace(b"CreatingProcess", b"Waiting")):
+                self.assertFalse(steam_launch.attributed(bad, started, proc))
+            self.assertFalse(steam_launch.attributed(event, started - 30, proc))
+            console.write_bytes(b"")
+            self.assertFalse(watch.owns(proc, game))
+
+    def test_late_close_is_bounded_and_requires_unique_match(self):
+        run = object.__new__(lab.Lab)
+        run.game = Path("Mewgenics.exe")
+        run.report = dict(checks=[])
+        proc = dict(pid=17, birth="19", exe=str(run.game), mods=[])
+        watch = unittest.mock.Mock()
+        watch.owns.return_value = True
+        with patch.object(lab, "processes", side_effect=[[proc], [dict(late_close=True)], []]) as calls, \
+                patch.object(lab.time, "sleep"):
+            run.retire_late_launch(watch)
+            watch.owns.assert_called_once_with(proc, run.game)
+            self.assertEqual(calls.call_args_list[1].kwargs, dict(close=proc, steam_parent=watch.steam))
+            self.assertIn("late_steam_game_closed", run.report["checks"])
+        for ambiguous in ([proc, proc], [dict(proc, mods=["mgmp.dll"])], [dict(proc, exe="other.exe")]):
+            with patch.object(lab, "processes", return_value=ambiguous) as calls:
+                run.retire_late_launch(watch)
+                calls.assert_called_once_with()
+        with patch.object(lab, "processes", return_value=[proc]) as calls, \
+                patch.object(lab.time, "monotonic", side_effect=[0, 1, 76]), patch.object(lab.time, "sleep"):
+            watch.owns.return_value = False
+            run.retire_late_launch(watch)
+            calls.assert_called_once_with()
+            self.assertIn("late_steam_close_unconfirmed", run.report["checks"])
 
     def test_only_recognize_exact_client(self):
         game = Path("game/Mewgenics.exe")
