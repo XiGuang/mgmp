@@ -5,7 +5,7 @@ namespace mgmp {
 const expedition::Bytes* inspect_solo_home();
 bool inspect_solo_box(uint64_t (&ids)[4],size_t& count);
 namespace inspect {
-struct Scene { std::string name; bool suspended; };
+struct Scene { std::string name; bool suspended; bool controllable=false; };
 std::vector<Scene> scenes();
 void start_edge(bool before) noexcept;
 void map_updated(const void* map,const void* entering=nullptr) noexcept;

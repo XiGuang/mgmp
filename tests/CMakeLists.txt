@@ -174,11 +174,13 @@ target_link_libraries(mgmp_link_fixture PUBLIC mgmp_expedition ws2_32 bcrypt)
 add_executable(test_expedition_link test_expedition_link.cpp)
 target_link_libraries(test_expedition_link PRIVATE mgmp_link_fixture)
 add_executable(mgmp_ctl ${CMAKE_SOURCE_DIR}/tools/mgmp_ctl.cpp
+    ${CMAKE_SOURCE_DIR}/tools/mgmp_ctl_control.cpp
     ${CMAKE_SOURCE_DIR}/tools/mgmp_ctl_live.cpp mgmp_ctl_peer.cpp)
 target_link_libraries(mgmp_ctl PRIVATE mgmp_link_fixture)
 target_compile_options(mgmp_ctl PRIVATE /utf-8 /W3)
 set_target_properties(mgmp_ctl PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_executable(test_ctl_observer test_ctl_observer.cpp mgmp_ctl_peer.cpp observer_battle.cpp
+    ${CMAKE_SOURCE_DIR}/src/session/mgmp_control.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect_battle.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect_map.cpp

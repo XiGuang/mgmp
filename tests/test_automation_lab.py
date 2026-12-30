@@ -33,12 +33,14 @@ class LabTests(unittest.TestCase):
         history = []
         scenes = [{"name": n, "suspended": n == "Tutorial"}
                   for n in ("MainMenu", "PauseMenu", "Tutorial", "private")]
-        s = dict(scene="PauseMenu", switching=False, scenes=scenes)
+        s = dict(scene="PauseMenu", switching=False, scenes=scenes, scene_controllable=False)
         self.assertFalse(lab.startup(history, s))
         self.assertFalse(lab.startup(history, dict(s, scene="MainMenu")))
         self.assertEqual(history, [["MainMenu", "Tutorial_suspended", "PauseMenu"]])
+        self.assertTrue(lab.startup(history, dict(s, scene="MainMenu", scene_controllable=True)))
         scenes[1]["suspended"] = True
         s["scene"] = "MainMenu"
+        s["scene_controllable"] = True
         self.assertTrue(lab.startup(history, s))
         self.assertFalse(lab.startup(history, dict(s, switching=True)))
         for i in range(50):
@@ -46,6 +48,49 @@ class LabTests(unittest.TestCase):
             self.assertEqual(lab.startup(history, s), not i % 2)
         self.assertEqual(len(history), 32)
         self.assertNotIn("private", json.dumps(history))
+
+    def test_control_requires_own_client_and_key(self):
+        cfg = lab.configuration("solo", 40000)
+        self.assertNotIn("control_key", cfg["debug"])
+        self.assertNotIn("live_control", cfg["debug"])
+        with self.assertRaises(lab.Stop):
+            lab.configuration("host", 40000, "a"*32)
+        with tempfile.TemporaryDirectory() as temp, patch.object(lab, "RESULTS", Path(temp)), \
+                patch.object(lab.subprocess, "check_output", return_value=b"fixture"), \
+                patch.object(lab, "processes", return_value=[]), patch.object(lab, "control") as act:
+            run = lab.Lab("home", Path(temp))
+            self.assertNotIn(run.key, json.dumps(run.report))
+            with self.assertRaisesRegex(lab.Stop, "control_process_changed"):
+                run.act("game play")
+            act.assert_not_called()
+            run.port = 40000
+            d = run.root/"solo"
+            d.mkdir()
+            path = d/"mgmp.json"
+            path.write_text(json.dumps(lab.configuration("solo", run.port, run.key)))
+            run.cleanup()
+            self.assertEqual(json.loads(path.read_text()), cfg)
+            self.assertNotIn(run.key, json.dumps(run.report))
+
+    def test_home_and_listener_require_observed_outcome(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(lab, "RESULTS", Path(temp)), \
+                patch.object(lab.subprocess, "check_output", return_value=b"fixture"):
+            run = lab.Lab("listen", Path(temp))
+            with patch.object(run, "act", return_value={"state": {"scene": "MainMenu"}}) as request:
+                with self.assertRaisesRegex(lab.Stop, "picker_unconfirmed"):
+                    run.home()
+                request.assert_called_once_with("game play")
+            run.port = 40200
+            run.clients = {"solo": {"pid": 13}}
+            frames = [dict(state=dict(scene="SaveSelectionScreen")),
+                      dict(state=dict(scene="House", role="solo", connected=False, switching=False,
+                                      home_source="last_lab_save"), data=dict(cats=[])),
+                      dict(state=dict(role="host", connected=False)),
+                      dict(state=dict(role="solo", connected=False))]
+            with patch.object(run, "act", side_effect=frames), patch.object(lab, "loopback_listener") as tcp:
+                run.home()
+                tcp.assert_called_once_with(13, 40200)
+                self.assertIn("closed_listener", run.report["checks"])
 
     def test_positive_preflight_only(self):
         good = b"LAB     12345678\nVERIFIED   4 files"

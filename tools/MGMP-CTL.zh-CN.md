@@ -95,6 +95,29 @@ python tools/live_check.py pair build/host.json build/guest.json
 
 `mgmp_ctl --live --pid 1234 --json map inspect` 返回 `state.map` 和节点列表 `data`。`snapshot` 将列表放在 `data.nodes`。标记的所在位置 `at`、移动目标 `next` 和选择 `selected` 采用从零开始的索引，`marker_read=false` 时都不可用。超过 512 个节点、地图暂停或连续 250 毫秒没有更新时拒绝提供节点列表。`combat` 只标识战斗类节点，`reachable=null` 表示可达性未知。节点内的 `last_entry_request` 只证明观察到原版入口，进入成功需要另看场景和战斗证据。
 
+## 独立测试操作
+
+建议直接使用[有限时的实机流程](automation/README.zh-CN.md#从命令行进入测试住宅)。`--live` 仍然只读。额外的 `--control --pid N --json` 按行读取 JSON，要求显式的 PID 和正整数请求号。仅限启用 `MGMP_LIVE_CONTROL` 与 `MGMP_LIVE_INSPECT` 的本机测试版。默认 DLL 与只读诊断 DLL 都没有控制端点。
+
+```jsonl
+{"id":1,"command":"game play"}
+{"id":2,"command":"game load-lab","timeout_ms":20000}
+{"id":3,"command":"session host"}
+{"id":4,"command":"session disconnect"}
+```
+
+| 操作 | 要求 | 成功依据 |
+| --- | --- | --- |
+| `game play` | 未连接的主菜单、原版 Play 可用 | 原版选档页可操作 |
+| `game load-lab` | 原版选档页，镜像重定向钩子有效 | 住宅已加载，实际打开了对应测试镜像 |
+| `session host` | 允许联机的独立测试住宅 | 回环房主已启动，脚本另查系统监听表 |
+| `session join` | 同上，使用本端预配置端口 | 回环握手完成，会话就绪 |
+| `session disconnect` | 仅有房主的空闲监听 | 本端网络关闭 |
+
+控制脚本在独立配置中开启 `debug.test_copy`、`debug.live_inspect`、`debug.live_control` 和 `net.loopback_only`。每次使用新生成的 32 位十六进制 `debug.control_key`，只向命令行子进程传递同值的 `MGMP_LAB_KEY`。不打印密钥、配置或原始快照。服务端使用另一条仅限本机当前登录会话的命名管道，核对 PID 和密钥。管道没有通用按钮、路径、内存或脚本接口。网络地址和端口不可通过命令改变。
+
+每个进程的请求号严格递增。重复最近一条相同请求会返回缓存结果，`replayed=true`。更旧的编号或相同编号的不同命令都会被拒绝。`result` 为 `success`、`failed`、`timeout` 或 `refused`，`dispatched` 表示是否已向游戏发起动作。超时默认 10000 毫秒，允许 250 至 20000 毫秒。通信超时无法证明未执行，先只读检查实际结果，禁止换新编号盲目重试。加入 `--batch` 会在首个非成功响应后停止。
+
 ## 双端模拟示范
 
 以下命令使用模拟模式。每次运行会创建两个独立的模拟进程，用 127.0.0.1 上的临时端口进行 TCP 联机。工具自行准备两份临时 SQLite 住宅，在正常退出和重置时清理。无需安装游戏或登录 Steam，也无需运行加载器或预检程序。

@@ -8,6 +8,8 @@
 #include "mgmp_inspect_json.h"
 #ifdef MGMP_OBSERVER_FIXTURE
 #include "mgmp_inspect.h"
+#include "mgmp_control.h"
+#include "mgmp_addresses.h"
 #endif
 #include "mgmp_savefile.h"
 #include "mgmp_leave.h"
@@ -31,6 +33,8 @@ void scene(const char*,bool,bool);
 #ifdef MGMP_OBSERVER_FIXTURE
 bool battle_scene(const std::string&);
 void poll_battle_fixture();
+extern const char* expected_button;
+void title_overlay(bool,bool);
 #endif
 }
 
@@ -77,6 +81,38 @@ struct Sim {
     RouteView agreed;
     bool started=false;
     std::string actual;
+#ifdef MGMP_OBSERVER_FIXTURE
+    enum class UI { None, Menu, Picker, House } page=UI::None;
+    bool disabled_play=false;
+    inline static unsigned plays=0,loads=0;
+    void control_tick() {
+        control::tick();
+        if (page==UI::Menu) {
+            uint8_t button[kBtn_State+sizeof(int)]{};
+            std::string label=kBtnName_MainMenuPlay;
+            static_assert(sizeof(label)==32);
+            std::memcpy(button+kBtn_Name,&label,sizeof(label));
+            if (disabled_play) std::memcpy(button+kBtn_State,&kBtnState_Disabled,sizeof(int));
+            expected_button=kBtnName_MainMenuPlay;
+            control::button_updated(button);
+            control::button_updated(button);
+            if (!expected_button) {
+                ++plays;
+                page=UI::Picker;
+                scene("SaveSelectionScreen",false,false);
+            }
+            expected_button=nullptr;
+        } else if (page==UI::Picker) {
+            control::selector_updated(this,[](void* selector,int index,unsigned char sound) {
+                CHECK(index==0 && !sound);
+                ++loads;
+                open_solo(index,true);
+                static_cast<Sim*>(selector)->page=UI::House;
+                scene("House",false,false);
+            });
+        }
+    }
+#endif
 
     explicit Sim(bool g):guest(g),base(g?200:100),day(g?90:10) {}
     Bytes resident(int key,bool prepared=false) const {
@@ -93,8 +129,21 @@ struct Sim {
 #endif
         init_fixtures({});
 #ifdef MGMP_OBSERVER_FIXTURE
-        std::ofstream(root/"mgmp.json") << R"({"net":{"own_cats":true,"native_box":true,"loopback_only":true},"debug":{"live_inspect":)"
-            << (profile=="disabled"?"false":"true") << R"(,"test_copy":)" << (profile=="ordinary"?"false":"true") << "}}";
+        Json cfg={{"net",{{"own_cats",true},{"native_box",true},{"loopback_only",true}}},
+                  {"debug",{{"live_inspect",profile!="disabled"},{"test_copy",profile!="ordinary"}}}};
+        if (profile.rfind("control",0)==0) {
+            page=UI::Menu;
+            port=port?port:available_port();
+            cfg["net"]["port"]=port;
+            char key[64]{};
+            GetEnvironmentVariableA("MGMP_FIXTURE_KEY",key,sizeof(key));
+            auto& debug=cfg["debug"];
+            debug["live_control"]=profile!="control-off";
+            debug["control_key"]=key;
+            debug["desync_halt"]=profile!="control-nohalt";
+            disabled_play=profile=="control-disabled";
+        }
+        std::ofstream(root/"mgmp.json")<<cfg.dump();
 #else
         std::ofstream(root/"mgmp.json")<<R"({"net":{"own_cats":true,"native_box":true,"loopback_only":true}})";
 #endif
@@ -117,6 +166,12 @@ struct Sim {
         }
         write_image(slot,before);
 #ifdef MGMP_OBSERVER_FIXTURE
+        if (page==UI::Menu) {
+            scene("MainMenu",false,false);
+            title_overlay(profile=="control-paused",profile=="control-blocked");
+            tick();
+            return port;
+        }
         if (profile=="solo" || profile=="disabled" || profile=="ordinary") {
             open_solo(0,config().test_copy);
             scene("House",false,false);
@@ -142,6 +197,7 @@ struct Sim {
 #ifdef MGMP_OBSERVER_FIXTURE
         poll_battle_fixture();
         inspect::tick();
+        control_tick();
 #endif
     }
     const char* stage() const {
@@ -166,6 +222,10 @@ struct Sim {
                 {"packed",box().packed(false)},{"peer_packed",box().packed(true)},
                 {"original_unchanged",read_image(slot)==before},
                 {"message",*status()?status():session_status()}};
+#ifdef MGMP_OBSERVER_FIXTURE
+        s["plays"]=plays;
+        s["loads"]=loads;
+#endif
         if (trip().stage()==Stage::Adventure) {
             s["launch_hash"]=std::to_string(trip().launch_hash());
             const auto image=read_image(mirror);

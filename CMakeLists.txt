@@ -28,6 +28,10 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 option(MGMP_BUILD_TESTS "build the pure-logic unit tests in tests/" ON)
 option(MGMP_LIVE_INSPECT "Build the lab-only read-only local observer into mgmp.dll" OFF)
+option(MGMP_LIVE_CONTROL "Build local lab commands into the diagnostic DLL" OFF)
+if(MGMP_LIVE_CONTROL AND NOT MGMP_LIVE_INSPECT)
+    message(FATAL_ERROR "MGMP_LIVE_CONTROL requires MGMP_LIVE_INSPECT")
+endif()
 
 # third_party/minhook ships its own CMakeLists.txt (BUILD_SHARED_LIBS is OFF
 # by default there, which is what we want: a static lib folded into mgmp.dll,
@@ -143,6 +147,10 @@ if(MGMP_LIVE_INSPECT)
         src/session/mgmp_inspect_map.cpp)
     target_compile_definitions(mgmp PRIVATE MGMP_LIVE_INSPECT)
     target_link_libraries(mgmp PRIVATE advapi32)
+endif()
+if(MGMP_LIVE_CONTROL)
+    target_sources(mgmp PRIVATE src/session/mgmp_control.cpp)
+    target_compile_definitions(mgmp PRIVATE MGMP_LIVE_CONTROL)
 endif()
 
 add_library(mgmp_update STATIC loader/mgmp_update.cpp)

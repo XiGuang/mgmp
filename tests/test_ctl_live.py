@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,7 @@ class LiveReader(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.env = dict(os.environ, TEMP=temp.name, TMP=temp.name)
+        self.env['MGMP_FIXTURE_KEY'] = secrets.token_hex(16)
         self.addCleanup(self.check_empty)
 
     def check_empty(self):
@@ -134,13 +136,84 @@ class LiveReader(unittest.TestCase):
         self.drive(p, 'scene suspended')
         s = self.query(p, 'status')['state']
         self.assertFalse(s['act_active'])
-        self.assertEqual(s['scenes'], [{'name': 'ActSelection', 'suspended': True}])
+        self.assertEqual(s['scenes'], [{'name': 'ActSelection', 'suspended': True, 'controllable': False}])
         self.assertGreater(s['tick_ms'], first['tick_ms'])
         samples = subprocess.check_output([CLI, '--live', '--json', '--pid', str(p.pid),
                                            '--watch', '3'], cwd=self.root, env=self.env, timeout=8)
         rows = [json.loads(line) for line in samples.splitlines()]
         self.assertEqual([r['id'] for r in rows], [1, 2, 3])
         self.assertEqual(len({r['state']['tick_ms'] for r in rows}), 3)
+
+    def control(self, p, n, cmd, expected='success', key=None, **kwargs):
+        token = self.env['MGMP_FIXTURE_KEY'] if key is None else key
+        payload = json.dumps(dict(id=n, command=cmd, **kwargs)) + '\n'
+        r = subprocess.run([CLI, '--control', '--pid', str(p.pid), '--json', '--batch'],
+                           cwd=self.root, env=dict(self.env, MGMP_LAB_KEY=token),
+                           input=payload, text=True, capture_output=True, timeout=13)
+        self.assertNotIn(token, r.stdout + r.stderr)
+        self.assertNotIn(str(self.root), r.stdout + r.stderr)
+        self.assertEqual(r.returncode, int(expected != 'success'), r.stdout or r.stderr)
+        reply = json.loads(r.stdout)
+        self.assertEqual((reply['mode'], reply['result']), ('control', expected), reply)
+        self.assertEqual(reply['ok'], expected == 'success')
+        return reply
+
+    def test_control_opt_in_and_deadlines(self):
+        for profile in ('control-paused', 'control-blocked'):
+            p, _ = self.server(profile)
+            self.assertFalse(self.query(p, 'status')['state']['scene_controllable'])
+            self.control(p, 1, 'game play', 'refused')
+            self.assertEqual(self.drive(p, 'status')['plays'], 0)
+        for profile in ('solo', 'control-off', 'control-nohalt'):
+            p, _ = self.server(profile)
+            self.assertEqual(self.control(p, 1, 'game play', 'refused')['reason'], 'control_unavailable')
+        p, _ = self.server('control-disabled')
+        r = self.control(p, 1, 'game play', 'timeout', timeout_ms=350)
+        self.assertFalse(r['dispatched'])
+        self.assertTrue(self.control(p, 1, 'game play', 'timeout')['replayed'])
+        self.assertEqual(self.drive(p, 'status')['plays'], 0)
+
+    def test_control_rejections_and_idempotence(self):
+        p, _ = self.server('control')
+        self.query(p, 'game play', False)
+        for n, cmd in ((0, 'game play'), (1, 'game load-lab 2'), (1, 'session join localhost'),
+                       (1, 'game play\nsession host'), (1, 'battle cast'), ('a', 'game play')):
+            self.control(p, n, cmd, 'refused')
+        self.control(p, 1, 'game play', 'refused', arbitrary=True)
+        self.control(p, 1, 'game play', 'refused', timeout_ms=0)
+        bad = self.control(p, 99, 'game play', 'refused', key=secrets.token_hex(16))
+        self.assertEqual(bad['reason'], 'invalid_request')
+        for n, cmd in enumerate(('game load-lab', 'session host', 'session join'), 1):
+            self.assertEqual(self.control(p, n, cmd, 'refused')['reason'], 'precondition')
+        self.assertFalse(self.control(p, 4, 'game play')['replayed'])
+        self.assertTrue(self.control(p, 4, 'game play')['replayed'])
+        for n in (3, 4):
+            self.assertEqual(self.control(p, n, 'game load-lab', 'refused')['reason'], 'stale_or_conflicting_id')
+        self.assertEqual(self.query(p, 'status')['state']['scene'], 'SaveSelectionScreen')
+        self.assertEqual(self.control(p, 5, 'game load-lab')['reason'], 'lab_home_observed')
+        self.assertTrue(self.control(p, 5, 'game load-lab')['replayed'])
+        self.control(p, 6, 'game load-lab', 'refused')
+        state = self.drive(p, 'status')
+        self.assertEqual((state['plays'], state['loads']), (1, 1))
+        self.assertEqual(self.control(p, 7, 'session host')['reason'], 'loopback_listener')
+        self.control(p, 8, 'session host', 'refused')
+        self.assertEqual(self.control(p, 9, 'session disconnect')['reason'], 'disconnected')
+
+    def test_control_real_loopback_fixture(self):
+        h, port = self.server('control')
+        g, _ = self.server('control', port)
+        for p in (h, g):
+            self.control(p, 1, 'game play')
+            self.control(p, 2, 'game load-lab')
+            self.assertEqual(len(self.query(p, 'cats list')['data']), 2)
+        self.control(h, 3, 'session host')
+        self.control(g, 3, 'session join')
+        for p in (h, g):
+            self.wait(p, lambda s: s['connected'] and s['stage']=='home')
+        states = [self.query(p, 'snapshot')['state'] for p in (h, g)]
+        self.assertEqual([s['role'] for s in states], ['host', 'guest'])
+        self.assertTrue(states[0]['run'] and states[0]['run']==states[1]['run'])
+        self.control(h, 4, 'session disconnect', 'refused')
 
     def test_map_observations(self):
         p, _ = self.server('solo')

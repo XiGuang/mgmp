@@ -415,8 +415,19 @@ std::vector<inspect::Scene> inspect::scenes() {
     ensure_state();
     SceneList s{};
     std::vector<Scene> result;
-    if (read_scenes(s)) for (uint32_t i=0;i<s.count;++i)
-        if (!s.dying[i] && s.name[i][0]) result.push_back({s.name[i],s.suspended[i]});
+    if (read_scenes(s)) for (uint32_t i=0;i<s.count;++i) {
+        if (s.dying[i] || !s.name[i][0]) continue;
+        // PauseMenu and Tutorial can remain attached at the title. The
+        // actual page's guards are the same ones used by menu::title_enabled.
+        const auto* p=static_cast<const uint8_t*>(s.ptr[i]);
+        uint8_t paused=1,blocked=1,suspended=1,dying=1;
+        const bool ready=p && !s.suspended[i] &&
+            mem_read(p+kScene_Paused,&paused,1) && !paused &&
+            mem_read(p+kScene_ControlsPrevented,&blocked,1) && !blocked &&
+            mem_read(p+kScene_Suspended,&suspended,1) && !suspended &&
+            mem_read(p+kScene_Destroying,&dying,1) && !dying;
+        result.push_back({s.name[i],s.suspended[i],ready});
+    }
     return result;
 }
 #endif

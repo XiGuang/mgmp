@@ -48,7 +48,7 @@ $config.debug | Add-Member -NotePropertyName live_inspect -NotePropertyValue $tr
 ```
 
 3. 获准后先做副本预检，确认 **VERIFIED** 和 **LAB** 再启动加载器。遵循命令行指南，在玩家手动操作时用 `--live` 观察。核对 `state.source=game`，记录装箱、职业、装备、选章、出发回调与地图载入的先后顺序。优先覆盖直接出发和多章可选两种情形。对照 `scenes`、`act_active` 和 `last_start`，避免把采样遗漏判成跳过选章。
-4. 首先确认住宅快照和整备预览的刷新时机。保持观察接口只读，查询不触发存档或 SQLite 写回。游戏操作命令和真机与模拟端混联仍在规划中。混联需要另行验证握手、身份、资源版本、地图和存档格式。
+4. 首先确认住宅快照和整备预览的刷新时机。保持观察接口只读，查询不触发存档或 SQLite 写回。获准操作测试实例时可使用[独立控制构建](tools/automation/README.zh-CN.md)运行 `home` 与 `listen`。混联需要另行验证握手、身份、资源版本、地图和存档格式。[进度记录](docs/testing/PROGRESS.md)列出模拟和实机覆盖范围。
 
 ## 自动核对观察结果
 

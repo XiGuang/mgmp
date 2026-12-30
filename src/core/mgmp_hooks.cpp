@@ -51,6 +51,9 @@
 #include "mgmp_inspect.h"
 #include "mgmp_inspect_battle.h"
 #endif
+#ifdef MGMP_LIVE_CONTROL
+#include "mgmp_control.h"
+#endif
 #include "mgmp_expedition.h"
 #include "mgmp_ui.h"
 #include "mgmp_menu.h"
@@ -941,6 +944,9 @@ void __fastcall h_ButtonUpdate(void* self) {
     leave_on_button_update(self);
     if (g_startup_complete.load(std::memory_order_acquire) && config().ui)
         menu::observe_button(self);
+#ifdef MGMP_LIVE_CONTROL
+    control::button_updated(self);
+#endif
 }
 
 // The aim preview turns the acting cat while a decision is held, writing the
@@ -995,6 +1001,9 @@ void __fastcall h_SaveSelUpdate(void* self) {
         expedition::native_slot_opened();
         o_SaveSlotClick(self, slot, 0);
     }
+#ifdef MGMP_LIVE_CONTROL
+    else control::selector_updated(self,h_SaveSlotClick);
+#endif
 }
 
 // The client loads the host's run from its own file rather than from the slot
@@ -1038,6 +1047,9 @@ void __fastcall h_FrameBegin(void* self) {
         session_update();
 #ifdef MGMP_LIVE_INSPECT
         inspect::tick();
+#endif
+#ifdef MGMP_LIVE_CONTROL
+        control::tick();
 #endif
         ui_partner_tick();
         invsync_panel_tick();

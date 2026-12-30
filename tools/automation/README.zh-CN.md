@@ -17,6 +17,22 @@ python tools/automation/lab.py pair
 - 可用 `--build` 指向另一份诊断构建目录。成功退出码 0，阻塞或失败为 1。标准输出和本地 `report.json` 汇总结果。仅当窗口在三次采样前后均失焦时才记录 `background_frames`，此项不能证明后台战斗正常。
 - 详细记录在 `build/test-results/lab-*/`。原始日志、配置、存档、签名摘要和个人路径不得提交。每次预检还会在本机备份目录产生一份副本。
 
+## 从命令行进入测试住宅
+
+以下两个实机场景会实际操作游戏。与上面的观察构建分开配置。
+
+```powershell
+cmake -S . -B build_control -A x64 -DMGMP_BUILD_TESTS=ON -DMGMP_LIVE_INSPECT=ON -DMGMP_LIVE_CONTROL=ON
+cmake --build build_control --config Release --target mgmp mgmp_loader mgmp_ctl mgmp_preflight test_ctl_observer
+ctest --test-dir build_control -C Release -R '^(test_ctl_live|test_automation_lab)$' --output-on-failure
+python tools/automation/lab.py home
+python tools/automation/lab.py listen
+```
+
+- 每条实机命令独立运行，使用全新预检、独立配置、本轮随机密钥和一份已验证的测试副本。进入选档前检查主菜单自身的暂停和输入限制，启动时可能同时存在 Tutorial、Cutscene 和 PauseMenu。脚本通过原版 Play 按钮进入选档，只允许 1 号测试副本，经游戏已有的镜像重定向进入住宅。确认可读的测试住宅后返回猫咪数量。箱子尚未观察到时 `box_observed=false`，不能据此断言箱子为空。
+- `listen` 继续从住宅创建本机 TCP 房主，按进程及端口核对系统监听地址是 `127.0.0.1`，仅在没有客机时断开。它只验证单端监听，不证明联机握手。
+- 仅对脚本自己创建且仍符合进程、生成时间和模块路径检查的客户端发命令。遇到拒绝或超时立即停止发命令，正常关闭本轮客户端，核对正式档，撤下临时控制配置。只记录白名单场景和结果。完整原始文件保存在忽略目录。详见[控制协议](../MGMP-CTL.zh-CN.md#独立测试操作)。
+
 ## 双端战斗日志严格判定
 
 ```powershell

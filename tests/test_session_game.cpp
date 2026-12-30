@@ -45,8 +45,8 @@ const void* director_ptr = director;
 // Simulate only the native scene vector. Run the real two-poll detector
 // on both sides, including a suspended menu and a gap during a reload.
 void show_scene(const char* name,bool suspended,bool dying,const char* panel,bool closing) {
-    static uint8_t storage[kScene_Destroying+1]{};
-    static uint8_t items[kScene_Destroying+1]{};
+    static uint8_t storage[kScene_ControlsPrevented+1]{};
+    static uint8_t items[kScene_ControlsPrevented+1]{};
     static const void* scenes[] = {storage,items};
     static const void* range[] = {scenes,scenes+1};
     range[1]=scenes+(panel?2:1);
@@ -56,6 +56,7 @@ void show_scene(const char* name,bool suspended,bool dying,const char* panel,boo
     label.set(name);
     std::memcpy(storage+kScene_Name,&label,sizeof(label));
     storage[kScene_Paused]=panel && !strcmp(panel,"PauseMenu");
+    storage[kScene_ControlsPrevented]=0;
     storage[kScene_Suspended]=suspended;
     storage[kScene_Destroying]=dying;
     if (panel) {
@@ -78,6 +79,14 @@ void show_scene(const char* name,bool suspended,bool dying,const char* panel,boo
 
 void scene(const char* name, bool suspended = false, bool dying = false) {
     show_scene(name,suspended,dying,nullptr,false);
+}
+void title_overlay(bool paused,bool blocked) {
+    show_scene(kScene_MainMenu,false,false,"PauseMenu",false);
+    const void* owner=nullptr;
+    CHECK(leave_find_scene(kScene_MainMenu,&owner,nullptr));
+    auto* page=static_cast<uint8_t*>(const_cast<void*>(owner));
+    page[kScene_Paused]=paused;
+    page[kScene_ControlsPrevented]=blocked;
 }
 void launch_bag(bool closing) {
     show_scene("Map",!closing,false,"Inventory",closing);

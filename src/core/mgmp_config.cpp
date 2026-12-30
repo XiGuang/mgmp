@@ -386,6 +386,20 @@ void config_load(const wchar_t* dll_dir) {
 #if defined(MGMP_LIVE_INSPECT) || defined(MGMP_SESSION_TEST)
         if (g_cfg.test_copy) read_bool(*d,"live_inspect",g_cfg.live_inspect);
 #endif
+#if defined(MGMP_LIVE_CONTROL) || defined(MGMP_SESSION_TEST)
+        // Strict opt-in. Do not truncate or echo a malformed lab key.
+        const auto* control=member(*d,"live_control");
+        const auto* key=member(*d,"control_key");
+        if (g_cfg.live_inspect && control && control->is_boolean() && control->get<bool>() &&
+            key && key->is_string()) {
+            const auto& s=key->get_ref<const std::string&>();
+            if (s.size()==32 && s.find_first_not_of("0123456789abcdef")==s.npos &&
+                s.find_first_not_of('0')!=s.npos) {
+                memcpy(g_cfg.control_key,s.data(),32);
+                g_cfg.live_control=true;
+            }
+        }
+#endif
         if (g_cfg.test_copy) {
             g_cfg.net_own_cats = true;
             g_cfg.hook[T_SaveSlotClick] = true;

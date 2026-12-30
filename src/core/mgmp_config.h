@@ -92,6 +92,10 @@ struct Config {
     // Anything the parser could not make sense of, printed in the startup
     // banner: a misconfigured mod must announce itself, not fail silently.
     char     parse_warnings[512] = {};
+    // Keep Config layout identical in every linked target. Only the separate
+    // control build and the isolated link fixture parse these settings.
+    bool     live_control = false;
+    char     control_key[33]{};
 };
 
 // dll_dir must be the directory containing mgmp.dll (no trailing slash).

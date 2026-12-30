@@ -1,7 +1,8 @@
 """Prepare fresh P57-R1 test copies and probe the supported Steam installation.
 
 Only this invocation's freshly deployed clients can be operated or closed.
-No slot clicks, Steam emulation, force-kill or loader attach. Raw artifacts
+Only the explicit control scenarios may select the lab copy. No force-kill,
+Steam emulation or loader attach. Raw artifacts
 stay in build/test-results. Run from the source checkout with Python 3.13.
 """
 import argparse
@@ -11,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import socket
 import subprocess
@@ -24,6 +26,12 @@ BUILD = "P57-R1"
 STEAM_BUILD = "25143593"
 BOOT_NAMES = ("MainMenu", "SaveSelectionScreen", "House", "Map", "Battle", "Tutorial",
               "Cutscene", "PauseMenu")
+CONTROL_SCENARIOS = ("home", "listen")
+OUTCOMES = ("picker_observed", "lab_home_observed", "loopback_listener", "connected",
+            "disconnected", "deadline", "precondition", "scene_or_profile_changed", "safety_gate",
+            "button_unavailable", "connection_unavailable", "control_error", "reader_left",
+            "invalid_request", "stale_or_conflicting_id", "busy", "control_unavailable",
+            "pid_mismatch", "missing_lab_key", "reply_timeout", "reply_lost", "pipe_busy")
 
 
 class Stop(Exception):
@@ -127,7 +135,7 @@ def matching(client, game, folder):
             and Path(client["mods"][0]) == folder / "mgmp.dll")
 
 
-def configuration(role, port):
+def configuration(role, port, key=None):
     cfg = json.loads((ROOT / "mgmp.json.template").read_text(encoding="utf-8"))
     cfg["game"] = "auto"
     cfg["net"].update(role={"host": "host", "guest": "client", "solo": "off"}[role],
@@ -136,6 +144,9 @@ def configuration(role, port):
     cfg["ui"].update(enabled=True, visible=False)
     cfg["debug"].update(test_copy=True, live_inspect=True, follow=True, join_barrier=True,
                         desync_halt=True, follow_delay_ms=0)
+    if key:
+        check(role == "solo" and re.fullmatch("[0-9a-f]{32}", key), "bad_control_profile")
+        cfg["debug"].update(live_control=True, control_key=key)
     return cfg
 
 
@@ -187,7 +198,37 @@ def startup(history, state):
             history.pop(1)
         history.append(current)
     return (state["scene"] == "MainMenu" and "MainMenu" in current
-            and state["switching"] is False and "PauseMenu" not in current)
+            and state["switching"] is False and state.get("scene_controllable") is True)
+
+
+def control(folder, pid, key, request_id, command, timeout_ms=10000):
+    request = dict(id=request_id, command=command, timeout_ms=timeout_ms)
+    result = subprocess.run([folder / "mgmp_ctl.exe", "--control", "--pid", str(pid),
+                             "--json", "--batch"], input=(json.dumps(request)+"\n").encode(),
+                            env=dict(os.environ, MGMP_LAB_KEY=key), capture_output=True,
+                            timeout=timeout_ms/1000+4, creationflags=subprocess.CREATE_NO_WINDOW)
+    r = json.loads(result.stdout)
+    check(r["mode"] == "control" and r["id"] == request_id and r["command"] == command and
+          r["result"] in ("success", "refused", "timeout", "failed") and
+          r["ok"] is (r["result"] == "success") and result.returncode == int(not r["ok"]),
+          "invalid_control_response", "FAIL")
+    return r
+
+
+def loopback_listener(pid, port):
+    ps = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    script = r"""
+    $ErrorActionPreference='Stop'
+    $listeners=@(Get-NetTCPConnection -State Listen | Where-Object {
+        $_.OwningProcess -eq [int]$env:LAB_OWNER -and $_.LocalPort -eq [int]$env:LAB_PORT
+    })
+    if ($listeners.Count -eq 1 -and $listeners[0].LocalAddress -eq '127.0.0.1') {exit 0}
+    exit 2
+    """
+    p = run([ps, "-NoProfile", "-NonInteractive", "-Command", script],
+            env=dict(os.environ, LAB_OWNER=str(pid), LAB_PORT=str(port)), timeout=12)
+    check(p.returncode != 2, "unexpected_listener", "FAIL")
+    check(p.returncode == 0, "listener_query_unavailable")
 
 
 class Lab:
@@ -197,6 +238,8 @@ class Lab:
         self.guest_path = guest_path
         self.clients = {}
         self.slots = {}
+        self.key = secrets.token_hex(16) if scenario in CONTROL_SCENARIOS else None
+        self.sequence = 0
         self.before = None
         RESULTS.mkdir(parents=True, exist_ok=True)
         self.root = Path(tempfile.mkdtemp(prefix="lab-"+time.strftime("%Y%m%d-%H%M%S-"), dir=RESULTS))
@@ -218,17 +261,19 @@ class Lab:
         environment()
         cache = (self.bin.parent / "CMakeCache.txt").read_text(encoding="utf-8")
         check("MGMP_LIVE_INSPECT:BOOL=ON" in cache.splitlines(), "requires_diagnostic_build")
+        if self.key:
+            check("MGMP_LIVE_CONTROL:BOOL=ON" in cache.splitlines(), "requires_control_build")
         self.before = profiles()
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
-        roles = ["solo"] if self.scenario == "solo" else ["host", "guest"]
+        roles = ["solo"] if self.scenario == "solo" or self.key else ["host", "guest"]
         for role in roles:
             folder = self.root / role
             folder.mkdir()
             for name in BINARIES:
                 shutil.copyfile(self.bin / name, folder / name)
-            cfg = configuration(role, self.port)
+            cfg = configuration(role, self.port, self.key)
             (folder / "mgmp.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
             p = run([folder / "mgmp_preflight.exe", "--quiet"], timeout=120, cwd=folder)
             (folder / "preflight.log").write_bytes(p.stdout + p.stderr)
@@ -246,7 +291,7 @@ class Lab:
         check(installed() == (self.game, self.account), "installation_changed")
         check(processes_match(processes(), self.clients), "unexpected_process")
         check(all(sha(folder / name) == sha(self.bin / name) for name in BINARIES)
-              and json.loads((folder / "mgmp.json").read_bytes()) == configuration(role, self.port)
+              and json.loads((folder / "mgmp.json").read_bytes()) == configuration(role, self.port, self.key)
               and self.slots[role] == sha(folder / "mgmp-lab" / self.account / "campaign01.sav"),
               "deployment_changed")
         # The documented explicit-path launch still runs the original Steam
@@ -291,12 +336,66 @@ class Lab:
     def read(self, role):
         return snapshot(self.root / role, self.clients[role]["pid"])
 
+    def act(self, command, timeout_ms=10000):
+        check(self.key and set(self.clients) == {"solo"} and processes_match(processes(), self.clients),
+              "control_process_changed")
+        check(installed() == (self.game, self.account), "installation_changed")
+        folder = self.root / "solo"
+        check(sha(folder / "mgmp_ctl.exe") == sha(self.bin / "mgmp_ctl.exe"), "controller_changed")
+        if command == "game load-lab":
+            slot = folder / "mgmp-lab" / self.account / "campaign01.sav"
+            check(slot.is_file() and slot.stat().st_nlink == 1 and slot.resolve() == slot
+                  and sha(slot) == self.slots["solo"] and profiles() == self.before, "slot_changed")
+        self.sequence += 1
+        result = control(folder, self.clients["solo"]["pid"], self.key, self.sequence, command, timeout_ms)
+        record = dict(id=self.sequence, operation=command, result=result["result"],
+                      reason=result.get("reason") if result.get("reason") in OUTCOMES else "unknown",
+                      dispatched=result.get("dispatched") is True)
+        self.report.setdefault("operations", []).append(record)
+        if not result["ok"]:
+            try:
+                s = self.read("solo")["state"]
+                record["last_scene"] = s["scene"] if s["scene"] in BOOT_NAMES else "other"
+                record["available"] = [row["name"] for row in s["scenes"] if row.get("controllable")
+                                       and row["name"] in BOOT_NAMES]
+            except (Stop, KeyError, OSError, ValueError, subprocess.SubprocessError):
+                record["last_scene"] = "unavailable"
+        check(result["ok"], "command_" + result["result"],
+              {"timeout": "INCONCLUSIVE", "refused": "BLOCKED"}.get(result["result"], "FAIL"))
+        check(record["dispatched"] and result["replayed"] is False, "invalid_receipt", "FAIL")
+        if command.startswith("game "):
+            self.report["player_actions"] += 1
+            self.report["solo_actions"] = self.report["player_actions"]
+        return self.read("solo")
+
+    def home(self):
+        picker = self.act("game play")
+        check(picker["state"]["scene"] == "SaveSelectionScreen", "picker_unconfirmed", "INCONCLUSIVE")
+        r = self.act("game load-lab", 20000)
+        s = r["state"]
+        check(s["scene"] == "House" and s["home_source"] == "last_lab_save" and
+              s["role"] == "solo" and not s["connected"] and not s["switching"] and
+              isinstance(r["data"].get("cats"), list), "home_unconfirmed", "INCONCLUSIVE")
+        self.report["eligible_cats"] = len(r["data"]["cats"])
+        self.report["box_observed"] = "ids" in s.get("local", {})
+        self.mark("verified_lab_home")
+        if self.scenario == "listen":
+            s = self.act("session host")["state"]
+            check(s["role"] == "host" and not s["connected"], "listener_not_idle", "FAIL")
+            loopback_listener(self.clients["solo"]["pid"], self.port)
+            self.mark("loopback_only_listener")
+            s = self.act("session disconnect")["state"]
+            check(s["role"] == "solo" and not s["connected"], "disconnect_unconfirmed", "FAIL")
+            self.mark("closed_listener")
+
     def probe(self):
         self.prepare()
         if self.scenario == "prepare":
             return
-        if self.scenario == "solo":
+        if self.scenario == "solo" or self.key:
             self.launch("solo")
+            if self.key:
+                self.home()
         else:
             self.launch("host")
             self.launch("guest", explicit=self.guest_path)
@@ -331,6 +430,12 @@ class Lab:
         if self.before is not None:
             check(profiles() == self.before, "campaign_changed", "FAIL")
             self.mark("campaign_bytes_unchanged")
+        if self.key:
+            cfg = self.root / "solo/mgmp.json"
+            if cfg.is_file() and cfg.resolve() == cfg and cfg.stat().st_nlink == 1:
+                if json.loads(cfg.read_bytes()) == configuration("solo", self.port, self.key):
+                    cfg.write_text(json.dumps(configuration("solo", self.port), indent=2), encoding="utf-8")
+                    self.mark("control_config_retired")
 
     def execute(self):
         try:
@@ -356,14 +461,15 @@ def processes_match(actual, expected):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scenario", choices=["prepare", "solo", "pair"])
-    parser.add_argument("--build", type=Path, default=ROOT / "build_inspect")
+    parser.add_argument("scenario", choices=["prepare", "solo", "pair", *CONTROL_SCENARIOS])
+    parser.add_argument("--build", type=Path)
     parser.add_argument("--guest-path", action="store_true",
                         help="diagnose the loader's explicit game-path launch (pair only)")
     args = parser.parse_args()
     if args.guest_path and args.scenario != "pair":
         parser.error("--guest-path requires pair")
-    lab = Lab(args.scenario, args.build, args.guest_path)
+    build = args.build or ROOT / ("build_control" if args.scenario in CONTROL_SCENARIOS else "build_inspect")
+    lab = Lab(args.scenario, build, args.guest_path)
     result = lab.execute()
     print(json.dumps(result))
     return 0 if result["status"] == "PASS" else 1

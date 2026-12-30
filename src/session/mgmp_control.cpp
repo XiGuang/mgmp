@@ -1,0 +1,265 @@
+// Opt-in, lab-only command channel, independent of the outbound observer.
+// FrameBegin never waits for I/O. Native UI actions are claimed once in their
+// own updated callback, with the original button and save redirect guards.
+#include "mgmp_control.h"
+#include "mgmp_control_wire.h"
+#include "mgmp_lab_pipe.h"
+#include "mgmp_addresses.h"
+#include "mgmp_config.h"
+#include "mgmp_inspect.h"
+#include "mgmp_mem.h"
+#include "mgmp_hooks.h"
+#include "mgmp_resolve.h"
+#include "mgmp_session.h"
+#include "mgmp_continuity.h"
+#include "mgmp_lockstep.h"
+#include "mgmp_savefile.h"
+#include "mgmp_net.h"
+#include "mgmp_steam.h"
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+
+namespace mgmp::control {
+namespace {
+bool enabled() noexcept {
+    const auto& c=config();
+    return c.test_copy && c.live_inspect && c.live_control && c.control_key[0] && c.test_root[0] &&
+        c.net_native_box && c.net_own_cats && c.net_loopback_only && c.net_control_auto &&
+        c.net_follow && c.net_join_barrier && c.net_desync_halt && c.ui &&
+        c.net_port>=1024 && !strcmp(c.net_addr,"127.0.0.1");
+}
+
+enum class Page { Other, Menu, Picker, Home };
+Page page() {
+    if (savefile_switching() || continuity::blocks_input() || continuity::block_gameplay() ||
+        lockstep_halted() || steam::active()) return Page::Other;
+    Page p=Page::Other;
+    for (const auto& s:inspect::scenes()) {
+        if (!s.controllable) continue;
+        const auto& n=s.name;
+        if (n=="Inventory" || n=="ActSelection" || n=="ClassChooser" ||
+            n=="StorageItems" || n=="Map" || n=="Battle" || n=="Shop" || n=="WorldEvent" ||
+            n=="NPCOffice") return Page::Other;
+        Page found=n=="MainMenu"?Page::Menu:n=="SaveSelectionScreen"?Page::Picker:
+                   n=="House"?Page::Home:Page::Other;
+        if (found==Page::Other) continue;
+        if (p!=Page::Other) return Page::Other;
+        p=found;
+    }
+    return p;
+}
+
+bool solo() {
+    return enabled() && !net_active() && !session_own_cats() && session_wants_own_cats() &&
+           !session_request_pending() && !savefile_solo_issue();
+}
+bool redirect_ready() {
+    return hooks_is_live(T_SaveSlotClick) && hooks_is_live(T_SaveSelUpdate) &&
+           hooks_is_live(T_MewDirectorInit);
+}
+bool permitted(Op op) {
+    if (!enabled() || !redirect_ready() || session_request_pending()) return false;
+    if (op==Op::Play || op==Op::LoadLab)
+        return solo() && !savefile_local_selected() && page()==(op==Op::Play?Page::Menu:Page::Picker);
+    if (page()!=Page::Home) return false;
+    if (op==Op::Disconnect)
+        return net_active() && session_own_cats() && !session_ready() && net_role()==NetRole::Host &&
+               net_peer_count()<=1;
+    return (op==Op::Host || op==Op::Join) && solo() && savefile_local_ready() && inspect_solo_home();
+}
+
+struct Result {
+    uint64_t id=0,deadline=0;
+    Op op{};
+    bool dispatched=false;
+    const char* status=nullptr;
+    const char* reason=nullptr;
+    void finish(const char* value,const char* why) noexcept {status=value;reason=why;}
+};
+Result latest;
+std::atomic<Op> armed{};
+SRWLOCK mutex=SRWLOCK_INIT;
+struct Lock {
+    Lock() { AcquireSRWLockExclusive(&mutex); }
+    ~Lock() { ReleaseSRWLockExclusive(&mutex); }
+};
+
+void finish(const char* status,const char* reason) noexcept {
+    Lock lock;
+    if (!latest.id || latest.status) return;
+    armed.store(Op{});
+    latest.finish(status,reason);
+}
+
+// No remembered native object and no native call under the command lock.
+bool claim(Op op) noexcept {
+    if (armed.load()!=op) return false;
+    bool valid=false;
+    try { valid=permitted(op); } catch (...) {}
+    Lock lock;
+    if (armed.load()!=op || latest.status || latest.dispatched) return false;
+    armed.store(Op{});
+    if (GetTickCount64()>=latest.deadline) latest.finish("timeout","deadline");
+    else if (!valid) latest.finish("refused","scene_or_profile_changed");
+    else latest.dispatched=true;
+    return latest.dispatched;
+}
+
+void start(Op op) {
+    if (!permitted(op)) return finish("refused","precondition");
+    {
+        Lock lock;
+        if (GetTickCount64()>=latest.deadline) return latest.finish("timeout","deadline");
+        if (op==Op::Play || op==Op::LoadLab) {
+            armed.store(op);
+            return;
+        }
+        latest.dispatched=true;
+    }
+    if (op==Op::Host) session_request_host(config().net_port);
+    if (op==Op::Join) session_request_join("127.0.0.1",config().net_port);
+    if (op==Op::Disconnect) session_request_disconnect();
+}
+
+void advance() {
+    Result r;
+    {Lock lock;r=latest;}
+    if (!r.id || r.status) return;
+    if (GetTickCount64()>=r.deadline) return finish("timeout","deadline");
+    if (!enabled() || lockstep_halted() || savefile_solo_issue())
+        return finish("failed","safety_gate");
+    if (!r.dispatched) return;
+    switch (r.op) {
+        case Op::Play:
+            if (page()==Page::Picker) finish("success","picker_observed");
+            break;
+        case Op::LoadLab:
+            if (page()==Page::Home && savefile_local_selected() && inspect_solo_home())
+                finish("success","lab_home_observed");
+            break;
+        case Op::Host:
+        case Op::Join:
+            if (session_request_pending()) break;
+            if (!net_active()) finish("failed","connection_unavailable");
+            else if (r.op==Op::Host && net_role()==NetRole::Host)
+                finish("success","loopback_listener");
+            else if (r.op==Op::Join && net_role()==NetRole::Client && session_ready())
+                finish("success","connected");
+            break;
+        case Op::Disconnect:
+            if (!session_request_pending() && !net_active()) finish("success","disconnected");
+            break;
+    }
+}
+
+struct Server {
+    HANDLE pipe=INVALID_HANDLE_VALUE;
+    uint64_t since=0,retry=0;
+    bool serving=false,written=false,replayed=false;
+    ~Server() {if (pipe!=INVALID_HANDLE_VALUE) CloseHandle(pipe);}
+    void close() noexcept {
+        if (serving) {
+            Lock lock;
+            if (!latest.dispatched && !latest.status) {
+                armed.store(Op{});
+                latest.finish("refused","reader_left");
+            }
+        }
+        if (pipe!=INVALID_HANDLE_VALUE) DisconnectNamedPipe(pipe);
+        serving=written=replayed=false;
+        since=0;
+    }
+    void reply(const Result& r) {
+        char data[max_reply]{};
+        int n=std::snprintf(data,sizeof(data),
+            R"({"id":%llu,"ok":%s,"result":"%s","reason":"%s","dispatched":%s,"replayed":%s})",
+            static_cast<unsigned long long>(r.id),!strcmp(r.status,"success")?"true":"false",
+            r.status,r.reason,r.dispatched?"true":"false",replayed?"true":"false");
+        DWORD sent=0;
+        if (n<=0 || n>=int(sizeof(data)) || !WriteFile(pipe,data,DWORD(n),&sent,nullptr) || sent!=DWORD(n))
+            return close();
+        written=true;
+        since=GetTickCount64();
+    }
+    void accept(const Request& q) {
+        Result r{q.id,q.deadline,q.op};
+        const auto now=GetTickCount64();
+        if (q.schema!=version || q.pid!=GetCurrentProcessId() || !q.id || !allowed(q.op) || q.reserved ||
+            memcmp(q.key,config().control_key,sizeof(q.key))) r.finish("refused","invalid_request");
+        else if (q.deadline<=now || q.deadline-now>max_wait_ms) r.finish("timeout","deadline");
+        else {
+            Lock lock;
+            if (q.id==latest.id && q.op==latest.op) replayed=true;
+            else if (q.id<=latest.id) r.finish("refused","stale_or_conflicting_id");
+            else if (latest.id && !latest.status) r.finish("refused","busy");
+            else latest=r;
+        }
+        if (r.status) return reply(r);
+        serving=true;
+        if (!replayed) start(q.op);
+    }
+    void poll() {
+        advance();
+        const auto now=GetTickCount64();
+        if (now<retry) return;
+        if (pipe==INVALID_HANDLE_VALUE) {
+            pipe=lab::local_pipe(endpoint(GetCurrentProcessId()),max_reply,sizeof(Request));
+            if (pipe==INVALID_HANDLE_VALUE) {retry=now+5000;return;}
+        }
+        if (!since) {
+            if (ConnectNamedPipe(pipe,nullptr)) return;
+            const auto e=GetLastError();
+            if (e==ERROR_PIPE_LISTENING) return;
+            if (e!=ERROR_PIPE_CONNECTED) return close();
+            since=now;
+        }
+        DWORD bytes=0;
+        if (!PeekNamedPipe(pipe,nullptr,0,nullptr,&bytes,nullptr)) return close();
+        if (written) {
+            if (now-since>=1500) close();
+            return;
+        }
+        if (!serving) {
+            if (!bytes) {if (now-since>=1000) close();return;}
+            Request q{};
+            DWORD n=0;
+            if (bytes!=sizeof(q) || !ReadFile(pipe,&q,sizeof(q),&n,nullptr) || n!=sizeof(q)) return close();
+            accept(q);
+            SecureZeroMemory(q.key,sizeof(q.key));
+        }
+        if (serving && !written) {
+            Result r;
+            {Lock lock;r=latest;}
+            if (r.status) reply(r);
+        }
+    }
+};
+} // namespace
+
+void tick() noexcept {
+    if (!enabled()) return;
+    static Server server;
+    try { server.poll(); }
+    catch (...) {
+        finish("failed","control_error");
+        server.close();
+    }
+}
+
+void button_updated(void* button) {
+    if (!button || armed.load()!=Op::Play) return;
+    auto* b=static_cast<const uint8_t*>(button);
+    char name[64]{};
+    int state=0;
+    if (!mem_read_std_string(b+kBtn_Name,name,sizeof(name)) || strcmp(name,kBtnName_MainMenuPlay) ||
+        !mem_read(b+kBtn_State,&state,sizeof(state)) || state==kBtnState_Disabled) return;
+    const auto click=reinterpret_cast<void(*)(void*,bool)>(addr_of_call(C_ButtonClick));
+    if (!click) return finish("refused","button_unavailable");
+    if (claim(Op::Play)) click(button,false);
+}
+void selector_updated(void* selector,Click click) {
+    if (!selector || !click || armed.load()!=Op::LoadLab) return;
+    if (claim(Op::LoadLab)) click(selector,0,0);
+}
+} // namespace mgmp::control

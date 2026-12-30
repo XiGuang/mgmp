@@ -10,7 +10,7 @@
 #include "mgmp_savefile.h"
 #include "mgmp_log.h"
 #include <windows.h>
-#include <sddl.h>
+#include "mgmp_lab_pipe.h"
 #include <algorithm>
 
 namespace mgmp::inspect {
@@ -26,7 +26,7 @@ unsigned starts=0;
 Json visible(const std::vector<Scene>& observations) {
     auto result=Json::array();
     for (const auto& s:observations)
-        result.push_back({{"name",s.name},{"suspended",s.suspended}});
+        result.push_back({{"name",s.name},{"suspended",s.suspended},{"controllable",s.controllable}});
     return result;
 }
 
@@ -141,6 +141,13 @@ Json snapshot() {
     out["scenes"]=visible(attached);
     bool house=false,battle=false;
     for (const auto& a:attached) if (a.name=="Battle") battle=true;
+    for (const char* name:{"Inventory","ActSelection","StorageItems","ClassChooser","WorldEvent",
+                           "Shop","NPCOffice","Battle","Map","House","SaveSelectionScreen","MainMenu"}) {
+        if (std::any_of(attached.begin(),attached.end(),[=](const Scene& s){
+            return s.controllable && s.name==name;
+        })) {out["scene"]=name;break;}
+    }
+    out["scene_controllable"]=out["scene"]!="unknown";
     for (const char* name:{"PauseMenu","Inventory","ActSelection","StorageItems","ClassChooser",
                            "WorldEvent","Shop","NPCOffice","Battle","Map","House","Cutscene","Tutorial",
                            "SaveSelectionScreen","MainMenu"}) {
@@ -154,40 +161,14 @@ Json snapshot() {
     if (house && !savefile_switching() && (t.stage()==Stage::Off || t.stage()==Stage::Local))
         residence(out,t.stage()==Stage::Off);
     if (t.stage()!=Stage::Off && session_native_box()) party(out);
-    out["battle"]=battle_snapshot(battle,out["scene"]=="Battle" && !savefile_switching(),GetTickCount64());
-    out["map"]=map_snapshot(out["scene"]=="Map" && !savefile_switching(),
+    const bool accepts=out["scene_controllable"]==true && !savefile_switching();
+    out["battle"]=battle_snapshot(battle,out["scene"]=="Battle" && accepts,GetTickCount64());
+    out["map"]=map_snapshot(out["scene"]=="Map" && accepts,
                             battle || out["scene"]=="WorldEvent" || out["scene"]=="Shop",GetTickCount64());
     if (t.id()) out["run"]=std::to_string(t.id());
     if (t.launch_hash()) out["launch_hash"]=std::to_string(t.launch_hash());
     out["tick_ms"]=GetTickCount64();
     return out;
-}
-
-// Restrict reads to the interactive logon. Deny remote access, never adopt
-// an existing pipe and never fall back to a default descriptor on failure.
-HANDLE create_pipe() {
-    HANDLE token=nullptr;
-    if (!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)) return INVALID_HANDLE_VALUE;
-    alignas(TOKEN_GROUPS) BYTE storage[sizeof(TOKEN_GROUPS)+SECURITY_MAX_SID_SIZE+64]{};
-    DWORD n=0;
-    const bool ok=GetTokenInformation(token,TokenLogonSid,storage,sizeof(storage),&n)!=FALSE;
-    CloseHandle(token);
-    auto* groups=reinterpret_cast<const TOKEN_GROUPS*>(storage);
-    LPWSTR sid=nullptr;
-    if (!ok || groups->GroupCount!=1 || !ConvertSidToStringSidW(groups->Groups[0].Sid,&sid))
-        return INVALID_HANDLE_VALUE;
-    auto dacl=std::wstring(L"D:P(A;;GR;;;")+sid+L")";
-    LocalFree(sid);
-    PSECURITY_DESCRIPTOR desc=nullptr;
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(dacl.c_str(),SDDL_REVISION_1,&desc,nullptr))
-        return INVALID_HANDLE_VALUE;
-    SECURITY_ATTRIBUTES sa{sizeof(sa),desc,FALSE};
-    HANDLE pipe=CreateNamedPipeW(pipe_name(GetCurrentProcessId()).c_str(),
-        PIPE_ACCESS_OUTBOUND|FILE_FLAG_FIRST_PIPE_INSTANCE,
-        PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_NOWAIT|PIPE_REJECT_REMOTE_CLIENTS,
-        1,max_bytes,0,0,&sa);
-    LocalFree(desc);
-    return pipe;
 }
 
 struct Publisher {
@@ -199,7 +180,7 @@ struct Publisher {
         if (now<next) return;
         next=now+15;
         if (pipe==INVALID_HANDLE_VALUE) {
-            pipe=create_pipe();
+            pipe=lab::local_pipe(pipe_name(GetCurrentProcessId()),max_bytes);
             if (pipe==INVALID_HANDLE_VALUE) {
                 log_line("INSPECT","local read-only pipe unavailable, code=%lu",GetLastError());
                 next=now+10000;
