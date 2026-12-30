@@ -502,7 +502,7 @@ class LiveReader(unittest.TestCase):
         self.query(p, 'battle actions', False)
         b = self.query(p, 'battle status')['state']['battle']
         self.assertEqual(b['native_applies'], 1)
-        self.assertEqual(b['last_apply'], dict(actor=0, turn=1, kind='ability', target=[2, 5]))
+        self.assertEqual(b['last_apply'], dict(actor=0, turn=1, kind='ability', target=[2, 5], direction=[-1, 0]))
         self.drive(p, 'scene removed')
         rows = self.query(p, 'battle actors')['data']
         self.assertFalse(rows[0]['present'])

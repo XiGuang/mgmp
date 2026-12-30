@@ -28,7 +28,7 @@ else:
 check = lab.check
 SIDES = duo.SIDES
 READS = frozenset(('game status', 'diagnostic summary', 'party inspect', 'cats list',
-                   'route status', 'battle status', 'prep inspect', 'map inspect'))
+                   'route status', 'battle status', 'battle actors', 'battle actions', 'prep inspect', 'map inspect'))
 WRITES = frozenset(('game play', 'game load-lab', 'box add', 'box remove', 'box ready',
                     'route propose', 'route accept', 'session steam-host', 'session steam-join',
                     'session steam-approve', 'prep focus', 'class select', 'class confirm', 'adventure launch'))
@@ -465,6 +465,7 @@ class Lease:
         self.commit = index['commit']
         self.generation = generation
         self.sealed = False
+        self.transport = {}
 
     def _request(self, side, phase, target=0):
         d = self.driver
@@ -488,6 +489,12 @@ class Lease:
               and info.get('prepared') is (phase != 'status') and info.get('committed') is (phase == 'commit')
               and info.get('previous_clean') is (self.generation > 1)
               and 0 < info['remaining_ms'] <= 90*60*1000, 'cycle_identity_changed', 'FAIL')
+        if phase == 'status' and 'transport' in info:
+            t = info['transport']
+            check(type(t) is dict and set(t) == {'hello_restarts', 'frame', 'state', 'result', 'reason'} and
+                  all(type(x) is int and -(2**31) <= x < 2**31 for x in t.values()) and
+                  0 <= t['frame'] <= 5 and 0 <= t['hello_restarts'] <= 300, 'invalid_pair_transport', 'FAIL')
+            self.transport[side] = dict(t)
         if r['frozen']:
             d.frozen = True
         return info['remaining_ms']
@@ -495,9 +502,10 @@ class Lease:
     def check_pair(self):
         check(not self.sealed, 'cycle_already_sealed')
         try:
+            self.transport = {}
             remaining = min(self._request(side, 'status') for side in SIDES)
             return dict(generation=self.generation, serial=self.serial, kit_commit=self.commit,
-                        previous_clean=self.generation > 1, remaining_ms=remaining)
+                        previous_clean=self.generation > 1, remaining_ms=remaining, transport=self.transport)
         except lab.Stop:
             self.driver.frozen = self.sealed = True
             raise
@@ -638,7 +646,7 @@ def interactive(driver, station, on_goal, on_cycle=None):
             side = item.pop('side', None)
             command = item.pop('command', None)
             check(type(command) is str and type(side) is str and
-                  not (set(item)-{'cat', 'act', 'round', 'preference', 'job', 'timeout_ms'}), 'invalid_request')
+                  not (set(item)-{'cat', 'act', 'round', 'preference', 'job', 'timeout_ms', 'page'}), 'invalid_request')
             emit(driver.call(side, command, **item))
         except CycleStop:
             raise

@@ -56,6 +56,18 @@ class AttendedChecks(unittest.TestCase):
             self.driver.call('host', 'game play')
         self.assertEqual(len(self.calls), 6)
 
+    def test_steam_resume_evidence_is_numeric_and_local_to_each_poll(self):
+        detail = dict(hello_restarts=2, frame=1, result=35, state=5, reason=5003)
+        self.responses.extend((lambda r: None, lambda r: r['station'].update(transport=detail)))
+        snapshot = self.lease.check_pair()
+        self.assertEqual(snapshot['transport'], dict(guest=detail))
+        self.assertEqual(self.lease.check_pair()['transport'], {})
+        self.assertEqual(snapshot['transport'], dict(guest=detail))
+        self.responses.append(lambda r: r['station'].update(transport=dict(detail, peer='private')))
+        with self.assertRaisesRegex(lab.Stop, 'invalid_pair_transport'):
+            self.lease.check_pair()
+        self.assertTrue(self.driver.frozen and self.lease.sealed)
+
     def test_invalid_or_lost_receipt_is_never_retried(self):
         for pos in range(6):
             for edit in (lambda r: r.update(ok=False), lambda r: r.update(replayed=True),

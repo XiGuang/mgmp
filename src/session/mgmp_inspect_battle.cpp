@@ -30,7 +30,7 @@ struct Poll {
 struct Apply {
     int slot=-1;
     uint32_t type=0,turn=0;
-    int x=0,y=0;
+    int x=0,y=0,dx=0,dy=0;
 };
 struct Battle {
     const void* list=nullptr; // comparison only
@@ -234,7 +234,8 @@ void battle_apply(const void* tc,const void* action) noexcept {
     sample.poll={};
     ++sample.applies;
     sample.last={match(sample.boundary,actor),ta.type,sample.boundary.turn,
-                 ta.type==TA_Ability?ta.target_x:0,ta.type==TA_Ability?ta.target_y:0};
+                 ta.type==TA_Ability?ta.target_x:0,ta.type==TA_Ability?ta.target_y:0,
+                 ta.type==TA_Ability?ta.dir_x:0,ta.type==TA_Ability?ta.dir_y:0};
 }
 
 Json battle_snapshot(bool in_battle,bool can_play,uint64_t now) {
@@ -275,7 +276,12 @@ Json battle_snapshot(bool in_battle,bool can_play,uint64_t now) {
         const auto& a=s.last;
         out["last_apply"]={{"turn",a.turn},{"actor",a.slot<0?Json(nullptr):Json(a.slot)},
                            {"kind",a.type==TA_Ability?"ability":"endturn"}};
-        if (a.type==TA_Ability) out["last_apply"]["target"]={a.x,a.y};
+        if (a.type==TA_Ability) {
+            // A native melee action can use its own tile and a nonzero
+            // direction. Do not synthesize a target for other skill types.
+            out["last_apply"]["target"]={a.x,a.y};
+            out["last_apply"]["direction"]={a.dx,a.dy};
+        }
     }
     auto& rows=out["actors"]=Json::array();
     for (unsigned i=0;i<b.count;++i) rows.push_back(actor_json(b.actors[i],i,b.membership));

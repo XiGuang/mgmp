@@ -164,10 +164,26 @@ bool battle_scene(const std::string& name) {
         a.type=TA_Ability;
         a.target_x=2;
         a.target_y=5;
+        a.dir_x=-1;
         f.poll=false;
         battle_apply(f.tc.data,&a);
     } else if (name=="frozen") {
         scene("Battle",true,false);
+    } else if (name=="facing" || name=="hpchange") {
+        if (name=="facing") f.boundary.actors[0].dx=-1;
+        else f.boundary.actors[0].hp--;
+        battle_boundary(f.tc.data,true);
+    } else if (name=="crowd") {
+        auto& b=f.boundary;
+        b.count=roster_limit;
+        b.membership=true;
+        for (unsigned i=1;i<b.count;++i) {
+            auto& a=b.actors[i];
+            a=b.actors[0];
+            a.key=nullptr;
+            a.owner=Control::AI;
+        }
+        battle_boundary(f.tc.data,true);
     } else if (name=="unmeasured") {
         f.boundary.membership=false;
         battle_boundary(f.tc.data,true);

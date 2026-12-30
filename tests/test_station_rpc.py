@@ -122,6 +122,54 @@ class StationRPC(unittest.TestCase):
             self.assertEqual(d['last_action'], result)
             self.assertTrue(d['frozen'])
 
+    def test_battle_observer_only(self):
+        p, _ = self.server('solo')
+        call = self.station(p)
+        for bad in (dict(page=True), dict(page=11), dict(page=-1), dict(page=1, path='private')):
+            call(1, 'battle actors', 'refused', **bad)
+        call(1, 'battle actions', 'refused', page=0)
+        self.assertEqual(call(1, 'battle status', 'refused')['reason'], 'no_battle_boundary')
+        self.drive(p, 'scene network')
+        r = call(2, 'battle actors', page=0)
+        b = r['state']['battle']
+        self.assertEqual((b['count'], b['page'], b['more'], b['roster_read']), (2, 0, False, True))
+        self.assertEqual((b['agreements'], b['desyncs'], b['control_checked']), (3, 0, True))
+        self.assertEqual(r['actors'][0]['tile'], [2, 1])
+        self.assertEqual(r['actors'][0]['passives']['count'], 2)
+        self.assertEqual(r['actors'][1], dict(owner='host', slot=1, readable=False, present=False))
+        self.assertFalse(r['dispatched'])
+        self.assertEqual(call(3, 'battle actors', 'refused', page=1)['reason'], 'unknown_actor_page')
+        view = call(4, 'battle actions')['state']['battle']['input']
+        self.assertIsNone(view['legal_targets'])
+        self.assertEqual(view['owner'], 'guest')
+        self.assertFalse(view['local_poll'])
+        self.assertEqual(view['slots'], [dict(kind='move', index=0), dict(kind='attack', index=0),
+                                         dict(kind='spell', index=1)])
+        self.drive(p, 'scene applied')
+        self.assertEqual(call(5, 'battle actions', 'refused')['reason'], 'no_fresh_input')
+        applied = call(6, 'battle status')['state']['battle']
+        self.assertIsNone(applied['input'])
+        self.assertEqual(applied['last_apply'], dict(actor=0, turn=2, kind='ability',
+                                                   target=[2, 5], direction=[-1, 0]))
+        self.drive(p, 'scene unmeasured')
+        b = call(7, 'battle actors')['state']['battle']
+        self.assertFalse(b['roster_read'])
+        self.assertIsNone(b['roster_tag'])
+
+    def test_battle_full_roster(self):
+        p, _ = self.server('solo')
+        call = self.station(p)
+        self.drive(p, 'scene network')
+        self.drive(p, 'scene crowd')
+        for page in (0, 1, 10):
+            r = call(page+1, 'battle actors', page=page)
+            b = r['state']['battle']
+            self.assertEqual((b['count'], b['page'], b['more'], b['roster_read']),
+                             (254, page, page < 10, True))
+            self.assertEqual([a['slot'] for a in r['actors']], list(range(page*24, min(page*24+24, 254))))
+            self.assertEqual(r['actors'][-1]['owner'], 'ai')
+            self.assertFalse(r['dispatched'])
+
     def test_disconnected_observer(self):
         p, _ = self.server('ordinary')
         call = self.station(p)

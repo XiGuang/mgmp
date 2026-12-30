@@ -1,0 +1,94 @@
+#pragma once
+// Whitelist only values copied by the game's current battle observer.
+// Starting slots describe the last logical turn boundary. The current
+// input request and native receipt can already refer to a later action.
+#include "mgmp_lab_digest.h"
+
+namespace lab_rpc::battle {
+using namespace lab_digest;
+inline Json scalar(const Json& v) {
+    if (!v.is_number_integer()) return nullptr;
+    if (v.is_number_unsigned()) {
+        if (v.get<uint64_t>()>INT32_MAX) return nullptr;
+    } else if (v.get<int64_t>()<INT32_MIN || v.get<int64_t>()>INT32_MAX) return nullptr;
+    return v;
+}
+inline Json vector(const Json& obj,const char* field) {
+    auto v=obj.find(field);
+    if (v==obj.end() || !v->is_array() || v->size()!=2) return nullptr;
+    auto x=scalar(v->at(0)),y=scalar(v->at(1));
+    if (x.is_null() || y.is_null()) return nullptr;
+    return Json::array({x,y});
+}
+inline Json applied(const Json& b) {
+    auto item=b.find("last_apply");
+    if (item==b.end()) return nullptr;
+    const auto& a=*item;
+    auto kind=label(a,"kind",{"ability","endturn"});
+    auto turn=count(a,"turn"),actor=count(a,"actor");
+    if (kind=="unknown" || turn.is_null() || (!actor.is_null() && actor>=254)) return nullptr;
+    Json out={{"actor",actor},{"turn",turn},{"kind",kind}};
+    if (kind=="ability") {
+        auto target=vector(a,"target"),direction=vector(a,"direction");
+        if (target.is_null() || direction.is_null()) return nullptr;
+        out["target"]=target;
+        out["direction"]=direction;
+    }
+    return out;
+}
+inline Json rows(const Json& data,bool& complete) {
+    auto list=data.find("actors");
+    if (list==data.end() || !list->is_array() || list->empty() || list->size()>254) return nullptr;
+    auto result=Json::array();
+    for (const auto& a:*list) {
+        auto slot=count(a,"slot"),owner=label(a,"owner",{"host","guest","ai","solo"});
+        if (slot!=result.size()) return nullptr;
+        if (owner=="unknown" || !a.contains("present") || !a.at("present").is_boolean()) complete=false;
+        Json row={{"slot",slot},{"owner",owner},{"readable",flag(a,"readable")},
+                  {"present",a.contains("present") && a.at("present").is_boolean()?a.at("present"):Json(nullptr)}};
+        if (flag(a,"present") && !flag(a,"readable")) complete=false;
+        if (flag(a,"present") && flag(a,"readable")) {
+            for (auto key:{"hp","max_hp","shield","divine_shield"}) {
+                row[key]=a.contains(key)?scalar(a.at(key)):Json(nullptr);
+                if (row[key].is_null()) complete=false;
+            }
+            if (!a.contains("dead") || !a.at("dead").is_boolean()) complete=false;
+            row["dead"]=flag(a,"dead");
+            row["tile"]=vector(a,"tile");
+            row["facing"]=vector(a,"facing");
+            if (row["facing"].is_null() || !a.contains("tile") ||
+                (!a.at("tile").is_null() && row["tile"].is_null())) complete=false;
+            if (a.contains("passives")) {
+                const auto& p=a.at("passives");
+                row["passives"]={{"count",count(p,"count")},{"hash",digest(p,"hash")}};
+            }
+        }
+        result.push_back(std::move(row));
+    }
+    return result;
+}
+inline std::string material(Json roster) {
+    // Presentation writes facing during combat animations. Keep it on the
+    // diagnostic page, never compare it across machines (see mgmp_lockstep).
+    for (auto& actor:roster) actor.erase("facing");
+    return roster.dump();
+}
+inline Json input(const Json& b) {
+    if (!flag(b,"waiting_input") || !b.contains("input")) return nullptr;
+    const auto& p=b.at("input");
+    auto actor=count(p,"actor"),request=count(p,"request");
+    if (actor.is_null() || actor>=254 || request.is_null() || request==0 ||
+        !p.contains("local_poll") || !p.at("local_poll").is_boolean() ||
+        !p.contains("slots") || !p.at("slots").is_array() || p.at("slots").size()>67) return nullptr;
+    auto slots=Json::array();
+    for (const auto& entry:p.at("slots")) {
+        auto kind=label(entry,"kind",{"move","attack","bonus","spell"});
+        auto index=count(entry,"index");
+        if (kind=="unknown" || index.is_null() || index>63 || (kind!="spell" && index!=0)) return nullptr;
+        slots.push_back({{"kind",kind},{"index",index}});
+    }
+    return {{"actor",actor},{"owner",label(p,"owner",{"host","guest","solo"})},
+            {"local_poll",flag(p,"local_poll")},{"request",request},{"slots_read",flag(p,"slots_read")},
+            {"slots",slots},{"legal_targets",nullptr}};
+}
+} // namespace lab_rpc::battle

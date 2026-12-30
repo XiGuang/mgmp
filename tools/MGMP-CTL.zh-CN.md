@@ -69,6 +69,7 @@ Get-Content -Encoding UTF8 .\queries.jsonl | .\mgmp_ctl.exe --live --json --pid 
 - 角色表记录的是第 `turn` 次边界（从 0 开始），包括场景物件。移除的角色保留槽位，召唤物未纳入起始表。时间与输入轮询的 `poll_ms` 分开。仅在 `membership_read`、`present` 和 `readable` 均为真时使用角色属性。缺少位置或被动时不要填零。
 - 联机 `battle_id`、`rng_hash`、`state_hash` 和 `queue_depth` 直接复用该回合的锁步记录。只比较相同战斗、相同回合的有效测量。单端 `ordinal` 仅在本进程内计数，单机没有共同战斗 ID 或同步哈希。联机 `actions` 与 `agreements` 覆盖整个会话，`native_applies` 记录本场进到原生应用入口的动作，可能包含 AI 和被动，不能当作玩家操作数。
 - `input` 只描述游戏最近一次请求。切换节点、暂停、停止轮询或出现 HALT 时不得据此操作。技能槽来自最近一次新输入请求，`slots_read=false` 表示列表可能不全。`legal_targets=null` 表示尚未取得合法性证据，不能当作没有目标或允许任意目标。初始槽位不代表永久猫身份，`cat_id` 只在当前角色可读时提供。
+- `last_apply` 的 `ability` 同时保留原始 `target` 和 `direction`。近战可使用自身格加方向，不能仅凭目标格推断实际命中对象。结束回合不附坐标。
 - 原始快照仅供本机排查。需归档时使用[脱敏严格判定](automation/README.zh-CN.md)并另记客户端来源。
 
 ### 从命令行等待场景并核对两端
@@ -278,6 +279,21 @@ cmake --build build --config Release --target test_station_rpc test_ctl_observer
 ctest --test-dir build -C Release -R '^test_(station_rpc|ctl_live)$' --output-on-failure
 ```
 
+### 工作站的战斗读取
+
+第 7 版起，配对工作站在一次本机快照中提取以下只读证据。交互驱动自动给每端分配编号。直接使用配对 CLI 时须自行提供递增的 `id`。
+
+```jsonl
+{"side":"host","command":"battle status"}
+{"side":"guest","command":"battle actors","page":0}
+{"side":"guest","command":"battle actions"}
+```
+
+- 三者均返回 `state` 的回合哈希、队列、发送和应用数，另有 `state.battle` 的名单完整性、确认数、控制权检查、本场原生计数、最近原生动作和当前输入。读不到当前边界时拒绝。技能仅保留槽位类别与序号，移除名称、猫 ID 和本机时间。请求号只在本端有效。合法目标未知时保持 `null`。
+- `battle actors` 额外返回 `actors`，页号 0 至 10，默认 0，每页至多 24 项。根据 `state.battle.more` 决定是否继续。合并页面前应核对同一轮、战斗、回合与 `roster_tag`，不得拼接缺失或过期的页。
+- `roster_tag` 只在本轮配对且角色表完整时生成，覆盖全部起始槽位、归属、在场标记与可读战斗属性。原版动画也会改变朝向，故按锁步实现保留朝向供排查，排除在跨机比较外。位置来自回合边界，不能据此断言刚执行的移动已经生效。
+- `battle actions` 在没有新鲜输入请求时拒绝。三个查询均不会执行战斗动作、计算攻击范围或消耗游戏 RNG。
+
 ## 配对通道与开发机 CLI
 
 `MGMP_LAB_PAIR` 默认为 OFF，须显式同时启用测试、观察和控制。只有启动了本轮配对工作站、私有副本和停机校验的诊断进程才会建立通道。测试用的 Steam 消息使用单独的通道。普通游戏房间、局域网和公网均无测试命令入口。主机以外的站点不能发起操作。两端的本机密钥都不经网络传输。
@@ -304,7 +320,7 @@ $cli = '.\build_pair\Release\mgmp_ctl.exe'
 
 第 3 版及以前的单次工作站使用本地配对管道 v1。第 4 版起使用[连续测试驱动](automation/README.zh-CN.md#连续测试与重启)。配对工作站须使用同版构建的 `mgmp_ctl` 和管道 v2。游戏联机协议保持 P57。以下三条命令仅供启用连续测试的工作站使用，单次配对不具备续接权限。它们不调用游戏输入，`dispatched` 始终为假。
 
-- `station status` 返回当前轮次 `generation`、已签名序号 `serial`、签名归档提交 `kit_commit`、剩余毫秒数、上轮干净退出标记及切换状态。
+- `station status` 可附带本轮 Steam 数字诊断 `transport`，包括重试次数和最近一次发送错误的类型、结果、连接状态与原因码。不会传送对端标识或原始错误描述。该命令返回当前轮次 `generation`、已签名序号 `serial`、签名归档提交 `kit_commit`、剩余毫秒数、上轮干净退出标记及切换状态。
 - `station prepare` 和 `station commit` 都要求当前轮次及相同的目标 `serial`。当前版本表示重新预检并启动同版，更高版本表示检查固定测试通道，0 表示结束。无路径、地址、程序或脚本参数。
 - 驱动先检查两端，再准备两端，依次提交客机和房主。准备后锁定当前游戏输入。30 秒内未完成提交、目标不一致、少一方或未读回执，均不能确认切换。超时或失败禁止重放命令。只有两端在原配对上交换确认后，才可安排正常关窗。回执只代表该端已经接受，不能证明下一轮就绪。
 - 单调时钟的会话截止时间不因换轮而重置。受信工作站通过本地管道核对配对方，CLI 不输出账号。新轮次必须使用新票据、原配对账号和新的 PID 核验。受控切换期间没有游戏进程时无法使用游戏内的 Steam 通道。

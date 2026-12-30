@@ -9,10 +9,11 @@ enum class Kind : uint32_t {
     Play, LoadLab, BoxAdd, BoxRemove, Ready, Propose, Accept,
     SteamHost, SteamJoin, SteamApprove,
     Prep, PrepFocus, ClassSelect, ClassConfirm, Launch, Map,
-    StationStatus, StationPrepare, StationCommit
+    StationStatus, StationPrepare, StationCommit, BattleActors, BattleActions
 };
 inline bool read(Kind k) {
-    return (k>=Kind::Status && k<=Kind::Battle) || k==Kind::Prep || k==Kind::Map || k==Kind::StationStatus;
+    return (k>=Kind::Status && k<=Kind::Battle) || k==Kind::Prep || k==Kind::Map ||
+           k==Kind::StationStatus || k==Kind::BattleActors || k==Kind::BattleActions;
 }
 // These messages are handled by an opted-in station, never forwarded to
 // the game controller. The two words are a generation and a signed serial.
@@ -31,6 +32,8 @@ struct Call {
     bool valid() const {
         if (!id || id>max_id || timeout_ms<250 || timeout_ms>20000) return false;
         if (lifecycle(kind)) return round && round<UINT32_MAX && act<=INT32_MAX && !cat && !level;
+        // 254 starting slots, up to 24 rows per read. The page is zero based.
+        if (kind==Kind::BattleActors) return !cat && !round && !level && act<=10;
         if (route(kind)) return !cat && act>=1 && act<=3 && level<4 &&
             round<UINT32_MAX && (kind!=Kind::Accept || round);
         if (round || level) return false;

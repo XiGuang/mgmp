@@ -32,7 +32,7 @@ struct Envelope {
     char text[rpc::max_response]{};
 };
 // Optional local Poll payload. Contains no peer ID, error description or
-// packet data. Never copied to a game message or to the CLI.
+// packet data. Station status can expose these five numeric fields only.
 struct Transport {
     uint32_t hello_restarts=0,frame=0;
     int32_t result=0,state=0,reason=0;

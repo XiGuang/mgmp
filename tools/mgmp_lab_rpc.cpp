@@ -3,6 +3,7 @@
 #include "mgmp_ctl.h"
 #include "mgmp_lab_rpc.h"
 #include "mgmp_lab_trace.h"
+#include "mgmp_lab_battle.h"
 #include "mgmp_build.h"
 #include "mgmp_inspect_json.h"
 #include <bcrypt.h>
@@ -25,7 +26,8 @@ constexpr Label commands[]={
     {Kind::ClassSelect,"class select"},{Kind::ClassConfirm,"class confirm"},
     {Kind::Launch,"adventure launch"},{Kind::Map,"map inspect"},
     {Kind::StationStatus,"station status"},{Kind::StationPrepare,"station prepare"},
-    {Kind::StationCommit,"station commit"}
+    {Kind::StationCommit,"station commit"},{Kind::BattleActors,"battle actors"},
+    {Kind::BattleActions,"battle actions"}
 };
 Json clean_reason(const Json& r) {
     return label(r,"reason",{"precondition","safety_gate","missing_lab_key","invalid_request",
@@ -157,6 +159,8 @@ bool parse(const std::string& line,Call& out) {
     };
     if (r.contains("timeout_ms") && !number("timeout_ms",q.timeout_ms)) return false;
     if (has_cat(q.kind) && !number("cat",q.cat)) return false;
+    const bool page=q.kind==Kind::BattleActors && r.contains("page");
+    if (page && !number("page",q.act)) return false;
     if (q.kind==Kind::ClassSelect) {
         if (!r.contains("job") || !r["job"].is_string()) return false;
         q.act=mgmp::lab::job_id(r["job"].get_ref<const std::string&>());
@@ -168,7 +172,7 @@ bool parse(const std::string& line,Call& out) {
         while (q.level<4 && r["preference"]!=mgmp::inspect::levels[q.level]) ++q.level;
     }
     if (r.size()!=2u+r.contains("timeout_ms")+has_cat(q.kind)+(q.kind==Kind::ClassSelect)+
-        3u*route(q.kind)+2u*lifecycle(q.kind) || !q.valid()) return false;
+        3u*route(q.kind)+2u*lifecycle(q.kind)+page || !q.valid()) return false;
     out=q;
     return true;
 }
@@ -363,6 +367,9 @@ Json Station::execute(const Call& q,uint64_t deadline) {
         result["station"]={{"generation",c.generation},{"serial",c.serial},{"kit_commit",c.kit_commit},
             {"remaining_ms",Cycle::max_age-(now-c.started)},{"previous_clean",c.previous_clean},
             {"prepared",bool(c.prepared)},{"committed",bool(c.committed)},{"target",c.target}};
+        result["station"]["transport"]={{"hello_restarts",c.transport.hello_restarts},
+            {"frame",c.transport.frame},{"result",c.transport.result},
+            {"state",c.transport.state},{"reason",c.transport.reason}};
         return result;
     }
     if (frozen_ && !read(q.kind)) return failure(q.id,"writes_frozen");
@@ -385,8 +392,30 @@ Json Station::execute(const Call& q,uint64_t deadline) {
     if (read(q.kind)) {
         result["state"]=latest_;
         if (q.kind==Kind::Diagnostic) result["diagnostics"]=diagnostics();
-        if (q.kind==Kind::Battle && !flag(s.at("battle"),"observed"))
-            return failure(q.id,"no_battle_boundary");
+        if (q.kind==Kind::Battle || q.kind==Kind::BattleActors || q.kind==Kind::BattleActions) {
+            const auto& b=s.at("battle");
+            if (!flag(b,"observed")) return failure(q.id,"no_battle_boundary");
+            bool complete=flag(b,"membership_read");
+            auto rows=battle::rows(d,complete);
+            if (rows.is_null()) return failure(q.id,"roster_unavailable");
+            auto raw=battle::material(rows);
+            auto& detail=result["state"]["battle"];
+            detail={{"count",rows.size()},{"roster_read",complete},{"control_checked",flag(b,"control_checked")},
+                    {"roster_tag",complete?label_bytes(group_,raw.data(),ULONG(raw.size())):Json(nullptr)},
+                    {"native_applies",count(b,"native_applies")},{"last_apply",battle::applied(b)},
+                    {"agreements",count(b,"agreements")},{"desyncs",count(b,"desyncs")},
+                    {"input",battle::input(b)}};
+            if (q.kind==Kind::BattleActions && detail.at("input").is_null())
+                return failure(q.id,"no_fresh_input");
+            if (q.kind==Kind::BattleActors) {
+                const size_t offset=q.act*24;
+                if (offset>=rows.size()) return failure(q.id,"unknown_actor_page");
+                auto& page=result["actors"]=Json::array();
+                for (size_t i=offset;i<offset+24 && i<rows.size();++i) page.push_back(rows[i]);
+                detail["page"]=q.act;
+                detail["more"]=offset+page.size()<rows.size();
+            }
+        }
         if (q.kind==Kind::Cats) {
             auto cats=roster(s,d);
             if (cats.is_null()) return failure(q.id,"roster_unavailable");

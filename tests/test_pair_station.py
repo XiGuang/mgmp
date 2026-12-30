@@ -149,6 +149,7 @@ class Cycles(PairFixture):
             station = self.request(side, 1, 'station status')['station']
             self.assertEqual(station['generation'], 1)
             self.assertFalse(station['previous_clean'])
+            self.assertEqual(station['transport'], dict(hello_restarts=0, frame=0, result=0, state=0, reason=0))
             self.assertGreater(station['remaining_ms'], 0)
             self.assertLessEqual(station['remaining_ms'], 5400000)
             self.request(side, 2, 'station commit', False, **params)
@@ -295,6 +296,27 @@ class Paired(PairFixture):
         views['guest']['party']['members'][0]['tag'] = '0'*32
         with self.assertRaisesRegex(lab.Stop, 'party_changed'):
             paired.verify_party(views, driver.selected)
+
+    def test_paired_battle_evidence(self):
+        self.pair()
+        for game in (self.h, self.g):
+            self.drive(game, 'scene network')
+        views = [self.request(side, 1, 'battle actors')['state']['battle'] for side in paired.SIDES]
+        self.assertEqual(views[0]['roster_tag'], views[1]['roster_tag'])
+        self.assertRegex(views[0]['roster_tag'], r'^[a-f0-9]{32}$')
+        self.assertEqual(self.request('guest', 2, 'battle actions')['state']['battle']['input']['actor'], 0)
+        self.drive(self.g, 'scene facing')
+        page = self.request('guest', 3, 'battle actors')
+        self.assertEqual(page['actors'][0]['facing'], [-1, 0])
+        self.assertEqual(page['state']['battle']['roster_tag'], views[0]['roster_tag'])
+        self.drive(self.g, 'scene hpchange')
+        changed = self.request('guest', 4, 'battle status')['state']['battle']
+        self.assertNotEqual(changed['roster_tag'], views[0]['roster_tag'])
+        self.assertIsNotNone(changed['roster_tag'])
+        self.drive(self.g, 'scene crowd')
+        self.assertEqual(self.request('guest', 5, 'battle actors', page=10)['actors'][-1]['slot'], 253)
+        self.drive(self.g, 'scene unmeasured')
+        self.assertIsNone(self.request('guest', 6, 'battle status')['state']['battle']['roster_tag'])
 
     def test_wrong_invitation_and_key(self):
         self.h, _ = self.start('--host')
