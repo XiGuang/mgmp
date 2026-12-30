@@ -324,6 +324,43 @@ void battle_apply(const void* tc,const void* action) noexcept {
     sample.pending={};
 }
 
+BattleInput battle_input(const EndButton* current) noexcept {
+    BattleInput result;
+    auto& l=result.link;
+    l=read_lockstep();
+    Access lock;
+    const auto& b=sample.boundary;
+    if (!sample.online || !sample.saw_first_turn || !link_matches(l,b) || !b.id) return result;
+    result.id=b.id;
+    result.turn=b.turn;
+    const auto& record=sample.player;
+    if (record.sequence && l.applied==record.sequence) {
+        result.player_sequence=record.sequence;
+        result.player_request=record.request;
+        result.player_actor=record.decision.slot;
+        result.player_turn=record.decision.turn;
+        result.player_owner=record.owner;
+        result.player_ended=record.decision.type==TA_EndTurn;
+    }
+    const auto& p=sample.poll;
+    const auto now=GetTickCount64();
+    if (!b.membership || !b.rng || !b.state || !b.queue_read ||
+        !p.waiting || !p.request || p.slot<0 || p.intercepted || now-p.tick>max_poll_age ||
+        l.agreements<=b.turn || l.pending || l.outstanding || sample.pending.sequence ||
+        l.applied<sample.player_base || (l.applied!=sample.player_base && !result.player_sequence)) return result;
+    const auto& row=b.actors[p.slot];
+    if (!row.present || !row.readable || !row.linked || row.dead || row.hp<=0 ||
+        (row.owner!=Control::Host && row.owner!=Control::Guest)) return result;
+    if (current && (!current->found || current->blocked || current->subject!=row.key ||
+                    current->generation!=row.generation)) return result;
+    result.request=p.request;
+    result.actor=p.slot;
+    result.owner=row.owner;
+    result.valid=true;
+    result.button_ready=p.button_tick && now-p.button_tick<=max_poll_age && !p.button_blocked;
+    return result;
+}
+
 Json battle_snapshot(bool in_battle,bool can_play,uint64_t now) {
     if (!in_battle) {
         forget_battle();

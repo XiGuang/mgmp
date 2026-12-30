@@ -366,6 +366,44 @@ class Preparation(PairFixture):
             self.assertEqual(self.request(side, 154, 'prep inspect')['prep']['focus'], 2)
 
 
+class Combat(PairFixture):
+    def test_turn_requests_both_directions(self):
+        self.pair()
+        driver = paired.Driver(paired.Endpoint(live.CLI, self.h.pid, self.hostkey),
+                               dict(act='alley', preference='normal'))
+        driver.probe('map')
+        for game in (self.h, self.g):
+            self.drive(game, 'scene owner-host')
+        for i, owner in enumerate(paired.SIDES):
+            other = paired.SIDES[1-i]
+            checkpoint = driver.sync_check()
+            self.assertEqual(checkpoint['status'], 'PASS', (checkpoint, driver.latest))
+            self.assertEqual(checkpoint['owner'], owner)
+            poll = driver.latest[owner]['battle']['input']
+            self.assertTrue(poll['end_turn']['ready'])
+            self.assertFalse(driver.latest[other]['battle']['input']['end_turn']['ready'])
+            params = dict(actor=0, turn=i, request=poll['request'], applied=i)
+            def send(side, ok, **fields):
+                driver.sequence[side] += 1
+                return self.request(side, driver.sequence[side], 'battle end-turn', ok, **fields)
+            self.assertEqual(send(other, False, **params)['reason'], 'stale_battle_input')
+            self.assertEqual(send(owner, False, **dict(params, actor=1))['reason'], 'stale_battle_input')
+            self.assertEqual(send(owner, False, **params)['reason'], 'stale_battle_input')
+            self.assertEqual(driver.sync_check()['status'], 'PASS')
+            result = send(owner, True, **params)
+            self.assertTrue(result['dispatched'])
+            self.assertEqual(result['reason'], 'end_turn_observed')
+            repeat = self.request(owner, driver.sequence[owner], 'battle end-turn', **params)
+            self.assertTrue(repeat['replayed'])
+            self.drive(self.g if i == 0 else self.h, 'scene receive-end')
+            final = driver.sync_check()
+            self.assertEqual(final['status'], 'PASS', (final, driver.latest))
+            self.assertEqual(final['applied'], i+1)
+            self.assertEqual(final['last_player'], dict(kind='endturn', owner=owner, actor=0,
+                                                       applied=i+1, turn=i))
+            self.assertFalse(send(owner, False, **params)['dispatched'])
+
+
 class Journey(PairFixture):
     def test_both_departures_and_map(self):
         self.pair()

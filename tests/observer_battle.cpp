@@ -9,11 +9,14 @@
 #include "mgmp_inspect_battle.h"
 #include "mgmp_inspect_bar.h"
 #include "mgmp_inspect.h"
+#include "mgmp_control.h"
+#include "mgmp_net.h"
 
 namespace fixture {
 using namespace mgmp;
 using namespace mgmp::inspect;
 void scene(const char*,bool,bool);
+extern void (*prep_click_in_fixture)(void*,bool);
 namespace {
 template<size_t N>
 struct Storage {
@@ -35,7 +38,7 @@ struct Board {
     bool show_bar=false,outer=false;
     void* keys[2]{};
     void* spells[2]{};
-    bool poll=false,remote=false;
+    bool poll=false,remote=false,ignore_click=false,clicked=false;
     Link link{};
     Boundary boundary{};
     void configure_bar(const std::string& mode) {
@@ -117,6 +120,32 @@ struct Route {
     }
 };
 Route route;
+// Only the owner passes through Button::Click. The other simulated game's
+// receipt is explicitly driven by the test, not synthesized by the station.
+void apply_end(bool remote) {
+    auto& f=board;
+    if (f.remote!=remote || !f.poll || f.clicked) std::abort();
+    f.clicked=true;
+    if (f.ignore_click) return;
+    TurnAction a{};
+    a.type=remote?TA_EndTurn:4;
+    a.actor=f.actor.data;
+    if (remote) ++f.link.applied;
+    else {++f.link.sent;f.link.outstanding=true;}
+    battle_poll(f.brain.data,&a,remote);
+    a.type=TA_EndTurn;
+    if (!remote) ++f.link.applied;
+    f.link.outstanding=false;
+    battle_apply(f.tc.data,&a);
+    ++f.link.next_turn;
+    ++f.link.agreements;
+    ++f.boundary.turn;
+    auto& owner=f.boundary.actors[0].owner;
+    owner=owner==Control::Host?Control::Guest:Control::Host;
+    f.configure_bar(remote?"end-active":"end-remote");
+    f.clicked=false;
+    battle_boundary(f.tc.data,true);
+}
 } // namespace
 
 void poll_battle_fixture() {
@@ -131,6 +160,8 @@ void poll_battle_fixture() {
         }
         BarScope scope(board.outer?nullptr:board.menu.data);
         battle_button_updated(board.button.data);
+        control::button_updated(board.button.data);
+        control::button_updated(board.button.data);
     }
 }
 
@@ -177,6 +208,22 @@ bool battle_scene(const std::string& name) {
             b.actors[1].owner=Control::Host;
         }
         battle_boundary(f.tc.data,f.link.active);
+    } else if (name=="owner-host" || name=="owner-guest" || name=="owner-ignored") {
+        battle_scene("network");
+        const bool host=name!="owner-guest";
+        f.link.applied=f.link.sent=f.link.pending=0;
+        f.link.agreements=f.link.next_turn=1;
+        f.boundary.turn=0;
+        f.boundary.actors[0].owner=host?Control::Host:Control::Guest;
+        f.ignore_click=name=="owner-ignored";
+        f.configure_bar((net_role()==NetRole::Host)==host?"end-active":"end-remote");
+        prep_click_in_fixture=[](void* button,bool press) {
+            if (button!=board.button.data || press) std::abort();
+            apply_end(false);
+        };
+        battle_boundary(f.tc.data,true);
+    } else if (name=="receive-end") {
+        apply_end(true);
     } else if (name=="reordered") {
         f.keys[0]=f.other.data;
         f.keys[1]=f.actor.data;

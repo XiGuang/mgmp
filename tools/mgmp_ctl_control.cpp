@@ -17,6 +17,7 @@ constexpr const char* help=
     "box add | box remove   (requires a positive integer cat from the local lab home)\n"
     "adventure prepare (solo) | box ready (connected)\n"
     "prep focus (cat) | class select (cat, job) | class confirm | adventure launch\n"
+    "battle end-turn (battle_id, turn, actor, request, applied)\n"
     "route propose | route accept   (requires run, round, act and preference)\n"
     "Requires an explicitly enabled local control build and MGMP_LAB_KEY from this lab run.\n";
 
@@ -29,6 +30,7 @@ Json error(const char* why,const char* result="refused") {
     return {{"ok",false},{"result",result},{"reason",why}};
 }
 Op parse(const std::string& name) {
+    if (name=="battle end-turn") return Op::EndTurn;
     if (name=="game play") return Op::Play;
     if (name=="game load-lab") return Op::LoadLab;
     if (name=="session steam-host") return Op::SteamHost;
@@ -114,6 +116,8 @@ Json control_request(unsigned pid,const std::string& line,uint64_t deadline) {
     auto op=parse(r["command"].get<std::string>());
     if (op==Op{}) return error("unknown_command");
     for (const auto& item:r.items()) {
+        if (op==Op::EndTurn && (item.key()=="battle_id" || item.key()=="turn" || item.key()=="actor" ||
+                                item.key()=="request" || item.key()=="applied")) continue;
         if (has_cat(op) && item.key()=="cat") continue;
         if (op==Op::ClassSelect && item.key()=="job") continue;
         if (route_op(op) && (item.key()=="run" || item.key()=="round" ||
@@ -122,6 +126,21 @@ Json control_request(unsigned pid,const std::string& line,uint64_t deadline) {
             return error("unexpected_field");
     }
     Arguments args;
+    if (op==Op::EndTurn) {
+        for (auto key:{"actor","turn","request","applied"})
+            if (!r[key].is_number_unsigned() || r[key].get<uint64_t>()>=UINT32_MAX)
+                return error("invalid_battle_input");
+        if (!r["battle_id"].is_string()) return error("invalid_battle_input");
+        const auto& id=r["battle_id"].get_ref<const std::string&>();
+        if (id.size()!=16 || id.find_first_not_of("0123456789abcdef")!=id.npos ||
+            std::from_chars(id.data(),id.data()+16,args.run,16).ec!=std::errc{})
+            return error("invalid_battle_input");
+        args.cat=r["actor"].get<uint32_t>();
+        args.round=r["turn"].get<uint32_t>();
+        args.act=r["request"].get<uint32_t>();
+        args.level=r["applied"].get<uint32_t>();
+        if (!allowed(op,args)) return error("invalid_battle_input");
+    }
     if (op==Op::ClassSelect) {
         if (!r["job"].is_string() || !(args.act=mgmp::lab::job_id(r["job"].get_ref<const std::string&>())))
             return error("invalid_job");

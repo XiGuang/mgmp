@@ -123,4 +123,37 @@ inline Json input(const Json& b) {
             {"local_poll",flag(p,"local_poll")},{"request",request},{"slots_read",flag(p,"slots_read")},
             {"slots",slots},{"legal_targets",nullptr}};
 }
+// A paired click must refer to the owner's own, still-current player poll.
+// The wire has no free-form battle identifier. Supply it from both reads
+// here and check it a third time on the native callback thread.
+inline Json authorization(const Json& s) {
+    if (!s.contains("pair") || !s.contains("battle") || !s.contains("role") ||
+        !s.contains("scene") || s.at("scene")!="Battle" || !s.contains("stage") ||
+        s.at("stage")!="adventure" || !flag(s,"connected") || !flag(s,"scene_controllable") ||
+        flag(s,"switching")) return nullptr;
+    const auto& pair=s.at("pair");
+    const auto& b=s.at("battle");
+    if (!flag(pair,"ready") || !flag(pair,"matched") || flag(pair,"frozen") ||
+        !flag(b,"observed") || !flag(b,"membership_read") || !flag(b,"lockstep") ||
+        !flag(b,"control_checked") || !flag(b,"barrier_open") || flag(b,"halted") ||
+        flag(b,"diverged") || count(b,"desyncs")!=0 || !b.contains("actions")) return nullptr;
+    const auto& a=b.at("actions");
+    const auto id=digest(b,"battle_id"),turn=count(b,"turn"),applied=count(a,"applied"),
+               base=count(b,"player_base"),agreements=count(b,"agreements");
+    if (id.is_null() || id=="0000000000000000" || turn.is_null() || applied.is_null() ||
+        base.is_null() || base>applied || (applied!=base && player(b).is_null()) ||
+        agreements.is_null() || agreements<=turn || count(a,"pending")!=0 ||
+        !a.contains("outstanding") || a.at("outstanding")!=false) return nullptr;
+    const auto p=input(b);
+    if (p.is_null() || !flag(p,"local_poll") || !flag(p.at("end_turn"),"ready") ||
+        p.at("owner")!=s.at("role") || (s.at("role")!="host" && s.at("role")!="guest") ||
+        flag(pair,"hosting")!=(s.at("role")=="host")) return nullptr;
+    const auto& raw=b.at("input");
+    if (!s.contains("tick_ms") || !s.at("tick_ms").is_number_unsigned() ||
+        !raw.contains("poll_ms") || !raw.at("poll_ms").is_number_unsigned()) return nullptr;
+    const auto now=s.at("tick_ms").get<uint64_t>(),tick=raw.at("poll_ms").get<uint64_t>();
+    if (!tick || tick>now || now-tick>750) return nullptr;
+    return {{"battle_id",id},{"turn",turn},{"actor",p.at("actor")},
+            {"request",p.at("request")},{"applied",applied}};
+}
 } // namespace lab_rpc::battle

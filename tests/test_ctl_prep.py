@@ -20,6 +20,36 @@ class Preparation(unittest.TestCase):
     query = live.LiveReader.query
     control = live.LiveReader.control
     pack = live.LiveReader.pack
+    wait = live.LiveReader.wait
+    control_ready_pair = live.LiveReader.control_ready_pair
+
+    def test_native_end_turn_does_not_retry_unconfirmed_click(self):
+        host, guest = self.control_ready_pair()
+        self.wait(host, lambda s: s['route']['phase'] == 'editing')
+        self.drive(host, 'route propose alley normal')
+        self.wait(guest, lambda s: s['route']['phase'] == 'proposed')
+        self.drive(guest, 'route accept 1')
+        for game in (host, guest):
+            self.wait(game, lambda s: s['stage'] == 'prep')
+            self.drive(game, 'launch')
+        for game in (host, guest):
+            self.wait(game, lambda s: s['stage'] == 'adventure')
+            self.drive(game, 'scene owner-ignored')
+        battle = self.query(host, 'snapshot')['state']['battle']
+        params = dict(actor=0, turn=0, battle_id=battle['battle_id'],
+                      request=battle['input']['request'], applied=0)
+        for n, patch in enumerate((dict(actor=1), dict(turn=1), dict(battle_id='1'*16),
+                                   dict(request=params['request']+1), dict(applied=1)), 10):
+            r = self.control(host, n, 'battle end-turn', 'refused', **dict(params, **patch))
+            self.assertEqual(r['reason'], 'stale_battle_input')
+            self.assertFalse(r['dispatched'])
+        r = self.control(host, 15, 'battle end-turn', 'timeout', timeout_ms=600, **params)
+        self.assertTrue(r['dispatched'])
+        self.assertTrue(self.control(host, 15, 'battle end-turn', 'timeout', **params)['replayed'])
+        retry = self.control(host, 16, 'battle end-turn', 'refused', **params)
+        self.assertEqual(retry['reason'], 'battle_input_spent')
+        self.assertFalse(retry['dispatched'])
+        self.assertEqual(self.query(host, 'status')['state']['battle']['actions']['sent'], 0)
 
     def test_unwatched_box_requires_four_readable_empty_slots(self):
         # LAB-008. The first placement hook hasn't run in a fresh game.

@@ -173,6 +173,23 @@ class LiveReader(unittest.TestCase):
         self.assertTrue(self.control(p, 1, 'game play', 'timeout')['replayed'])
         self.assertEqual(self.drive(p, 'status')['plays'], 0)
 
+    def test_control_end_turn_requires_bound_input(self):
+        p, _ = self.server('control')
+        valid = dict(battle_id='000000000000000b', actor=0, turn=0, request=1, applied=0)
+        for change in [dict(actor=254), dict(actor=False), dict(request=0), dict(request=2**32),
+                       dict(applied=-1), dict(turn=2**32-1), dict(battle_id='0'*16),
+                       dict(battle_id='B'*16), dict(battle_id='1'), dict(battle_id=None)]:
+            result = self.control(p, 1, 'battle end-turn', 'refused', **dict(valid, **change))
+            self.assertEqual(result['reason'], 'invalid_battle_input')
+        for field in valid:
+            params = dict(valid)
+            del params[field]
+            self.assertEqual(self.control(p, 1, 'battle end-turn', 'refused', **params)['reason'],
+                             'invalid_battle_input')
+        result = self.control(p, 1, 'battle end-turn', 'refused', **valid)
+        self.assertEqual(result['reason'], 'precondition')
+        self.assertFalse(result['dispatched'])
+
     def test_control_rejections_and_idempotence(self):
         p, _ = self.server('control')
         self.query(p, 'game play', False)

@@ -34,4 +34,21 @@ void battle_boundary(const void* turn_control,bool online) noexcept;
 void battle_poll(const void* brain,const void* result,bool intercepted) noexcept;
 void battle_apply(const void* turn_control,const void* action) noexcept;
 void forget_battle() noexcept;
+
+struct EndButton;
+// The local pipe needs the whole battle identity. Over the smaller station
+// wire the prior battle read binds the opaque id to the same monotone request.
+// actor is zero based. Neither request nor application index can wrap.
+struct BattleInput {
+    uint64_t id=0,request=0;
+    uint32_t turn=0,actor=0;
+    Control owner=Control::Unknown;
+    bool valid=false,button_ready=false;
+    uint32_t player_sequence=0,player_turn=0,player_actor=0;
+    uint64_t player_request=0;
+    bool player_ended=false;
+    Control player_owner=Control::Unknown;
+    Link link{};
+};
+BattleInput battle_input(const EndButton* current=nullptr) noexcept;
 } // namespace mgmp::inspect

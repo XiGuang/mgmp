@@ -75,6 +75,11 @@ class StationRPC(unittest.TestCase):
                           ('class select', dict(cat=True, job='Medic')),
                           ('route accept', dict(round=0, act='alley', preference='normal'))]:
             self.assertEqual(call(1, cmd, 'refused', **args)['reason'], 'invalid_request')
+        end = dict(actor=0, turn=0, request=1, applied=0)
+        for change in [dict(actor=254), dict(actor=True), dict(request=0), dict(turn=-1),
+                       dict(turn=2**32), dict(applied=2**32-1), dict(battle_id='a'*16)]:
+            self.assertEqual(call(1, 'battle end-turn', 'refused', **dict(end, **change))['reason'],
+                             'invalid_request')
         for n in (0, -1, True, 2**53, 2**64):
             call(n, 'game play', 'refused')
         self.assertEqual(self.drive(p, 'status')['plays'], 0)

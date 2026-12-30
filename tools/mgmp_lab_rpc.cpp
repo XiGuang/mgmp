@@ -27,7 +27,7 @@ constexpr Label commands[]={
     {Kind::Launch,"adventure launch"},{Kind::Map,"map inspect"},
     {Kind::StationStatus,"station status"},{Kind::StationPrepare,"station prepare"},
     {Kind::StationCommit,"station commit"},{Kind::BattleActors,"battle actors"},
-    {Kind::BattleActions,"battle actions"}
+    {Kind::BattleActions,"battle actions"},{Kind::EndTurn,"battle end-turn"}
 };
 Json clean_reason(const Json& r) {
     return label(r,"reason",{"precondition","safety_gate","missing_lab_key","invalid_request",
@@ -51,7 +51,9 @@ Json clean_reason(const Json& r) {
         "class_observed","storage_observed","prep_detached","prep_focus_pending","prep_roster_pending",
         "prep_roster_invalid","prep_controller_unavailable","prep_entries_unavailable",
         "prep_tag_unreadable","prep_item_unreadable","prep_buttons_unavailable",
-        "multiple_starts","chapter_page_observed","native_start_returned"});
+        "multiple_starts","chapter_page_observed","native_start_returned",
+        "stale_battle_input","wrong_battle_owner","end_button_unavailable","battle_input_spent",
+        "battle_receipt_changed","end_turn_observed"});
 }
 Json job(const Json& c,const char* field) {
     const auto it=c.find(field);
@@ -159,6 +161,9 @@ bool parse(const std::string& line,Call& out) {
     };
     if (r.contains("timeout_ms") && !number("timeout_ms",q.timeout_ms)) return false;
     if (has_cat(q.kind) && !number("cat",q.cat)) return false;
+    const bool end=q.kind==Kind::EndTurn;
+    if (end && (!number("actor",q.cat) || !number("turn",q.round) ||
+                !number("request",q.act) || !number("applied",q.level))) return false;
     const bool page=q.kind==Kind::BattleActors && r.contains("page");
     if (page && !number("page",q.act)) return false;
     if (q.kind==Kind::ClassSelect) {
@@ -172,7 +177,7 @@ bool parse(const std::string& line,Call& out) {
         while (q.level<4 && r["preference"]!=mgmp::inspect::levels[q.level]) ++q.level;
     }
     if (r.size()!=2u+r.contains("timeout_ms")+has_cat(q.kind)+(q.kind==Kind::ClassSelect)+
-        3u*route(q.kind)+2u*lifecycle(q.kind)+page || !q.valid()) return false;
+        3u*route(q.kind)+2u*lifecycle(q.kind)+page+4u*end || !q.valid()) return false;
     out=q;
     return true;
 }
@@ -392,6 +397,7 @@ Json Station::execute(const Call& q,uint64_t deadline) {
     if (read(q.kind)) {
         result["state"]=latest_;
         if (q.kind==Kind::Diagnostic) result["diagnostics"]=diagnostics();
+        if (q.kind==Kind::Battle) battle_poll_=nullptr;
         if (q.kind==Kind::Battle || q.kind==Kind::BattleActors || q.kind==Kind::BattleActions) {
             const auto& b=s.at("battle");
             if (!flag(b,"observed")) return failure(q.id,"no_battle_boundary");
@@ -422,6 +428,8 @@ Json Station::execute(const Call& q,uint64_t deadline) {
                     }
                 }
             }
+            if (q.kind==Kind::Battle && !frozen_ && complete && !input.is_null())
+                battle_poll_=battle::authorization(s);
             if (q.kind==Kind::BattleActions && input.is_null())
                 return failure(q.id,"no_fresh_input");
             if (q.kind==Kind::BattleActors) {
@@ -455,6 +463,14 @@ Json Station::execute(const Call& q,uint64_t deadline) {
     }
     if (frozen_) return failure(q.id,"writes_frozen");
     Json local={{"id",q.id},{"command",name(q.kind)}};
+    if (q.kind==Kind::EndTurn) {
+        auto observed=std::move(battle_poll_);
+        battle_poll_=nullptr;
+        if (observed.is_null() || observed!=battle::authorization(s) || observed.at("actor")!=q.cat ||
+            observed.at("turn")!=q.round || observed.at("request")!=q.act || observed.at("applied")!=q.level)
+            return failure(q.id,"stale_battle_input");
+        local.update(observed);
+    }
     if (prep_op(q.kind)) {
         const auto current=prep(s,d);
         if (current.is_null()) return failure(q.id,"prep_unavailable");

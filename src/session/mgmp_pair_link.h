@@ -281,6 +281,10 @@ public:
         slot.start(e.call,e.issued+e.call.timeout_ms);
         slot.report(out);
     }
+    bool matches_end(uint64_t actor,uint64_t turn,uint32_t request,uint32_t applied) const {
+        const auto& q=local_.call;
+        return q.kind==rpc::Kind::EndTurn && q.cat==actor && q.round==turn && q.act==request && q.level==applied;
+    }
     bool allows(uint64_t id,rpc::Kind kind,uint64_t now) const {
         return ready() && !frozen_ && !rpc::lifecycle(kind) && (!auth_.expires || now<auth_.expires) &&
             local_.pending() && local_.forwarded &&

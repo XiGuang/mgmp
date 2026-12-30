@@ -194,6 +194,7 @@ add_executable(test_ctl_observer test_ctl_observer.cpp mgmp_ctl_peer.cpp observe
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_control.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_control_box.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_control_prep.cpp
+    ${CMAKE_SOURCE_DIR}/src/session/mgmp_control_battle.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect_battle.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect_bar.cpp
@@ -363,6 +364,10 @@ if(MGMP_TEST_PYTHON)
             "${CMAKE_CURRENT_SOURCE_DIR}/test_pair_station.py" "$<TARGET_FILE:mgmp_ctl>"
             "$<TARGET_FILE:test_ctl_observer>" "$<TARGET_FILE:test_station_rpc>" Journey)
         set_tests_properties(test_pair_map PROPERTIES TIMEOUT 60)
+        add_test(NAME test_pair_battle COMMAND "${MGMP_TEST_PYTHON}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_pair_station.py" "$<TARGET_FILE:mgmp_ctl>"
+            "$<TARGET_FILE:test_ctl_observer>" "$<TARGET_FILE:test_station_rpc>" Combat)
+        set_tests_properties(test_pair_battle PROPERTIES TIMEOUT 60)
     endif()
     add_test(NAME test_ctl_live COMMAND "${MGMP_TEST_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test_ctl_live.py" "$<TARGET_FILE:mgmp_ctl>" "$<TARGET_FILE:test_ctl_observer>")

@@ -8,7 +8,7 @@
 namespace mgmp::control {
 enum class Op : uint32_t {
     Play=1, LoadLab, Host, Join, Disconnect, BoxAdd, BoxRemove, Prepare, Ready, Propose, Accept,
-    SteamHost,SteamJoin,SteamApprove,PrepFocus,ClassSelect,ClassConfirm,Launch
+    SteamHost,SteamJoin,SteamApprove,PrepFocus,ClassSelect,ClassConfirm,Launch,EndTurn
 };
 struct Arguments {
     uint64_t cat=0,run=0,round=0;
@@ -24,6 +24,10 @@ inline bool steam_op(Op op) { return op==Op::SteamHost || op==Op::SteamJoin || o
 inline bool prep_op(Op op) {return op==Op::PrepFocus || op==Op::ClassSelect || op==Op::ClassConfirm || op==Op::Launch;}
 inline bool has_cat(Op op) {return box_op(op) || op==Op::PrepFocus || op==Op::ClassSelect;}
 inline bool allowed(Op op,const Arguments& a) {
+    // EndTurn: cat = actor slot (zero based), run = battle id, round = turn,
+    // act = local poll request, level = cumulative applied action count.
+    if (op==Op::EndTurn) return a.cat<254 && a.run && a.round<UINT32_MAX &&
+        a.act && a.act<UINT32_MAX && a.level<UINT32_MAX;
     if (op==Op::ClassConfirm || op==Op::Launch) return a==Arguments{};
     if (op==Op::PrepFocus || op==Op::ClassSelect)
         return a.cat && a.cat<=INT64_MAX && !a.run && !a.round && !a.level &&

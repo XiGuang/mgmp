@@ -83,7 +83,23 @@ struct Lab {
         return send(h,guest,a+292);
     }
 };
+void end_turn() {
+    Lab l;
+    const Call end{1,rpc::Kind::EndTurn,5000,0,7,42,10};
+    EXPECT(end.valid() && !rpc::read(end.kind));
+    EXPECT(ask(l.h,Action::Remote,a+291,end).result==Result::Pending);
+    send(l.h,guest,a+292).accept(l.g,host,b+300);
+    EXPECT(!l.g.allows(1,end.kind,b+301));
+    EXPECT(ask(l.g,Action::Poll,b+302,{},true).call==end);
+    EXPECT(l.g.allows(1,end.kind,b+303) && l.g.matches_end(0,7,42,10));
+    EXPECT(!l.g.matches_end(1,7,42,10) && !l.g.matches_end(0,6,42,10));
+    EXPECT(!l.g.matches_end(0,7,43,10) && !l.g.matches_end(0,7,42,11));
+    EXPECT(!l.g.allows(1,play.kind,b+304));
+    EXPECT(ask(l.g,Action::Complete,b+305,end,true).result==Result::Available);
+    EXPECT(!l.g.allows(1,end.kind,b+306));
+}
 void commands() {
+    end_turn();
     Lab l;
     auto p=l.request();
     auto bad=p;

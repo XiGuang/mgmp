@@ -9,7 +9,7 @@ enum class Kind : uint32_t {
     Play, LoadLab, BoxAdd, BoxRemove, Ready, Propose, Accept,
     SteamHost, SteamJoin, SteamApprove,
     Prep, PrepFocus, ClassSelect, ClassConfirm, Launch, Map,
-    StationStatus, StationPrepare, StationCommit, BattleActors, BattleActions
+    StationStatus, StationPrepare, StationCommit, BattleActors, BattleActions, EndTurn
 };
 inline bool read(Kind k) {
     return (k>=Kind::Status && k<=Kind::Battle) || k==Kind::Prep || k==Kind::Map ||
@@ -33,6 +33,9 @@ struct Call {
         if (!id || id>max_id || timeout_ms<250 || timeout_ms>20000) return false;
         if (lifecycle(kind)) return round && round<UINT32_MAX && act<=INT32_MAX && !cat && !level;
         // 254 starting slots, up to 24 rows per read. The page is zero based.
+        // EndTurn reuses the four words for actor, turn, request, applied.
+        // The station supplies the battle id from its own previous observation.
+        if (kind==Kind::EndTurn) return cat<254 && round<UINT32_MAX && act && act<UINT32_MAX && level<UINT32_MAX;
         if (kind==Kind::BattleActors) return !cat && !round && !level && act<=10;
         if (route(kind)) return !cat && act>=1 && act<=3 && level<4 &&
             round<UINT32_MAX && (kind!=Kind::Accept || round);

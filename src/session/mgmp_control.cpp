@@ -9,6 +9,7 @@
 #include "mgmp_control_wire.h"
 #include "mgmp_control_box.h"
 #include "mgmp_control_prep.h"
+#include "mgmp_control_battle.h"
 #include "mgmp_inspect_prep.h"
 #include "mgmp_lab_pipe.h"
 #include "mgmp_addresses.h"
@@ -117,6 +118,7 @@ bool permitted(Op op) {
     if (!enabled() || !redirect_ready() || session_request_pending()) return false;
     if (op==Op::Play || op==Op::LoadLab)
         return solo() && !savefile_local_selected() && page()==(op==Op::Play?Page::Menu:Page::Picker);
+    if (op==Op::EndTurn) return prepared.valid() && combat_page(prepared.run);
     if (op==Op::Launch && (!storage_confirmed || !hooks_is_live(T_StartAdventureCb))) return false;
     if (prep_op(op)) return page()==Page::Prep && !leave_scene_attached("YesNoPrompt") && owns_prep();
     if (page()!=Page::Home) return false;
@@ -154,6 +156,7 @@ struct Result {
     Departure departure{};
     PrepParty party{};
     PrepPlan plan{};
+    EndPlan end{};
     unsigned starts=0;
     bool dispatched=false,confirmed=false;
     const char* status=nullptr;
@@ -161,6 +164,9 @@ struct Result {
     void finish(const char* value,const char* why) noexcept {status=value;reason=why;}
 };
 Result latest;
+// This process never reuses a player poll ID. A click whose result was
+// lost or timed out must not be submitted again under a new RPC number.
+uint32_t spent_request=0;
 std::atomic<Op> armed{};
 std::atomic<bool> pending_prompt{};
 SRWLOCK mutex=SRWLOCK_INIT;
@@ -189,7 +195,13 @@ bool claim(Op op,uint64_t id=0,uint64_t other=0) noexcept {
     if (GetTickCount64()>=latest.deadline) latest.finish("timeout","deadline");
     else if (!valid || (depart_op(op) && !(d==latest.departure)))
         latest.finish("refused","scene_or_profile_changed");
-    else {latest.dispatched=true;latest.other=other;}
+    else if (op==Op::EndTurn && latest.args.act<=spent_request)
+        latest.finish("refused","battle_input_spent");
+    else {
+        if (op==Op::EndTurn) spent_request=latest.args.act;
+        latest.dispatched=true;
+        latest.other=other;
+    }
     return latest.dispatched;
 }
 
@@ -243,6 +255,10 @@ void start(Op op,const Arguments& args) {
     if (route_op(op)) if (auto why=route_refusal(op,args)) return finish("refused",why);
     PrepParty party;
     PrepPlan plan;
+    EndPlan end;
+    if (op==Op::EndTurn) {
+        if (auto why=plan_end(args,end)) return finish("refused",why);
+    }
     if (depart_op(op)) {
         prepared={};
         storage_confirmed=false;
@@ -255,7 +271,9 @@ void start(Op op,const Arguments& args) {
     {
         Lock lock;
         if (GetTickCount64()>=latest.deadline) return latest.finish("timeout","deadline");
-        if (op==Op::Play || op==Op::LoadLab || box_op(op) || depart_op(op) || prep_op(op)) {
+        if (op==Op::EndTurn && args.act<=spent_request) return latest.finish("refused","battle_input_spent");
+        if (op==Op::Play || op==Op::LoadLab || box_op(op) || depart_op(op) || prep_op(op) || op==Op::EndTurn) {
+            latest.end=end;
             latest.departure=d;
             latest.party=party;
             latest.plan=plan;
@@ -301,10 +319,24 @@ void advance() {
     if (!enabled() || lockstep_halted() || savefile_solo_issue())
         return finish("failed","safety_gate");
     if (!r.dispatched) {
-        if (prep_op(r.op) && !permitted(r.op)) finish("refused","scene_or_profile_changed");
+        if ((prep_op(r.op) || r.op==Op::EndTurn) && !permitted(r.op))
+            return finish("refused","scene_or_profile_changed");
+        if (r.op==Op::EndTurn) {
+            EndPlan now;
+            if (auto why=plan_end(r.args,now)) finish("refused",why);
+        }
         return;
     }
     switch (r.op) {
+        case Op::EndTurn: {
+            if (!session_ready() || !session_native_box() || expedition::trip().id()!=prepared.run ||
+                net_peer_count()!=2 || expedition::trip().stage()!=expedition::Stage::Adventure)
+                return finish("failed","roster_or_session_changed");
+            const auto verdict=observe_end(r.args,r.end);
+            if (verdict==EndResult::Observed) finish("success","end_turn_observed");
+            else if (verdict==EndResult::Changed) finish("failed","battle_receipt_changed");
+            break;
+        }
         case Op::Propose:
         case Op::Accept: {
             using expedition::RoutePhase;
@@ -518,6 +550,27 @@ void tick() noexcept {
 
 void button_updated(void* button) {
     const auto op=armed.load();
+    if (button && op==Op::EndTurn) {
+        try {
+            const auto current=inspect::inspect_end_button(button);
+            if (!current.found) return;
+            if (current.blocked) return finish("refused","end_button_unavailable");
+            Result r;
+            {Lock lock;r=latest;}
+            if (r.op!=op || r.status || r.dispatched) return;
+            EndPlan now;
+            if (auto why=plan_end(r.args,now,&current)) return finish("refused",why);
+            if (r.end.sent!=now.sent || r.end.owner!=now.owner) return finish("refused","stale_battle_input");
+#ifdef MGMP_LAB_PAIR
+            if (config().pair_station && !pair::link().allows(r.id,rpc::Kind::EndTurn,GetTickCount64()))
+                return finish("refused","safety_gate");
+#endif
+            const auto click=reinterpret_cast<void(*)(void*,bool)>(addr_of_call(C_ButtonClick));
+            if (!click) return finish("refused","button_unavailable");
+            if (claim(op,r.id)) click(button,current.press);
+        } catch (...) {finish("failed","control_error");}
+        return;
+    }
     if (button && prep_op(op)) {
         try {
             if (!inspect::prep::candidate(button,op==Op::ClassSelect?"class_tag":
