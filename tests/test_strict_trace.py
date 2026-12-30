@@ -1,0 +1,183 @@
+"""Synthetic paired P57 traces. Never access actual saves or logs."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+TOOLS = Path(__file__).resolve().parents[1] / "tools"
+sys.path.insert(0, str(TOOLS))
+from automation.strict_trace import compare
+from diff_desync import find_turn_hashes
+
+
+def trace(host, battles=1, both=True):
+    side, peer = ("host", 1) if host else ("client", 0)
+    lines = ["version: P57-R1"]
+
+    def emit(msg, tag="LOCKSTEP"):
+        lines.append(f"{len(lines):06} 0000 {tag:9} {msg}")
+
+    emit("handler armed -- first-chance ring 24 deep", "CRASH")
+    emit(f"armed ({side})")
+    for n in range(battles):
+        key = f"{n+10:016x}"
+        emit(f"battle id now {key}")
+        emit("battle roster: 3 cats, 2 human, 1 local (auto split)")
+        for actor in range(3):
+            owner = "ai" if actor == 2 else "LOCAL" if (actor == 0) == host else "peer"
+            emit(f"  cat {actor:2}  {owner:6}  hp=9/10 tile=({actor},2)  brain=private_name")
+        emit("control split agreed across 2 player(s): 2 human cat(s) -- peer 0:1  peer 1:1")
+        emit(f"join barrier OPEN for battle {n} after 1 poll(s)")
+        for turn in range(3):
+            extra = "  ROSTER +1/-1" if turn == 1 else ""
+            emit(f"turn {turn} hash rng=0000000000000abc state=0000000000000cde queue=0 "
+                 f"chars=3/3{extra} battle={key} membership_read=1")
+            emit(f"turn {turn} AGREES with peer {peer} (rng+queue+state)")
+            if turn == 0:
+                emit(("->" if host else "<-") + " cat 0 ability slot=2:0 target=(2,2) gon=private_attack")
+                emit("type=2(ability) abil=private target=(2,2) dir=(1,0) actor=cat rng=123", "APPLY")
+            if turn == 1 and both:
+                emit(("<-" if host else "->") + " cat 1 endturn slot=0:0 target=(0,0) gon=-")
+                emit("type=3(endturn) abil=none target=(0,0) dir=(0,0) actor=cat rng=456", "APPLY")
+        emit(f"checkpoint confirmed gen={n+2} id={n+888:016x} target=0", "RESUME")
+    emit(f"done: {battles if host or both else 0} sent, {battles * (1 + both)} applied, "
+         "0 still pending, 0 desync(s)")
+    return lines
+
+
+def replace(lines, text, replacement):
+    return [line.replace(text, replacement) for line in lines]
+
+
+class StrictTrace(unittest.TestCase):
+    def setUp(self):
+        self.h, self.g = trace(True), trace(False)
+
+    def assert_issue(self, result, code, status="FAIL"):
+        self.assertEqual(result["status"], status, result)
+        self.assertIn(code, [i["code"] for i in result["issues"]], result)
+
+    def test_healthy_two_directions_and_multiple_battles(self):
+        r = compare(trace(True, 3), trace(False, 3), 3)
+        self.assertEqual(r["status"], "PASS", r)
+        self.assertEqual(r["completed_battles"], 3)
+        self.assertEqual(r["compared_turns"], 9)
+        self.assertEqual(r["sides"]["host"]["coverage"], {"attack": 3})
+        self.assertEqual(r["sides"]["guest"]["coverage"], {"endturn": 3})
+        self.assertEqual(len(find_turn_hashes(self.g)), 3)
+        self.assert_issue(compare(self.h, self.g, 3), "insufficient_completed_battles", "INCONCLUSIVE")
+
+    def test_differing_components_and_preceding_action(self):
+        for key, old, new in (("state", "0cde", "0cdf"), ("queue", "queue=0", "queue=1"),
+                              ("rng", "0abc", "0abd"), ("live", "chars=3", "chars=4"),
+                              ("appeared", "+1/-1", "+2/-1"), ("departed", "+1/-1", "+1/-2")):
+            guest = [l.replace(old, new) if "turn 1 hash" in l else l for l in self.g]
+            r = compare(self.h, guest)
+            self.assert_issue(r, "turn_hash")
+            self.assertEqual(r["first_divergence"]["fields"], [key])
+            self.assertEqual(r["first_divergence"]["turn"], 1)
+            self.assertEqual(r["last_agreed"]["turn"], 0)
+            self.assertEqual(r["preceding_action"]["owner"], "host")
+
+    def test_truncated_gap_duplicate_and_different_battle(self):
+        guest = [l for l in self.g if "turn 2 hash" not in l]
+        self.assert_issue(compare(self.h, guest), "hash_count")
+        self.assert_issue(compare(guest, self.h), "missing_or_reordered_turn")
+        self.assert_issue(compare(self.h, replace(self.g, "turn 1 hash", "turn 0 hash")),
+                          "duplicate_or_reordered_turn")
+        self.assert_issue(compare(self.h, replace(self.g, "turn 2 hash", "turn 4 hash")), "turn_gap")
+        self.assert_issue(compare(self.h, replace(self.g, "battle=000000000000000a",
+                                                  "battle=000000000000000b")), "battle_id")
+        self.assert_issue(compare(trace(True, 2), self.g), "missing_battle")
+
+    def test_missing_evidence_is_not_success(self):
+        self.assert_issue(compare([], []), "no_battles", "INCONCLUSIVE")
+        self.assert_issue(compare(trace(True, both=False), trace(False, both=False)),
+                          "direction_not_exercised", "INCONCLUSIVE")
+        for marker, code in (("checkpoint confirmed", "missing_return_checkpoint"),
+                             ("done:", "need_one_complete_session"),
+                             ("join barrier OPEN", "unconfirmed_control"),
+                             ("AGREES", "incomplete_agreement"), ("APPLY", "missing_native_apply")):
+            self.assert_issue(compare(*[[l for l in lines if marker not in l]
+                                        for lines in (self.h, self.g)]), code, "INCONCLUSIVE")
+        self.assert_issue(compare(self.h, replace(self.g, "membership_read=1", "membership_read=0")),
+                          "unmeasured_hash", "INCONCLUSIVE")
+        self.assert_issue(compare(self.h, replace(self.g, "rng+queue+state", "rng+queue")),
+                          "partial_agreement", "INCONCLUSIVE")
+
+    def test_mismatched_actions_and_roles(self):
+        for old, new, code in (("armed (client)", "armed (host)", "wrong_role"),
+                               ("peer    ", "LOCAL   ", "roster_or_ownership"),
+                               ("<- cat 0", "-> cat 0", "wrong_owner"),
+                               ("slot=2:0", "slot=1:0", "send_apply_mismatch"),
+                               ("rng=456", "rng=457", "applied_sequence"),
+                               ("0 still pending", "1 still pending", "pending_actions"),
+                               ("0 desync(s)", "1 desync(s)", "desync_count"),
+                               ("1 sent", "9 sent", "action_totals"),
+                               ("target=0", "target=1", "return_checkpoint")):
+            self.assert_issue(compare(self.h, replace(self.g, old, new)), code)
+
+    def test_explicit_errors(self):
+        for msg, code in (("LOCKSTEP !! HALT at turn 1: private", "halt"),
+                          ("LOCKSTEP !! peer halted at turn 2", "halt"),
+                          ("NODEHASH !! MISMATCH at entry", "mismatch"),
+                          ("EXCEPTION private", "exception"), ("CRASH FATAL code", "crash"),
+                          ("NET closed: 0 sent / 0 received / 2 dropped", "transport")):
+            self.assert_issue(compare(self.h, self.g + ["000100 0003 " + msg]), code)
+
+    def test_native_formats_and_ambiguous_evidence(self):
+        self.assertEqual(compare(self.h, self.g +
+                         ["000101 0003 CRASH 4 guarded read(s) faulted and were caught"])["status"], "PASS")
+        self.assert_issue(compare(self.h, self.g +
+                         ["000102 0003 EXCEPT first-chance throw code 00000000"]), "caught_throw", "INCONCLUSIVE")
+        for old, new, code in (("2 applied", "3 applied", "extra_applies"),
+                               ("id=0000000000000378", "id=0000000000000000", "invalid_checkpoint"),
+                               ("rng=456", "rng=000", "unmeasured_apply"),
+                               ("type=3(endturn)", "type=2(endturn)", "unreadable_apply")):
+            self.assert_issue(compare(*[replace(t, old, new) for t in (self.h, self.g)]),
+                              code, "INCONCLUSIVE")
+        self.assert_issue(compare(self.h, replace(self.g, "2 applied", "1 applied")), "action_totals")
+        self.assert_issue(compare(self.h, replace(self.g, "dir=(1,0)", "dir=(0,1)")), "applied_sequence")
+        self.assertEqual(compare(self.h, replace(self.g, "dir=(0,0)", "dir=(-1,0)"))["status"], "PASS")
+        self.assert_issue(compare(self.h, replace(self.g, "chars=3/3", "chars=3/2")), "roster_size")
+        self.assert_issue(compare(self.h, replace(self.g, "slot=2:0", "slot=2:1")), "invalid_slot")
+        self.assert_issue(compare(self.h, replace(self.g, "slot=2:0", "slot=4:64")), "invalid_slot")
+
+    def test_logical_order_and_stale_confirmations(self):
+        guest = replace(trace(False, 2), "confirmed gen=3", "confirmed gen=2")
+        self.assert_issue(compare(trace(True, 2), guest), "invalid_checkpoint", "INCONCLUSIVE")
+        guest = replace(self.g, "0000 LOCKSTEP", "0038 LOCKSTEP")
+        self.assertEqual(compare(self.h, guest)["status"], "PASS")
+        self.assert_issue(compare(self.h, [guest[0], guest[1], guest[2], guest[-1], *guest[3:-1]]),
+                          "outside_session", "INCONCLUSIVE")
+        guest = [line.replace("0abc", "0abd") if "turn 1 hash" in line else line for line in self.g]
+        guest.insert(-2, "000300 0009 LOCKSTEP !! HALT at turn 3: turn 1 hash mismatch (rng)")
+        r = compare(self.h, guest)
+        self.assertEqual((r["first_divergence"]["turn"], r["first_divergence"]["fields"]), (1, ["rng"]))
+        self.assertEqual(r["preceding_action"]["turn"], 0)
+
+    def test_synthetic_long_runs(self):
+        for n in (3, 10, 30):
+            r = compare(trace(True, n), trace(False, n), n)
+            self.assertEqual((r["status"], r["compared_turns"], r["completed_battles"]), ("PASS", n*3, n))
+
+    def test_cli_codes_and_redaction(self):
+        with tempfile.TemporaryDirectory() as temp:
+            h, g = [Path(temp) / f"private_{side}.log" for side in ("host", "guest")]
+            for lines, expected in ((None, 2), (self.g, 0), (self.g[:-1], 3),
+                                    (self.g + ["000123 0004 CRASH FATAL private"], 1)):
+                h.write_text("\n".join(self.h), encoding="utf-8-sig")
+                if lines is not None:
+                    g.write_text("\n".join(lines), encoding="utf-8")
+                out = subprocess.run([sys.executable, "-B", TOOLS/"diff_desync.py", "--strict",
+                                      "--json", h, g], capture_output=True, text=True, timeout=10)
+                self.assertEqual(out.returncode, expected, out.stdout or out.stderr)
+                self.assertIn("status", json.loads(out.stdout))
+                for marker in ("private", "000000000000000a", "0abc", temp):
+                    self.assertNotIn(marker, out.stdout + out.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
