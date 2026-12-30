@@ -1,11 +1,15 @@
-# P57-R1 双机观察包
+# P57-R1 双机测试工作站
 
-[下载 p57-r1-lab.zip](https://raw.githubusercontent.com/XiGuang/mgmp/test/p57-live-inspect/tests/kits/p57-r1-lab.zip) · [对应源码](https://github.com/XiGuang/mgmp/tree/c05fba21b78d0c1cf2352408dd262a4a9e2509c8) · [构建与使用说明](../../tools/automation/README.zh-CN.md)
+[下载 p57-r1-lab.zip](https://raw.githubusercontent.com/XiGuang/mgmp/test/p57-live-inspect/tests/kits/p57-r1-lab.zip) · [对应源码](https://github.com/XiGuang/mgmp/tree/f22117abf01e958c9a1201af7bdf7eef92eaa97a) · [构建与使用说明](../../tools/automation/README.zh-CN.md)
 
-测试分支专用，面向 Windows x64 的 Steam 25143593。两台机器使用同一 ZIP，各自解压到新目录，先退出游戏，登录不同账号，只打开 **`mgmp_test.exe`**。初次使用需下载这一份完整包，之后每次启动自动检查已签名的测试版。确认 VERIFIED、LAB 和两侧一致的序号及 DLL 摘要后启动，等第二次提示后再选择测试副本 1 号位。只读诊断。无控制端点。不含游戏、存档或本机配置。仅与可信同伴使用 Steam 房间。
+本包仅供测试分支使用，适用于 Windows x64 和 Steam 25143593。不含游戏、存档或本机配置。两台电脑分别登录拥有游戏的不同账号。首次解压到新目录，已有工作站直接使用原来的 **`mgmp_test.exe`**。每次启动自动检查测试分支的签名更新。先关闭游戏，再检查两端序号、DLL 摘要和 VERIFIED、LAB 标志。
+
+- **默认只读**。对配对提示选“否”。确认启动后等待主菜单复核，再进入 1 号测试副本。
+- **本次配对**。仅与可信测试同伴使用。开发机用 [paired.py](../../tools/automation/paired.py) 启动房主。客机使用原启动器，明确选择接受当次配对。两端核对码一致后确认启动。保持游戏运行，由房主发送固定游戏命令和查询脱敏事件。没有局域网或公网控制端口。请勿转发邀请、原始日志或存档。
+- 若出现 STOP、摘要或核对码不一致，请取消。测试结束后正常关闭游戏，核对本端退出结果。战斗同步以双方逻辑检查点为准。
 
 | 文件 | 字节 | SHA-256 |
 | --- | --- | --- |
-| p57-r1-lab.zip | 2327036 | `f1f957b18503a8076e6259c961a38ff835d372629a74dbc87f2b9a41d9b2b76d` |
+| p57-r1-lab.zip | 2401151 | `b26ba6b70f57161c92f787ba53d4875f77e9bf02dcaa1aa80be336fdb40161f0` |
 
-2026-12-30 UTC 本地构建。解压、逐文件比对、启动器自检及错误配置拒绝均通过。工作站、严格比对和 LAB-006 两项复现共 5/5。自动更新只认测试分支的专用签名清单。完整双机实战结果请查看[进度](../../docs/testing/PROGRESS.md)。
+2026-12-30 UTC 构建。解压、逐文件比对、工作站自检及错误配置拒绝通过。配对版离线回归 139/139 通过。真实双机状态见[进度](../../docs/testing/PROGRESS.md)。
