@@ -322,6 +322,8 @@ find_program(MGMP_TEST_PYTHON NAMES python)
 add_test(NAME test_mgmp_ctl_demo COMMAND mgmp_ctl --demo)
 set_tests_properties(test_mgmp_ctl_demo PROPERTIES TIMEOUT 25 LABELS tcp)
 if(MGMP_TEST_PYTHON)
+    add_test(NAME test_progression COMMAND "${MGMP_TEST_PYTHON}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_progression.py")
     add_test(NAME test_save_lab COMMAND "${MGMP_TEST_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test_save_lab.py" "$<TARGET_FILE:mgmp_save_probe>" "$<TARGET_FILE:test_save_images>")
     if(TARGET mgmp_test)

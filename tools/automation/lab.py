@@ -84,7 +84,8 @@ def sha(path):
         return hashlib.file_digest(stream, "sha256").digest()
 
 
-def installed():
+def game_path():
+    """Locate the supported installation without reading account state."""
     import winreg
     key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App 686060"
     for view in (winreg.KEY_WOW64_64KEY, winreg.KEY_WOW64_32KEY):
@@ -102,6 +103,12 @@ def installed():
                                           manifest.read_text(encoding="utf-8")), "unsupported_build")
     check((game.parent / "steam_api64.dll").is_file() and
           not (game.parent / "steam_appid.txt").exists(), "unexpected_steam_install")
+    return game
+
+
+def installed():
+    import winreg
+    game = game_path()
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam\ActiveProcess") as k:
         user = winreg.QueryValueEx(k, "ActiveUser")[0]
         check(user, "no_steam_user")

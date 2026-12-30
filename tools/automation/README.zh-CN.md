@@ -74,6 +74,25 @@ python -B tools/automation/save_templates.py pair $templates[0] $templates[1] --
 - `launch` 只核对一份已有的原版双猫起点和候选住宅，按身份找到猫后使用模组的出发与物品来源检查。它不会发起冒险。
 - `pair --starts` 还要求双方各自的出发存档可与模板匹配，在内存中复核共同地图、背包及四猫归属。没有对应的两个起点时只运行 `pair`。输出区分 `offline_box_vote`、`offline_private_launch`、`offline_joint_launch`。所有模式均不能证明网络传输、原版加载、战斗或结算通过。
 
+## 从本机游戏表查询进度条件
+
+`progression.py` 只从受支持安装的 `resources.gpak` 读取七张指定表，按需在内存里建立索引。无需登录 Steam，不启动客户端，不导出源表或剧情文本。没有安装或表结构不符合预期时停止。可从仓库根目录查询。
+
+```powershell
+python -B tools/automation/progression.py stats
+python -B tools/automation/progression.py explain map desert
+python -B tools/automation/progression.py explain class Medic
+python -B tools/automation/progression.py explain boss queenhippo
+python -B tools/automation/progression.py explain npc beanies
+python -B tools/automation/progression.py explain house_boss pyrophina_vs_zaratana
+python -B tools/automation/progression.py explain map dimensionx
+python -B tools/automation/progression.py destinations
+```
+
+- 支持 `map`、`class`、`boss`、`house_boss`、`quest`、`npc`、`scene`、`favor`、`token`、`flag`。目标名称忽略大小写。每条 `alternatives` 代表一条候选触发路径，同一路径内的 `requires` 要一起核对。多个顺序、事件选项、所需穿戴、奖励发放前的标记和次日剧情单独保留。
+- `source` 和 `rule` 标注规则出处，`mod` 只表示模组起点逻辑。`reverse_paths` 供路线查询，不视为必须逐个通关。未解出的条件用 `unverified` 标识，不能当作免费解锁。任务物品授予不等于个人任务完成，触发住宅 Boss 也不代表已击败它。
+- `destinations` 仅报告任务地点表的数值和前置字段，保留原表语义尚未验证的部分。`favor` 保留任务所属 NPC 和各项数值条件，未推断好感积累、领取顺序或实际可领取状态。输出中的 PASS 仅说明查询成功。
+
 ## 两台电脑的 Steam 观察包
 
 ```powershell
