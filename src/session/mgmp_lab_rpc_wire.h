@@ -1,0 +1,33 @@
+#pragma once
+// Paired station messages are independent of the game wire and the local
+// control pipe. No strings, Steam identities, save keys, paths or ports.
+#include <cstdint>
+namespace mgmp::rpc {
+enum class Kind : uint32_t {
+    Status=1, Cats, Party, Route, Diagnostic, Battle,
+    Play, LoadLab, BoxAdd, BoxRemove, Ready, Propose, Accept
+};
+inline bool read(Kind k) { return k>=Kind::Status && k<=Kind::Battle; }
+inline bool box(Kind k) { return k==Kind::BoxAdd || k==Kind::BoxRemove; }
+inline bool route(Kind k) { return k==Kind::Propose || k==Kind::Accept; }
+constexpr uint32_t max_response=16384;
+constexpr uint64_t max_id=(1ULL<<53)-1;
+struct Call {
+    uint64_t id=0;
+    Kind kind{};
+    uint32_t timeout_ms=10000,cat=0,round=0,act=0,level=0;
+    bool valid() const {
+        if (!id || id>max_id || timeout_ms<250 || timeout_ms>20000) return false;
+        if (route(kind)) return !cat && act>=1 && act<=3 && level<4 &&
+            round<UINT32_MAX && (kind!=Kind::Accept || round);
+        if (round || act || level) return false;
+        if (box(kind)) return cat>0 && cat<=128;
+        return !cat && (read(kind) || kind==Kind::Play || kind==Kind::LoadLab || kind==Kind::Ready);
+    }
+    bool operator==(const Call& q) const {
+        return id==q.id && kind==q.kind && timeout_ms==q.timeout_ms && cat==q.cat &&
+            round==q.round && act==q.act && level==q.level;
+    }
+};
+static_assert(sizeof(Call)==32);
+} // namespace mgmp::rpc

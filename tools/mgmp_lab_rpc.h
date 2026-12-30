@@ -1,0 +1,36 @@
+#pragma once
+#include "mgmp_lab_rpc_wire.h"
+#include "mgmp_lab_digest.h"
+#include <vector>
+
+namespace lab_rpc {
+using mgmp::rpc::Call;
+using mgmp::rpc::Kind;
+using lab_digest::Json;
+const char* name(Kind);
+bool parse(const std::string& line,Call& out);
+Json failure(uint64_t id,const char* reason,const char* result="refused");
+
+// One instance per verified process for the lifetime of the pairing.
+// State lives in the station, outside the game and any player saves.
+class Station {
+public:
+    explicit Station(uint32_t pid):pid_(pid) {}
+    Json invoke(const Call&);
+    void sample(const Json& frame);
+    void stop() { frozen_=true; }
+    bool frozen() const { return frozen_; }
+    Json diagnostics() const;
+private:
+    uint32_t pid_;
+    bool frozen_=false,connected_=false;
+    struct Cat {uint64_t key,identity;};
+    std::vector<Cat> cats_;
+    std::string run_;
+    lab_digest::History history_;
+    Call last_{};
+    Json receipt_,last_action_,latest_;
+    Json execute(const Call&);
+    Json roster(const Json&,const Json&);
+};
+} // namespace lab_rpc

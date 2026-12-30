@@ -306,6 +306,19 @@ if(MGMP_TEST_PYTHON)
     set_tests_properties(test_automation_duo PROPERTIES TIMEOUT 60 LABELS tcp)
     add_test(NAME test_live_check COMMAND "${MGMP_TEST_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test_live_check.py")
+    add_executable(test_station_rpc test_station_rpc.cpp
+        ${CMAKE_SOURCE_DIR}/tools/mgmp_lab_rpc.cpp
+        ${CMAKE_SOURCE_DIR}/tools/mgmp_ctl_control.cpp
+        ${CMAKE_SOURCE_DIR}/tools/mgmp_ctl_live.cpp)
+    target_include_directories(test_station_rpc PRIVATE ${CMAKE_SOURCE_DIR}/tools)
+    target_compile_options(test_station_rpc PRIVATE /utf-8 /W3)
+    target_compile_definitions(test_station_rpc PRIVATE MGMP_RPC_FIXTURE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_include_directories(test_station_rpc PRIVATE ${CMAKE_SOURCE_DIR}/src/core ${CMAKE_SOURCE_DIR}/third_party)
+    target_link_libraries(test_station_rpc PRIVATE mgmp_expedition)
+    add_test(NAME test_station_rpc COMMAND "${MGMP_TEST_PYTHON}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_station_rpc.py" "$<TARGET_FILE:mgmp_ctl>"
+        "$<TARGET_FILE:test_ctl_observer>" "$<TARGET_FILE:test_station_rpc>")
+    set_tests_properties(test_station_rpc PROPERTIES TIMEOUT 45 LABELS tcp)
     add_test(NAME test_ctl_live COMMAND "${MGMP_TEST_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test_ctl_live.py" "$<TARGET_FILE:mgmp_ctl>" "$<TARGET_FILE:test_ctl_observer>")
     set_tests_properties(test_ctl_live PROPERTIES TIMEOUT 60 LABELS tcp)

@@ -88,7 +88,9 @@ Json send(unsigned pid,uint64_t id,Op op,uint32_t wait,const Arguments& args) {
         Sleep(10);
     }
 }
-Json execute(unsigned pid,const std::string& line) {
+} // namespace
+
+Json control_request(unsigned pid,const std::string& line) {
     if (line.size()>512) return error("request_too_long");
     auto r=Json::parse(line,nullptr,false);
     if (!r.is_object() || !r["id"].is_number_unsigned() || r["id"]==0 || !r["command"].is_string())
@@ -133,7 +135,6 @@ Json execute(unsigned pid,const std::string& line) {
     result["command"]=r.at("command");
     return result;
 }
-} // namespace
 
 int control_cli(int argc,char** argv) {
     unsigned pid=0;
@@ -156,7 +157,7 @@ int control_cli(int argc,char** argv) {
         if (line.empty()) continue;
         any=true;
         Json r;
-        try { r=execute(pid,line); }
+        try { r=control_request(pid,line); }
         catch (...) { r=error("client_error","failed"); }
         r["mode"]="control";
         std::cout<<r.dump()<<'\n'<<std::flush;

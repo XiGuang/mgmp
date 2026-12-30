@@ -234,3 +234,14 @@ cmake -S . -B build_inspect -A x64 -DMGMP_LIVE_INSPECT=ON -DMGMP_BUILD_TESTS=ON
 cmake --build build_inspect --config Release --target mgmp mgmp_ctl mgmp_preflight mgmp_loader test_ctl_observer
 ctest --test-dir build_inspect -C Release -R test_ctl_live --output-on-failure
 ```
+
+## 配对工作站的命令适配器
+
+`test_station_rpc` 在两个模拟进程上验证工作站请求。每个工作站只绑定一个 PID，复用 `--live` 和 `--control` 的客户端实现。只允许固定的 JSON 字段，外层编号为 1 到 2⁵³−1 的整数。每端只缓存最近一条请求，相同编号和参数返回原回执，更旧或冲突的编号被拒绝。超时、控制失败、失去观察端、已连接后断线或检测到异常会锁定写操作。读取 `diagnostic summary` 可取回最后连接帧、战斗边界、首次异常和最近一次操作。观察端不可用时返回失败并附上缓存，不能将缓存当作现场状态。
+
+测试中先执行 `game play` 和 `game load-lab`，再用 `cats list` 获取本机临时编号。请求 `box add` 和 `box remove` 使用该编号，每次都重新核对名单与身份。`route propose` 和 `route accept` 使用本机最近一次 `route status` 观察到的冒险，调用方还必须提供准确的 round、act 和 preference。诊断数据不包含猫名、账号、存档键、原始日志或本机密钥。
+
+```powershell
+cmake --build build --config Release --target test_station_rpc test_ctl_observer mgmp_ctl
+ctest --test-dir build -C Release -R '^test_(station_rpc|ctl_live)$' --output-on-failure
+```
