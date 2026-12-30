@@ -334,6 +334,75 @@ class StationRPC(unittest.TestCase):
         self.sample_log(body, 'mgmp_trace_20260101-000006.log')
         unavailable()
 
+    @staticmethod
+    def combat_log(host=True, node=1, battle_id='000000000000000a'):
+        from test_strict_trace import trace
+        rows = trace(host)
+        rows[3:3] = [
+            '000003 0000 RESUME checkpoint confirmed gen=1 id=1111222233334444 target=1',
+            f'000004 0000 RESUME entry verified gen=1 type=5 node={node} rng=88889999aaaabbbb attempt=0',
+        ]
+        return ('\n'.join(rows)+'\n').replace('rng=123', 'rng=0000000000000123').replace(
+            'rng=456', 'rng=0000000000000456').replace('000000000000000a', battle_id)
+
+    def window_reader(self):
+        path = self.sample_log(b'')
+
+        def inspect(text):
+            path.write_bytes(text.encode('ascii'))
+            reply = subprocess.check_output([RPC, '--trace-summary'], cwd=self.root, text=True)
+            for value in ('private', '1111222233334444', '88889999aaaabbbb', '0000000000000378',
+                          '0000000000000abc', '0000000000000123', '0000000000000cde'):
+                self.assertNotIn(value, reply)
+            return json.loads(reply)['combat']
+        return inspect
+
+    def test_paired_checkpoint_label_covers_turns_and_decisions(self):
+        inspect = self.window_reader()
+        a, b = self.combat_log(), self.combat_log(False)
+        first, second = inspect(a), inspect(b)
+        self.assertTrue(first['complete'] and second['complete'])
+        self.assertEqual(first['receipt'], second['receipt'])
+        self.assertRegex(first['receipt'], r'^[0-9a-f]{32}$')
+        self.assertEqual((first['turns'], first['agreed'], first['sent'], first['received'],
+                          first['native_applies']), (3, 3, 1, 1, 2))
+        self.assertTrue(first['host'])
+        self.assertFalse(second['host'])
+        for old, new in [('0abc', '0abd'), ('0cde', '0cdf'), ('queue=0', 'queue=1'),
+                         ('slot=2:0', 'slot=4:3'), ('dir=(1,0)', 'dir=(0,1)'),
+                         ('+1/-1', '+2/-1'), ('id=0000000000000378', 'id=0000000000000379')]:
+            with self.subTest(token=old):
+                self.assertNotEqual(inspect(b.replace(old, new))['receipt'], first['receipt'])
+        for old, new in [('private_name', 'other'), ('dir=(0,0)', 'dir=(-1,0)')]:
+            self.assertEqual(inspect(b.replace(old, new))['receipt'], first['receipt'])
+
+    def test_never_sign_incomplete_or_ambiguous_window(self):
+        inspect = self.window_reader()
+        original = self.combat_log()
+        for old, new in [('target=0', 'target=1'), ('gen=2', 'gen=3'), ('turn 1 hash', 'turn 2 hash'),
+                         ('turn 2 AGREES', 'turn 0 AGREES'), ('peer 1 (rng+', 'peer 0 (rng+'),
+                         ('membership_read=1', 'membership_read=0'), ('0000000000000123', '0'*16),
+                         ('rng+queue+state', 'rng+queue'), ('slot=2:0', 'slot=2:1'),
+                         ('join barrier OPEN', 'missing'), ('control split agreed', 'absent'),
+                         ('type=2(ability)', 'type=1(ai)'), ('node=1', 'node=999'),
+                         ('0 desync(s)', '0 desync(s) and NO TURN HASH WAS EVER COMPARED'),
+                         ('0 still pending', '1 still pending'), ('0 desync(s)', '1 desync(s)'),
+                         ('0000000000000378', '1111222233334444'), ('0000000000000abc', '0'*16)]:
+            with self.subTest(edit=new):
+                self.assertNotIn('receipt', inspect(original.replace(old, new)))
+        for suffix in ('fragment', 'x'*4100+'\n', '000090 0000 LOCKSTEP !! HALT\n',
+                       '000091 0001 RESUME suspended stage=2\n'):
+            self.assertNotIn('receipt', inspect(original+suffix))
+
+    def test_new_node_does_not_inherit_previous_receipt(self):
+        inspect = self.window_reader()
+        first = self.combat_log().split('done:')[0].rsplit('\n', 1)[0]+'\n'
+        partial = first+'000090 0000 RESUME checkpoint confirmed gen=3 id=1111222233334445 target=1\n'
+        second = inspect(partial)
+        self.assertFalse(second['entered'] or second['complete'])
+        self.assertNotIn('receipt', second)
+        self.assertEqual(second['turns'], 0)
+
     def test_tail_limits_and_battle_events(self):
         p, _ = self.server('ordinary')
         self.sample_log(

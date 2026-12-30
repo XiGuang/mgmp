@@ -11,6 +11,15 @@ int main(int argc,char** argv) {
     std::string mode=argv[1];
     lab_trace::Tail tail;
     tail.open(std::filesystem::current_path());
+    if (mode=="--trace-summary") {
+        // Test only. No game, network or station IPC. Read the same bounded
+        // one-file tail the production station reads in its own directory.
+        Station station(0,{101,102});
+        station.follow(tail);
+        for (unsigned i=0;i<256 && tail.json().at("backlog")==true;++i) tail.poll();
+        std::cout<<station.diagnostics().at("trace").dump()<<'\n';
+        return 0;
+    }
     if (mode=="--host" || mode=="--guest" || mode=="--wrong") {
         unsigned pid=0;
         if (!(std::cin>>pid)) return 2;

@@ -2,6 +2,7 @@
 // The paired station follows one log in its own fresh deployment. No path,
 // file content, message argument or stack frame can be requested by a peer.
 #include "mgmp_lab_digest.h"
+#include "mgmp_lab_return.h"
 #include <windows.h>
 #include <charconv>
 #include <filesystem>
@@ -52,6 +53,7 @@ class Events {
     std::string line_;
     uint32_t skipped_=0,evicted_=0,throws_=0;
     bool discarding_=false;
+    BattleWindow window_;
     void parse(View line) {
         if (!line.empty() && line.back()=='\r') line.remove_suffix(1);
         if (line.find('\0')!=line.npos || line.find('\r')!=line.npos) return;
@@ -62,6 +64,7 @@ class Events {
         const auto tag=line.substr(0,end);
         line.remove_prefix(end);
         while (take(line," ")) {}
+        window_.record(tag,line);
         auto record=[&](const char* code,bool fault=false) {
             Json item={{"seq",seq},{"turn",turn},{"event",code}};
             if (fault && first_.is_null()) first_=item;
@@ -113,6 +116,8 @@ class Events {
                 else if (begins(" AGREES with peer "))
                     record(line.find("(rng+queue+state)")!=line.npos?"full_agreement":"partial_agreement");
             }
+        } else if (tag=="RESUME" && begins("!! opening mismatch")) {
+            record("opening_mismatch",true);
         } else if (tag=="NODEHASH") {
             if (begins("!! MISMATCH")) record("node_mismatch",true);
             else if (begins("node ") && line.find(" AGREES with peer ")!=line.npos) record("node_agreement");
@@ -139,6 +144,7 @@ public:
             }
         }
     }
+    const BattleWindow& window() const {return window_;}
     bool failed() const {return !first_.is_null();}
     Json json() const {
         return {{"recent",recent_},{"first_fault",first_},{"gear_rejection",gear_},
@@ -209,6 +215,7 @@ public:
             backlog_=offset_<size.QuadPart;
         } catch (...) {fail();}
     }
+    const BattleWindow& window() const {return events_.window();}
     bool failed() const {return events_.failed();}
     Json json() const {
         auto result=events_.json();

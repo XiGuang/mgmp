@@ -129,11 +129,11 @@ Json status(const Json& s) {
 }
 // The same cat may have different save keys on opposite PCs. Compare
 // per-invitation labels without exposing reusable identities or row keys.
-Json label_bytes(const Group& key,void* bytes,ULONG size) {
+Json label_bytes(const Group& key,const void* bytes,ULONG size) {
     if (!key[0] || !key[1]) return nullptr;
     BYTE digest[32]{};
     auto secret=reinterpret_cast<PUCHAR>(const_cast<uint64_t*>(key.data()));
-    if (BCryptHash(BCRYPT_HMAC_SHA256_ALG_HANDLE,secret,sizeof key,static_cast<PUCHAR>(bytes),
+    if (BCryptHash(BCRYPT_HMAC_SHA256_ALG_HANDLE,secret,sizeof key,static_cast<PUCHAR>(const_cast<void*>(bytes)),
                    size,digest,sizeof digest)!=0) return nullptr;
     std::string v;
     constexpr char digits[]="0123456789abcdef";
@@ -259,7 +259,16 @@ void Station::collect() {
 }
 Json Station::diagnostics() const {
     auto d=history_.json();
-    if (trace_) d["trace"]=trace_->json();
+    if (trace_) {
+        auto& t=d["trace"]=trace_->json();
+        const auto& window=trace_->window();
+        auto& combat=t["combat"]=window.json();
+        if (window.complete() && !trace_->failed() && t["source"]=="open" && t["backlog"]==false &&
+            t["partial"]==false && t["oversized"]==0) {
+            const auto& data=window.material();
+            combat["receipt"]=label_bytes(group_,data.data(),ULONG(data.size()*sizeof(uint64_t)));
+        }
+    }
     d["latest"]=latest_;
     d["last_action"]=last_action_;
     d["frozen"]=frozen_;
