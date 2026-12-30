@@ -56,6 +56,7 @@ class Link {
     uint64_t me_=0,peer_=0,started_=0,last_=0,sent_=0,seen_stamp_=0;
     bool host_=false,ready_=false,frozen_=false,stopped_=false,welcome_=false;
     Slot local_,remote_;
+    Transport transport_{};
     bool accepted_=false,offered_=false;
     uint64_t acknowledged_=0;
     // The host must first collect completion receipts on BOTH sides.
@@ -83,6 +84,14 @@ public:
     bool hosting() const {return host_;}
     uint64_t peer() const {return peer_;}
     uint64_t owner() const {return me_;}
+    uint64_t expected_peer() const {return auth_.expected_peer;}
+    bool resuming() const {
+        return active() && !ready_ && !host_ && !frozen_ &&
+               auth_.expires && peer_ && peer_==auth_.expected_peer;
+    }
+    void failed_send(Type type,int rc,int state,int reason,bool retry) {
+        transport_={transport_.hello_restarts+uint32_t(retry),uint32_t(type),rc,state,reason};
+    }
     uint64_t local_deadline() const {
         return auth_.expires?(std::min)(auth_.expires,local_.deadline):local_.deadline;
     }
@@ -194,7 +203,10 @@ public:
             h.size=uint32_t(local_.response.size());
             local_.forwarded=true;
         } else {
-            if ((sent_ && now-sent_<heartbeat) || (host_ && !ready_)) return;
+            // A resumed guest can reach the menu well before the host.
+            // Bound the startup traffic separately from live heartbeats.
+            const uint64_t interval=resuming()?1000:heartbeat;
+            if ((sent_ && now-sent_<interval) || (host_ && !ready_)) return;
             h.type=ready_?Type::Pulse:Type::Hello;
             if (host_ && room.host==me_) {h.room=room.token;h.expires=room.expires;}
             if (h.type==Type::Pulse && offer_cycle()) h.call=remote_.call;
@@ -207,6 +219,10 @@ public:
     void handle(const Envelope& e,Reply& out,uint64_t now,bool station) {
         advance(now);
         out.frozen=frozen_;
+        if (station && e.action==Action::Poll && transport_.frame) {
+            out.size=sizeof(transport_);
+            std::memcpy(out.text,&transport_,out.size);
+        }
         if (!active()) {out.result=Result::Stopped;return;}
         if (e.action==Action::Status) {
             out.result=ready_?Result::Available:Result::Waiting;

@@ -379,6 +379,9 @@ void station(bool hosting=false,bool continuous=false,bool round=false) {
         if (summary.history.failed() || trace.failed()) result["status"]="FAIL";
     }
     if (worker.active) {
+        const auto& t=worker.cycle.transport;
+        result["pair"]["transport"]={{"hello_restarts",t.hello_restarts},{"frame",t.frame},
+            {"result",t.result},{"state",t.state},{"reason",t.reason}};
         result["generation"]=worker.cycle.generation;
         result["cycle_confirmed"]=bool(worker.cycle.released);
     }

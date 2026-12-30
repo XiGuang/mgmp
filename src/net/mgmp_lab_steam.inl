@@ -18,6 +18,13 @@ bool lab_open(pair::Link& bridge) {
         lab_session.number=1251;
         api.subscribe(&lab_session,lab_session.number);
         lab_listening=true;
+        // The guest may have sent before the host reached the menu and
+        // subscribed. A pending SDK session cannot stand in for a ticket.
+        if (bridge.expected_peer()) {
+            Identity id{};
+            api.set_id(&id,bridge.expected_peer());
+            api.accept(api.messages,&id);
+        }
     }
     return true;
 }
@@ -43,7 +50,9 @@ void lab_pump(pair::Link& bridge,uint64_t now) {
             const int n=lab_session.take(incoming);
             for (int i=0;i<n;++i) {
                 auto id=api.get_id(&incoming[i]);
-                if (room::individual(id) && id!=bridge.owner()) api.accept(api.messages,&incoming[i]);
+                if (room::individual(id) && id!=bridge.owner() &&
+                    (!bridge.expected_peer() || bridge.expected_peer()==id))
+                    api.accept(api.messages,&incoming[i]);
             }
         }
     }
@@ -57,14 +66,35 @@ void lab_pump(pair::Link& bridge,uint64_t now) {
     }
     if (active() && (!in_room() || (selected && selected!=bridge.peer()))) bridge.freeze();
     const auto offer=in_room() && wire.hosting && !selected ? door.code:room::Code{};
-    bridge.flush(now,offer,[](uint64_t dst,const pair::Header& h,const char* p) {
+    bridge.flush(now,offer,[&bridge](uint64_t dst,const pair::Header& h,const char* p) {
         Identity id{};
         api.set_id(&id,dst);
         char frame[sizeof(h)+rpc::max_response];
         std::memcpy(frame,&h,sizeof h);
         if (h.size) std::memcpy(frame+sizeof h,p,h.size);
-        return api.send(api.messages,&id,frame,uint32_t(sizeof h+h.size),
-                        kReliable|kNoNagle,kLabChannel)==kOK;
+        const auto send=[&](int extra) {
+            return api.send(api.messages,&id,frame,uint32_t(sizeof h+h.size),
+                            kReliable|kNoNagle|extra,kLabChannel);
+        };
+        int rc=send(0);
+        if (rc==kOK) return true;
+        ConnectionInfo info{};
+        int state=api.connection_info?api.connection_info(api.messages,&id,&info,nullptr):-1;
+        // Only acknowledge a local transport timeout while sending a
+        // credential-rotated, empty Hello to the original host. Never
+        // reset a shared Steam session, retry a call or extend the lease.
+        const bool retry=!active() && bridge.resuming() && dst==bridge.expected_peer() &&
+            h.type==pair::Type::Hello && !h.size && !h.call.id &&
+            (rc==kNoConnection || rc==kConnectFailed) &&
+            state==kProblemDetectedLocally && info.end_reason==5003;
+        bridge.failed_send(h.type,rc,state,info.end_reason,retry);
+        if (!retry) return false;
+        rc=send(kAutoRestartBrokenSession);
+        if (rc==kOK) return true;
+        info={};
+        state=api.connection_info?api.connection_info(api.messages,&id,&info,nullptr):-1;
+        bridge.failed_send(h.type,rc,state,info.end_reason,false);
+        return false;
     });
     if (!bridge.active()) lab_close(bridge);
 }

@@ -2,7 +2,7 @@
 // Volatile, per-process lifecycle for an explicitly opted-in station.
 // A new game starts only from the supervisor after an acknowledged commit,
 // clean shutdown, campaign check and a fresh signed deployment.
-#include "mgmp_lab_rpc_wire.h"
+#include "mgmp_pair_wire.h"
 #include "mgmp_room.h"
 #include <string>
 
@@ -15,6 +15,7 @@ struct Cycle {
     uint64_t prepared=0,committed=0,released=0,commit_id=0;
     uint32_t target=0;
     std::string kit_commit;
+    mgmp::pair::Transport transport{};
 
     bool active(uint64_t now) const {
         return started && started<=now && now-started<max_age && generation && serial;

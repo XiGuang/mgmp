@@ -62,6 +62,8 @@ State service(uint32_t pid,Station& local) {
     e.action=Action::Poll;
     e.freeze=local.frozen();
     if (!exchange(pid,e,r,GetTickCount64()+2500)) return interrupted();
+    if (auto c=local.cycle(); c && r.size==sizeof(c->transport))
+        std::memcpy(&c->transport,r.text,r.size);
     if (r.frozen) local.stop();
     if (r.result==Result::Waiting) return State::Waiting;
     if (auto c=local.cycle()) {

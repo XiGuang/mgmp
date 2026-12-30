@@ -2,6 +2,10 @@
 #include "mgmp_net.h"
 #include "mgmp_steam.h"
 #include "mgmp_steam_wire.h"
+#ifdef MGMP_LAB_PAIR
+#include "mgmp_pair.h"
+#include "mgmp_pair_link.h"
+#endif
 #include <algorithm>
 #include <deque>
 #include <cstdio>
@@ -40,6 +44,11 @@ Callback *join_cb = nullptr, *session_cb = nullptr;
 struct Invitation { uint64_t id; char text[256]; };
 bool manual;
 int accepts;
+#ifdef MGMP_LAB_PAIR
+constexpr int lab_channel=0x4d58;
+bool lab_fixture=false;
+int lab_sends=0;
+#endif
 std::deque<Mail> sent;
 Wire remote;
 Msg current;
@@ -101,6 +110,9 @@ API void SteamAPI_UnregisterCallback(Callback* p) {
 }
 API bool SteamAPI_ISteamFriends_RequestUserInformation(void*, uint64_t, bool) { return true; }
 API bool SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser(void*, const Id* v) {
+#ifdef MGMP_LAB_PAIR
+    if (lab_fixture) {CHECK(v->id==partner); ++accepts; return true;}
+#endif
     CHECK(v->id == stranger);
     ++accepts;
     return true;
@@ -130,6 +142,9 @@ API bool SteamAPI_ISteamFriends_InviteUserToGame(void*, uint64_t id, const char*
 API void SteamAPI_SteamNetworkingIdentity_SetSteamID64(Id* v, uint64_t id) { v->id = id; }
 API uint64_t SteamAPI_SteamNetworkingIdentity_GetSteamID64(const Id* v) { return v->id; }
 API bool SteamAPI_ISteamNetworkingMessages_CloseChannelWithUser(void*, const Id* v, int channel) {
+#ifdef MGMP_LAB_PAIR
+    if (lab_fixture) {CHECK(v->id==partner && channel==lab_channel); ++closed; return true;}
+#endif
     CHECK((manual || v->id == partner) && channel == 0x4d47);
     ++closed;
     return true;
@@ -147,6 +162,24 @@ API int SteamAPI_ISteamNetworkingMessages_GetSessionConnectionInfo(void*, const 
 }
 API int SteamAPI_ISteamNetworkingMessages_SendMessageToUser(void*, const Id* v, const void* p,
                                                              uint32_t size, int flags, int channel) {
+#ifdef MGMP_LAB_PAIR
+    if (lab_fixture) {
+        CHECK(channel==lab_channel && v->id==partner && size==sizeof(pair::Header));
+        pair::Header h;
+        std::memcpy(&h,p,size);
+        ++lab_sends;
+        if (flags==(8|1|32)) {
+            CHECK(broken && h.type==pair::Type::Hello && !h.call.id && !h.size);
+            ++restarts;
+            if (restart_fails) return failure;
+            broken=false;
+        } else CHECK(flags==(8|1));
+        if (broken) return failure;
+        const auto* data=static_cast<const uint8_t*>(p);
+        sent.push_back({Bytes(data,data+size),v->id});
+        return 1;
+    }
+#endif
     CHECK((manual || v->id == partner) && channel == 0x4d47);
     if (flags == (8|32)) {
         CHECK(broken && size==sizeof(Header) && failed_offer.size()==size &&
@@ -184,6 +217,10 @@ API int SteamAPI_ISteamNetworkingMessages_SendMessageToUser(void*, const Id* v, 
     return 1;
 }
 API int SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel(void*, int channel, Msg** out, int n) {
+#ifdef MGMP_LAB_PAIR
+    if (lab_fixture) CHECK(n==1 && channel==lab_channel);
+    else
+#endif
     CHECK(n == 1 && channel == 0x4d47);
     if (inbox.empty()) return 0;
     current.peer.id = inbox.front().sender;
@@ -373,7 +410,112 @@ void slow_invite_tests() {
     test_clock_offset=0;
 }
 
-int main() {
+#ifdef MGMP_LAB_PAIR
+void paired_start() {
+    lab_fixture=true;
+    constexpr uint64_t begin=10000;
+    const pair::Access guest{partner,{22,33},{44,55},begin+pair::max_age,partner};
+    const pair::Access host{me,{22,33},{},begin+pair::max_age,partner};
+    pair::Link g;
+    CHECK(g.start(guest,me,begin) && lab_open(g));
+    // The other machine is still waiting on Steam. Several SDK transports
+    // time out before its game even reaches the menu.
+    for (int elapsed=0;elapsed<46000;elapsed+=250) {
+        if (elapsed%10000==0) {
+            broken=true;
+            failure=elapsed?35:3;
+        }
+        lab_pump(g,begin+elapsed);
+        CHECK(g.active() && !g.ready() && !g.frozen());
+        for (const auto& m:sent) {
+            pair::Header h;
+            std::memcpy(&h,m.data.data(),sizeof h);
+            CHECK(h.type==pair::Type::Hello && h.ticket==guest.ticket && h.guest==guest.guest &&
+                  h.stamp==begin+elapsed && !h.call.id && !h.size);
+        }
+        sent.clear();
+    }
+    CHECK(restarts==5 && !session_resets && diagnostics==5 && lab_sends==51);
+    auto transport=[&](pair::Link& link,uint64_t t,int rc) {
+        pair::Envelope e;
+        e.action=pair::Action::Poll;
+        pair::Reply r;
+        link.handle(e,r,t,false);
+        CHECK(!r.size);
+        link.handle(e,r,t,true);
+        pair::Transport stats;
+        CHECK(r.size==sizeof(stats));
+        std::memcpy(&stats,r.text,r.size);
+        CHECK(stats.hello_restarts==5 && stats.result==rc && stats.state==5 && stats.reason==5003);
+    };
+    transport(g,begin+46000,35);
+    pair::Header welcome;
+    welcome.type=pair::Type::Welcome;
+    welcome.ticket=guest.ticket;
+    welcome.guest=guest.guest;
+    welcome.stamp=100;
+    welcome.echo=begin+45000;
+    auto queue=[&](uint64_t sender) {
+        Bytes payload(sizeof(welcome));
+        std::memcpy(payload.data(),&welcome,sizeof welcome);
+        inbox.push_back({payload,sender});
+    };
+    queue(stranger);
+    lab_pump(g,begin+46000);
+    CHECK(!g.ready());
+    queue(partner);
+    lab_pump(g,begin+46250);
+    CHECK(g.ready());
+    // A broken live link, an unbound invitation, non-timeout, queue
+    // pressure and remote close never receive this permission.
+    broken=true;
+    lab_pump(g,begin+46500);
+    CHECK(!g.active() && restarts==5);
+    transport(g,begin+46500,35);
+    for (int i=0;i<4;++i) {
+        auto access=guest;
+        if (i==0) access.expected_peer=0;
+        sdk_state=i==1?4:5;
+        sdk_reason=i==2?5004:5003;
+        failure=i==3?25:35;
+        pair::Link bad;
+        CHECK(bad.start(access,me,begin) && lab_open(bad));
+        lab_pump(bad,begin);
+        CHECK(!bad.active() && restarts==5);
+    }
+    sdk_reason=5003;
+    failure=35;
+    pair::Link idle;
+    CHECK(idle.start(guest,me,begin) && lab_open(idle));
+    lab_pump(idle,begin);
+    CHECK(idle.active() && restarts==6);
+    lab_pump(idle,begin+pair::invite_age);
+    CHECK(!idle.active() && restarts==6);
+    broken=restart_fails=true;
+    pair::Link fail;
+    CHECK(fail.start(guest,me,begin) && lab_open(fail));
+    lab_pump(fail,begin);
+    CHECK(!fail.active() && restarts==7);
+    broken=restart_fails=false;
+    // Host accepts a pre-existing session only from the pinned guest.
+    pair::Link h;
+    CHECK(h.start(host,me,begin) && lab_open(h));
+    CHECK(accepts==1 && session_cb);
+    Id other{0,0,stranger};
+    session_cb->run(&other);
+    lab_pump(h,begin);
+    CHECK(!h.peer() && accepts==1);
+    lab_close(h);
+    CHECK(!session_cb && !session_resets);
+}
+#endif
+int main(int argc,char** argv) {
+#ifdef MGMP_LAB_PAIR
+    if (argc==2 && !std::strcmp(argv[1],"--paired-start")) {
+        paired_start();
+        return 0;
+    }
+#endif
     std::vector<Friend> list;
     CHECK(!friends(list) && list.size()==2 && list[0].id==partner &&
           list[0].playing && !list[1].playing);
