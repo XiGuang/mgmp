@@ -152,11 +152,13 @@ class LabTests(unittest.TestCase):
         frame = dict(state=dict(role="solo", connected=False, prep=dict(
             observed=True, page="ClassChooser", focus_matches=True, count=2, cat=908123, ids=[908123, 937241])),
             data=dict(prep=dict(entries=[dict(assigned_to=None, job="private")],
-                                buttons=[dict(kind="class_tag", ready=True),
+                                buttons=[dict(kind="class_tag", ready=True, trigger="press", on_press=False),
                                          dict(kind="private", ready=False)])))
         with patch.object(run, "read", return_value=frame) as read, patch.object(lab.time, "sleep"):
             run.inspect_prep((908123, 937241))
             self.assertEqual(read.call_count, 2)
+            self.assertEqual(run.report["prep_view"]["bindings"]["class_tag"],
+                             dict(total=1, ready=1, press=1, release=0, on_press=0))
             self.assertNotIn("private", json.dumps(run.report))
             self.assertNotIn("908123", json.dumps(run.report))
             with self.assertRaisesRegex(lab.Stop, "prep_roster_mismatch"):

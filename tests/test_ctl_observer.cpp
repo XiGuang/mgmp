@@ -95,6 +95,7 @@ bool prep_scene(const std::string& mode) {
     for (int i=0;i<4;++i) {
         enable(rows[i]);
         enable(buttons[i]);
+        put(buttons[i],89,uint8_t(i<2));
         if (storage) put(rows[i],kInvItemBox_ItemUid,int64_t(i?0:9007199254740993LL));
         else {
             put(rows[i],kClassTagBox_Chooser,controller);
@@ -117,6 +118,10 @@ bool prep_scene(const std::string& mode) {
     put(rows[3],kComp_Enabled,uint8_t(0));
     put(buttons[1],kBtn_State,kBtnState_Disabled);
     if (mode=="prep-delay") put(buttons[0],96,1.);
+    if (mode=="prep-input-blocked") put(buttons[0],90,uint8_t(1));
+    if (mode=="prep-trigger") put(buttons[0],89,uint8_t(2));
+    if (mode=="prep-mode") put(buttons[0],764,1);
+    if (mode=="prep-press") put(buttons[0],0x130,handlers[1]);
     entries[0]=rows[0];
     entries[1]=rows[1];
     if (mode=="prep-empty") items.count=0;

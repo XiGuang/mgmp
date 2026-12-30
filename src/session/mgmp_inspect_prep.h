@@ -16,6 +16,8 @@ struct Button {
     const char* kind=nullptr;
     int entry=-1;
     const char* blocked=nullptr;
+    const char* trigger="unknown";
+    bool on_press=false;
 };
 struct View {
     bool classes=false;

@@ -496,7 +496,10 @@ class Lab:
                     if matches:
                         binding = summary["bindings"][kind] = dict(total=len(matches),
                                                                     ready=sum(b["ready"] for b in matches))
-                        for why in ("disabled", "unknown_state", "mode", "cooldown", "blocked"):
+                        for trigger in ("press", "release"):
+                            binding[trigger] = sum(b.get("trigger") == trigger for b in matches)
+                        binding["on_press"] = sum(b.get("on_press") is True for b in matches)
+                        for why in ("disabled", "unknown_state", "mode", "cooldown", "blocked", "unknown_trigger"):
                             count = sum(b.get("blocked") == why for b in matches)
                             if count:
                                 binding[why] = count

@@ -43,7 +43,8 @@ Get-Content .\route.jsonl | ForEach-Object { ($_ | ConvertFrom-Json).state } |
 ```
 
 - 在可操作的 `ClassChooser` 或 `StorageItems` 页面，`state.prep` 提供本地队伍编号 `ids`、当前猫 `cat`、选择器猫 `selector_cat`、原版轮播索引 `selector_index` 和队伍数量 `count`。轮播索引可能为负。只有页面、选择器和按队伍长度折算的索引都指向同一只猫时 `focus_matches=true`。
-- `prep inspect` 将 `entries` 和 `buttons` 放在 `data` 下。`snapshot` 放在 `data.prep` 下。职业项是 `job` 和 `assigned_to`，未分配时为 null。物品项是十进制字符串 `item`，不推断是否可装备。按钮只给出已识别的绑定、同帧从零开始的条目序号和已读的状态与冷却条件 `ready`。原版仍可能拒绝操作。
+- `prep inspect` 将 `entries` 和 `buttons` 放在 `data` 下。`snapshot` 放在 `data.prep` 下。职业项是 `job` 和 `assigned_to`，未分配时为 null。物品项是十进制字符串 `item`，不推断是否可装备。按钮给出已识别的绑定、同帧从零开始的条目序号和已读的状态与冷却条件 `ready`。原版仍可能拒绝操作。
+- `trigger` 为 `press` 时按下即触发，为 `release` 时走普通点击流程。职业格与物品格在 1.1.21239 使用按下触发。另有按下回调时 `on_press=true`。无法识别触发方式时返回 `unknown` 且 `ready=false`。禁用状态、阻止输入、模式限制和冷却独立判断。
 - 外部页面、不可读列表及切换中暂时缺失的队伍均不能当作空背包。用 `status` 或 `snapshot` 查看 `state.prep.observed` 和 `reason`。读取直接遍历实际组件列表，不刷新游戏缓存，不调用装备、切换、点击或存档函数。原始名单和物品编号只供本地使用。
 
 ### 战斗观察

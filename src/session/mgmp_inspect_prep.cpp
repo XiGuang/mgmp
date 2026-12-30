@@ -74,13 +74,21 @@ const char* binding(const View& view,const void* handler,int& index) {
     return nullptr;
 }
 
-const char* blocked_by(const void* b) {
+// 1.1.21239 initializes the class and inventory buttons with +89 set.
+// On pointer-down the native handler checks availability, calls its optional
+// press callback, then clicks a +89 button. The release path skips it.
+// Keep the real +90 input blocker distinct from this choice of trigger.
+const char* blocked_by(const void* b,Button& result) {
     int state=0,mode=0;
-    uint8_t blocked=0;
+    uint8_t blocked=0,press=0;
+    const void* callback=nullptr;
     double wait=0,elapsed=0;
+    if (!read(b,89,press) || press>1 || !read(b,0x130,callback)) return "unknown_trigger";
+    result.trigger=press?"press":"release";
+    result.on_press=callback!=nullptr;
     if (!read(b,kBtn_State,state) || state<0 || state>5) return "unknown_state";
     if (state==kBtnState_Disabled) return "disabled";
-    if (!read(b,90,blocked) || blocked || !read(b,89,blocked) || blocked) return "blocked";
+    if (!read(b,90,blocked) || blocked) return "blocked";
     if (!read(b,764,mode) || mode==1) return "mode";
     if (!read(b,96,wait) || !read(b,104,elapsed) || !(wait<=elapsed)) return "cooldown";
     return nullptr;
@@ -146,7 +154,7 @@ const char* sample(bool classes,View& v) {
         binding_info.kind=binding(v,handler,binding_info.entry);
         if (!binding_info.kind) continue;
         binding_info.button=b;
-        binding_info.blocked=blocked_by(b);
+        binding_info.blocked=blocked_by(b,binding_info);
         v.buttons.push_back(binding_info);
     }
     return nullptr;
@@ -168,7 +176,7 @@ Json prep_snapshot(const std::string& page,bool can_play) {
         else out["entries"].push_back({{"item",std::to_string(row.item)}});
     }
     for (const auto& b:v.buttons) {
-        Json row={{"kind",b.kind},{"ready",!b.blocked}};
+        Json row={{"kind",b.kind},{"ready",!b.blocked},{"trigger",b.trigger},{"on_press",b.on_press}};
         if (b.blocked) row["blocked"]=b.blocked;
         if (b.entry>=0) row["entry"]=b.entry;
         out["buttons"].push_back(row);

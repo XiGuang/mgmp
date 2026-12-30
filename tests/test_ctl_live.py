@@ -407,20 +407,29 @@ class LiveReader(unittest.TestCase):
         self.assertEqual(r['data']['entries'], [
             dict(job='Fighter', assigned_to=None), dict(job='Cleric', assigned_to=2)])
         self.assertEqual(r['data']['buttons'], [
-            dict(kind='class_tag', entry=0, ready=True), dict(kind='class_tag', entry=1, ready=False, blocked='disabled'),
-            dict(kind='selector_1', ready=True), dict(kind='chooser_1', ready=True)])
+            dict(kind='class_tag', entry=0, ready=True, trigger='press', on_press=False),
+            dict(kind='class_tag', entry=1, ready=False, blocked='disabled', trigger='press', on_press=False),
+            dict(kind='selector_1', ready=True, trigger='release', on_press=False),
+            dict(kind='chooser_1', ready=True, trigger='release', on_press=False)])
         self.assertEqual(self.query(p, 'snapshot')['data']['prep'], r['data'])
         self.drive(p, 'scene prep-switching')
         self.assertFalse(self.query(p, 'status')['state']['prep']['focus_matches'])
-        self.drive(p, 'scene prep-delay')
-        self.assertEqual(self.query(p, 'prep inspect')['data']['buttons'][0]['blocked'], 'cooldown')
+        for mode, why in [('delay', 'cooldown'), ('input-blocked', 'blocked'), ('mode', 'mode'),
+                          ('trigger', 'unknown_trigger')]:
+            self.drive(p, 'scene prep-' + mode)
+            b = self.query(p, 'prep inspect')['data']['buttons'][0]
+            self.assertFalse(b['ready'])
+            self.assertEqual(b['blocked'], why)
+        self.drive(p, 'scene prep-press')
+        self.assertIs(self.query(p, 'prep inspect')['data']['buttons'][0]['on_press'], True)
         self.drive(p, 'scene prep-wrong-binding')
         self.assertEqual(len(self.query(p, 'prep inspect')['data']['buttons']), 3)
         self.drive(p, 'scene prep-items')
         r = self.query(p, 'snapshot')
         self.assertEqual(r['state']['prep']['page'], 'StorageItems')
         self.assertEqual(r['data']['prep']['entries'], [dict(item='9007199254740993')])
-        self.assertEqual(r['data']['prep']['buttons'][0]['kind'], 'item_box')
+        self.assertEqual(r['data']['prep']['buttons'][0], dict(
+            kind='item_box', entry=0, ready=True, trigger='press', on_press=False))
         self.drive(p, 'scene prep-empty')
         self.assertEqual(self.query(p, 'prep inspect')['data']['entries'], [])
         for mode in ('suspended', 'bad', 'limit', 'duplicate', 'owner', 'wrong-page', 'focus', 'roster'):
