@@ -65,75 +65,7 @@ build_inspect/tests/Release/test_station_update.exe --verify-channel build/test-
 ```powershell
 cmake -S . -B build_pair -A x64 -DMGMP_BUILD_TESTS=ON -DMGMP_LIVE_INSPECT=ON -DMGMP_LIVE_CONTROL=ON -DMGMP_LAB_PAIR=ON
 cmake --build build_pair --config Release --target test_station_update test_ctl_observer test_pair_link test_station_rpc mgmp_ctl
-ctest --test-dir build_pair -C Release -R '^test_(pair_station|pair_link|station_rpc|station_update|station_guard|ctl_live)
-
-以下实机场景会实际操作游戏。与上面的观察构建分开配置。
-
-```powershell
-cmake -S . -B build_control -A x64 -DMGMP_BUILD_TESTS=ON -DMGMP_LIVE_INSPECT=ON -DMGMP_LIVE_CONTROL=ON
-cmake --build build_control --config Release --target mgmp mgmp_loader mgmp_ctl mgmp_preflight test_ctl_observer
-ctest --test-dir build_control -C Release -R '^(test_ctl_live|test_automation_lab)$' --output-on-failure
-python tools/automation/lab.py home
-python tools/automation/lab.py listen
-python tools/automation/lab.py box
-python tools/automation/lab.py prep
-python tools/automation/lab.py prep-view
-```
-
-- 每条实机命令独立运行，使用全新预检、独立配置、本轮随机密钥和一份已验证的测试副本。进入选档前检查主菜单自身的暂停和输入限制，启动时可能同时存在 Tutorial、Cutscene 和 PauseMenu。脚本通过原版 Play 按钮进入选档，只允许 1 号测试副本，经游戏已有的镜像重定向进入住宅。确认可读的测试住宅后返回猫咪数量。箱子尚未观察到时 `box_observed=false`，不能据此断言箱子为空。
-- `listen` 继续从住宅创建本机 TCP 房主，按进程及端口核对系统监听地址是 `127.0.0.1`，仅在没有客机时断开。它只验证单端监听，不证明联机握手。
-- `box` 从可出发的猫中按本地编号升序选择前两只。在邀请前逐只装箱、移回第一只、再次装入。每步独立核对箱内名单和猫卡归属，只有数量依次为 1、2、1、2 且身份完全相符才通过。报告仅记录数量。不能据此判定双方已准备或已经出发。
-- `prep` 单端装入两只猫后点击原版出发按钮，若出现可验证的两猫出发确认则处理一次。读到可操作的原版整备页才算成功。报告中的 `dispatched_actions` 记录已发起的玩家操作，`player_actions` 仅计结果已核实的操作。确认按钮单独计数。
-- `prep-view` 在单端进入职业页后要求至少两次观察一致，核对实际队伍、本地焦点和每项已分配职业，并至少一个职业按钮显示就绪。只记录数量及已识别按钮的就绪数。该场景不点选职业。
-- 仅对脚本自己创建且仍符合进程、生成时间和模块路径检查的客户端发命令。遇到拒绝或超时立即停止发命令，正常关闭本轮客户端，核对正式档，撤下临时控制配置。只记录白名单场景和结果。完整原始文件保存在忽略目录。详见[控制协议](../MGMP-CTL.zh-CN.md#独立测试操作)。
-
-## 一条命令到职业选择页
-
-先在 `build_control` 编译 Release 的 `mgmp_ctl` 和 `test_ctl_observer`，实机模式还需要同目录的操作版 DLL、加载器和预检工具。以下两条命令各执行一次模拟双端测试，不启动游戏。
-
-```powershell
-python tools/automation/duo.py --mode fixture
-python tools/automation/duo.py --mode fixture --direct
-```
-
-- 默认读取 [prep.json](../../tests/scenarios/prep.json)。`--scenario` 可指定同结构的 JSON。只接受版本 1、终点 `ClassChooser`、章节 `alley/desert/lab` 和偏好 `normal/hard/crazy/impossible`。没有共同解锁的选项会停止测试。`--direct` 只用于模拟双方都仅有第一章的情况。
-- 两个模拟进程使用独立的合成存档和密钥，启动只读取端口，后续均经过 `mgmp_ctl --live` 和 `--control`。先按本地编号从两份住宅名单中找出永久身份互异的四只猫，再逐只核对装箱结果。建房后按 PID 验证系统回环监听，再加入并在双方核对会话、四只猫的身份与归属。房主就绪后等待客机观察到，再由客机就绪。有投票时核对新一轮提案后才接受。双方进入可操作职业页且约定路线一致才算 PASS。
-- `python tools/automation/duo.py --mode real` 只使用原版启动入口，两份受控配置均先离线启动。只有本轮两个经过验证的真实进程都到主菜单后才会选择测试副本。已知本机同路径二次启动受 LAB-001 限制，失败将保留 BLOCKED，在没有新的启动条件时无需重试。脚本不会混用或改用模拟端。
-- 每轮写独立的 `build/test-results/lab-*/report.json` 并输出 JSON。退出码 0、1、2、3、4 分别表示 PASS、FAIL、BLOCKED、INCONCLUSIVE、NOT_RUN。玩家操作按执行侧计数，建房和加入单独记录。报告不含进程号、账号、密钥、猫名、身份值或会话编号。通过仅覆盖至职业页，仍无实战、职业应用、装备或地图证据。
-
-## 混合端版本拒绝
-
-```powershell
-python tools/automation/mixed.py reject-build
-```
-
-此命令需要实机测试授权和 `build_control`。启动一份经过预检的真实房主和一个使用合成住宅的本机模拟客机。保持原有 HELLO、版本和资源校验。客机尝试加入一次。只有客机明确报告构建不兼容、房主自己也记录对应拒绝、没有接纳或握手完成记录、原监听仍在、正常断开和退出并通过正式存档比对才算通过。CLI 中的加入操作预期为 `failed`。运行模式为 `mixed`，PASS 仅说明这一负向用例通过。单纯断网、无法解释的超时或只收到对端拒绝均不能通过。
-
-## 出发中止排查
-
-`python tools/coop_trace.py <本轮日志> --json` 输出每个会话的 `issues` 和首次出现的日志序号。整备中收到对端取消为 `cancelled_during_departure`，本端出发装备未通过检查为 `departure_gear_rejected`，本端原版出发快照无法解析为 `private_start_rejected`。只有对方取消记录时，需要核对对端诊断。仅有一个方向、没有检查点或问题列表为空，都不足以确认联机通过。
-
-## 双端战斗日志严格判定
-
-```powershell
-python tools/coop_trace.py $hostLog --json
-python tools/coop_trace.py $guestLog --json
-python tools/diff_desync.py --strict --json --min-battles 1 $hostLog $guestLog
-```
-
-前两条用于单端排查。第三条要求每份文件只有一场完整联机会话，房主在前，覆盖 P57 原生装箱模式。默认至少完成一场战斗。省略所有选项仍可输出旧版上下文，旧版退出码不能判定测试通过。自动化只消费严格 JSON。该结果的 `scope` 是 `paired_traces`，由调用方另行证明进程身份和实机、模拟或混合模式。
-
-| 退出码 | 结果 | 典型含义 |
-| --- | --- | --- |
-| 0 | PASS | 同一版本、双方角色与控制表互补、屏障开放。每个战斗内从第 0 回合起连续，完整哈希和双方确认逐条配对，双向指令均有原生应用记录，结束计数闭合，并有共同地图检查点 |
-| 1 | FAIL | 哈希、回合数、角色归属、发送接收或应用序列存在冲突，遗留输入、传输错误、HALT、MISMATCH 或崩溃 |
-| 2 | BLOCKED | 文件不可读。参数错误也返回 2，由 argparse 输出用法 |
-| 3 | INCONCLUSIVE | 未测量状态、缺确认或检查点、单向操作、会话未结束、无法归因的额外应用或样本不足 |
-
-按战斗出现次序、战斗 ID 和局内回合配对。全局日志序号仅供各端回查。使用 `first_divergence`、`last_agreed`、`preceding_action` 和最多 40 个 `issues` 定位，`issue_count` 为实际总数。最后一次动作取自差异回合之前的房主记录。输出不带原始哈希、种子、名称或路径。
-
-现有日志提供初始槽位、控制阵营和属性摘要，无法单独证明永久猫身份或所有 AI 效果。应用通过指令顺序、类型和目标与原生 APPLY 对照，另核对两端方向和 RNG。动作计数覆盖整个会话，强制行动可能产生额外计数。墙钟、单端退出、只看末回合相同均无法证明通关。返回地图以双方战斗后同一代非零 RESUME 检查点为据，不推断胜负。技能、装备、AI 和长期压力覆盖需要独立场景证据。
- --output-on-failure
+ctest --test-dir build_pair -C Release -R '^test_(pair_station|pair_link|station_rpc|station_update|station_guard|ctl_live)$' --output-on-failure
 python tools/automation/kit.py --pair
 # 在推送归档之后，使用新的递增序号生成清单
 python tools/automation/station_channel.py --pair --serial $nextSerial
