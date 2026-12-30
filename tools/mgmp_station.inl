@@ -5,6 +5,7 @@
 #include "mgmp_build.h"
 #include "mgmp_station_key.h"
 #include "mgmp_station_update.h"
+#include "mgmp_lab_digest.h"
 #include <regex>
 #include <set>
 namespace {
@@ -101,14 +102,17 @@ struct Installation {
         return pid;
     }
 };
+struct SummaryFailure {};
 struct Summary {
-    bool menu=false,home=false,connected=false,four=false,classes=false,storage=false,map=false,halt=false;
+    bool menu=false,home=false,connected=false,four=false,classes=false,storage=false,map=false;
+    lab_digest::History history;
     std::string role;
     std::set<std::string> battles;
     std::set<std::pair<std::string,uint32_t>> turns;
     void add(const Json& frame) {
         const auto& s=frame.at("state");
         check(s.at("source")=="game" && s.at("build")==mgmp::kBuildLabel,L"Wrong observer.");
+        history.add(s);
         const auto& scene=s.at("scene");
         if (scene=="MainMenu" && s.at("scene_controllable")==true) menu=true;
         if (scene=="House" && s.at("home_source")=="last_lab_save") home=true;
@@ -128,7 +132,6 @@ struct Summary {
         storage|=scene=="StorageItems";
         map|=scene=="Map" && s.at("stage")=="adventure" && s.at("map").at("observed")==true;
         const auto& b=s.at("battle");
-        halt|=b.value("halted",false);
         if (b.value("observed",false) && b.contains("battle_id") && b["battle_id"].is_string()) {
             auto key=b.at("battle_id").get<std::string>();
             battles.insert(key);
@@ -140,8 +143,8 @@ struct Summary {
         return {{"mod",mgmp::kBuildLabel},{"game_build","25143593"},{"scope","one_station"},
                 {"role",role},{"menu",menu},{"lab_home",home},{"connected",connected},{"four",four},
                 {"classes",classes},{"storage",storage},{"map",map},{"battles_observed",battles.size()},
-                {"turns_observed",turns.size()},{"halted",halt},{"compared_turns",0},
-                {"status",halt?"FAIL":"INCONCLUSIVE"}};
+                {"turns_observed",turns.size()},{"halted",history.halted},{"compared_turns",0},
+                {"diagnostics",history.json()},{"status",history.failed()?"FAIL":"INCONCLUSIVE"}};
     }
 };
 bool self_test() {
@@ -159,6 +162,38 @@ bool self_test() {
     s={};
     s.add(r);
     if (s.four || s.json()["status"]!="INCONCLUSIVE") return false;
+    auto& state=r["state"];
+    state["stage"]="prep";
+    state["scene"]="Map";
+    state["map"]={{"observed",true},{"fingerprint","1234567890abcdef"},{"count",22u},{"name","private"}};
+    s.add(r);
+    state["connected"]=false;
+    state["stage"]="aborted";
+    state["scene"]="private";
+    state["map"]["fingerprint"]="private";
+    s.add(r);
+    auto d=s.json().at("diagnostics");
+    if (s.json().at("status")!="FAIL" || d.at("first_fault").at("reason")!="aborted" ||
+        d.at("last_connected").at("stage")!="prep" || d.at("last_connected").at("map").at("count")!=22 ||
+        !d.at("first_fault").at("map").at("fingerprint").is_null() || d.dump().find("private")!=std::string::npos)
+        return false;
+    state["stage"]="off";
+    state["battle"]["halted"]=true;
+    s.add(r);
+    if (!s.history.halted || s.history.first_fault!=d.at("first_fault")) return false;
+    s={};
+    state["connected"]=true;
+    state["scene"]="Battle";
+    state["battle"]={{"observed",true},{"battle_id","aaaa111122223333"},{"turn",0u},
+        {"queue_depth",0u},{"rng_hash","1234567890abcdef"},{"state_hash","abcdef1234567890"},
+        {"actions",{{"sent",2u},{"applied",1u},{"pending",0u},{"outstanding",false},{"name","private"}}}};
+    s.add(r);
+    state["battle"]["turn"]=1u;
+    state["battle"]["desyncs"]=1u;
+    s.add(r);
+    if (!s.history.mismatch || s.history.last_boundary.at("turn")!=0 ||
+        s.history.first_fault.at("turn")!=1 || s.history.last_boundary.at("actions").at("sent")!=2 ||
+        s.json().dump().find("private")!=std::string::npos) return false;
     r["state"]["source"]="fixture";
     try {s.add(r);} catch (const wchar_t*) {return true;}
     return false;
@@ -224,13 +259,16 @@ void station() {
     out<<result.dump(2);
     out.close();
     check(bool(out),L"Cannot save local summary.");
-    check(same && !exit && !summary.halt,L"Exit, campaign or lockstep check failed. Preserve local files.");
+    check(same && !exit,L"Exit or campaign check failed. Preserve local files.");
     std::wostringstream end;
     end<<L"Game closed. Campaign bytes unchanged.\nConnected: "<<summary.connected
        <<L"    Four cats: "<<summary.four<<L"    Map: "<<summary.map
        <<L"\nObserved battles: "<<summary.battles.size()<<L"    Turns: "<<summary.turns.size()
+       <<L"\nAborted: "<<summary.history.aborted<<L"    Halted: "<<summary.history.halted
+       <<L"    Mismatch: "<<summary.history.mismatch
        <<L"\nSingle-side report only. Compare both logs separately.";
-    MessageBoxW(nullptr,end.str().c_str(),title,MB_OK|MB_SETFOREGROUND);
+    MessageBoxW(nullptr,end.str().c_str(),title,MB_OK|MB_SETFOREGROUND|(summary.history.failed()?MB_ICONWARNING:0));
+    if (summary.history.failed()) throw SummaryFailure{};
 }
 }
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,wchar_t* args,int) {
@@ -241,6 +279,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,wchar_t* args,int) {
         try {return Json::parse(bytes(L"mgmp.json"))==profile()?0:1;} catch (...) {return 1;}
     }
     try {check(!*args,L"No arguments supported."); station();return 0;}
+    catch (const SummaryFailure&) {return 1;}
     catch (const wchar_t* text) {MessageBoxW(nullptr,text,title,MB_ICONWARNING|MB_SETFOREGROUND);}
     catch (...) {MessageBoxW(nullptr,L"STOP. Cannot verify the private test kit or game.",title,MB_ICONWARNING);}
     return 1;
