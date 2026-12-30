@@ -149,6 +149,7 @@ target_link_libraries(mgmp PRIVATE minhook kernel32 user32 shell32 mgmp_expediti
 if(MGMP_LIVE_INSPECT)
     target_compile_definitions(mgmp_expedition PUBLIC MGMP_GEAR_EVIDENCE)
     target_sources(mgmp PRIVATE src/session/mgmp_inspect.cpp src/session/mgmp_inspect_battle.cpp
+        src/session/mgmp_inspect_bar.cpp
         src/session/mgmp_inspect_map.cpp
         src/session/mgmp_inspect_prep.cpp)
     target_compile_definitions(mgmp PRIVATE MGMP_LIVE_INSPECT)

@@ -7,6 +7,7 @@
 #include "mgmp_ability.h"
 #include "mgmp_turnaction.h"
 #include "mgmp_inspect_battle.h"
+#include "mgmp_inspect_bar.h"
 #include "mgmp_inspect.h"
 
 namespace fixture {
@@ -28,11 +29,39 @@ struct Board {
     Storage<0x100> tc,component,sub,list,brain,tile,ability,definition;
     Storage<0x2000> holder,cat;
     Storage<0x500> actor,other;
+    Storage<0x180> menu;
+    Storage<0x400> button;
+    void* bar[2]{};
+    bool show_bar=false,outer=false;
     void* keys[2]{};
     void* spells[2]{};
     bool poll=false,remote=false;
     Link link{};
     Boundary boundary{};
+    void configure_bar(const std::string& mode) {
+        show_bar=true;
+        outer=mode=="end-outer";
+        remote=mode=="end-remote";
+        poll=true;
+        button={};
+        menu={};
+        menu.put(kCM_Subject,mode=="end-wrong"?other.data:actor.data);
+        menu.put(kCM_SubjectGen,mode=="end-stale"?uint64_t(2):actor.gen);
+        bar[0]=bar[1]=button.data;
+        menu.put(kCM_ButtonsBegin,bar);
+        menu.put(kCM_ButtonsEnd,bar+(mode=="end-ambiguous"?2:1));
+        if (mode=="end-invalid") menu.put(kCM_ButtonsEnd,static_cast<void*>(nullptr));
+        static const std::string label="Combat_EndTurnButton",different="Combat_ItemButton";
+        const auto& text=mode=="end-unrelated"?different:label;
+        std::memcpy(button.data+kBtn_Name,&text,sizeof(text));
+        if (mode!="end-unbound") button.put(kBtn_ClickHandler,this);
+        if (mode=="end-press") button.put(89,uint8_t(1));
+        if (mode=="end-extra") button.put(0x130,this);
+        if (mode=="end-blocked") button.put(90,uint8_t(1));
+        if (mode=="end-mode") button.put(764,1);
+        if (mode=="end-disabled") button.put(kBtn_State,kBtnState_Disabled);
+        if (mode=="end-cooldown") button.put(96,1.0);
+    }
     void init() {
         keys[0]=actor.data;
         keys[1]=other.data;
@@ -95,6 +124,14 @@ void poll_battle_fixture() {
     if (!board.poll) return;
     const uint32_t none=TA_None;
     battle_poll(board.brain.data,&none,board.remote);
+    if (board.show_bar) {
+        if (board.outer) {
+            BarScope outer(board.menu.data);
+            {BarScope nested(nullptr);battle_button_updated(board.button.data);}
+        }
+        BarScope scope(board.outer?nullptr:board.menu.data);
+        battle_button_updated(board.button.data);
+    }
 }
 
 bool battle_scene(const std::string& name) {
@@ -158,6 +195,9 @@ bool battle_scene(const std::string& name) {
         ++f.link.id;
     } else if (name=="stale") {
         f.poll=false;
+    } else if (name.rfind("end-",0)==0) {
+        f.configure_bar(name);
+        battle_boundary(f.tc.data,true);
     } else if (name=="firstturn") {
         f.link.next_turn=1;
         f.link.agreements=1;

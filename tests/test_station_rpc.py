@@ -156,6 +156,25 @@ class StationRPC(unittest.TestCase):
         self.assertFalse(b['roster_read'])
         self.assertIsNone(b['roster_tag'])
 
+    def test_battle_end_button_is_observed_only_in_a_live_bar(self):
+        p, _ = self.server('solo')
+        call = self.station(p)
+        self.drive(p, 'scene network')
+        for i, (mode, reason) in enumerate((
+                ('active', 'available'), ('press', 'available'), ('wrong', 'wrong_subject'),
+                ('stale', 'stale_subject'), ('invalid', 'invalid_bar'), ('ambiguous', 'ambiguous_button'),
+                ('unbound', 'unbound_button'), ('extra', 'unsupported_trigger'),
+                ('cooldown', 'cooldown'), ('blocked', 'blocked'), ('disabled', 'disabled'),
+                ('mode', 'blocked'), ('unrelated', 'unobserved'), ('outer', 'unobserved'),
+                ('remote', 'not_local')), 1):
+            with self.subTest(mode=mode):
+                self.drive(p, 'scene end-'+mode)
+                reply = call(i, 'battle actions')
+                self.assertFalse(reply['dispatched'])
+                b = reply['state']['battle']
+                self.assertEqual(b['input']['end_turn'], dict(ready=reason == 'available', reason=reason))
+                self.assertEqual(b['native_applies'], 0)
+
     def test_battle_last_player(self):
         p, _ = self.server('solo')
         call = self.station(p)

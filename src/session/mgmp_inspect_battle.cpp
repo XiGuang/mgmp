@@ -1,6 +1,7 @@
 // Observer only. All native reads happen inside the existing simulation
 // callbacks. Frame publication works from bounded copies, never saved objects.
 #include "mgmp_inspect_battle.h"
+#include "mgmp_inspect_bar.h"
 #include "mgmp_inspect_json.h"
 #include "mgmp_config.h"
 #include "mgmp_mem.h"
@@ -24,6 +25,8 @@ struct Poll {
     bool waiting=false,intercepted=false,complete=false;
     uint64_t tick=0,request=0;
     int64_t uid=0;
+    uint64_t button_tick=0;
+    const char* button_blocked=nullptr;
     uint32_t count=0;
     Skill skills[3+spell_limit]{};
 };
@@ -284,6 +287,19 @@ void battle_poll(const void* brain,const void* result,bool intercepted) noexcept
     if (!sample.online) sample.boundary.actors[slot].owner=Control::Solo;
 }
 
+void battle_button_updated(const void* button) noexcept {
+    const EndButton current=inspect_end_button(button);
+    if (!current.found) return;
+    Access lock;
+    auto& p=sample.poll;
+    if (!p.waiting || p.slot<0 || p.intercepted || !sample.online) return;
+    const auto& row=sample.boundary.actors[p.slot];
+    p.button_tick=GetTickCount64();
+    p.button_blocked=current.blocked;
+    if (!current.blocked && (row.key!=current.subject || row.generation!=current.generation))
+        p.button_blocked="wrong_subject";
+}
+
 void battle_apply(const void* tc,const void* action) noexcept {
     if (!enabled()) return;
     TurnAction ta{};
@@ -366,6 +382,12 @@ Json battle_snapshot(bool in_battle,bool can_play,uint64_t now) {
         input={{"actor",p.slot},{"owner",owner(a.owner)},{"local_poll",!p.intercepted},
                {"request",p.request},{"poll_ms",p.tick},{"slots_read",p.complete},
                {"slots",Json::array()},{"legal_targets",nullptr}};
+        if (s.online) {
+            const auto* reason=p.intercepted?"not_local":
+                (!p.button_tick || now<p.button_tick || now-p.button_tick>max_poll_age)?"unobserved":
+                p.button_blocked;
+            input["end_turn"]={{"ready",!reason},{"reason",reason?reason:"available"}};
+        }
         if (p.uid>0) input["cat_id"]=std::to_string(p.uid);
         for (unsigned i=0;i<p.count;++i) {
             const auto& k=p.skills[i];

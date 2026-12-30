@@ -50,6 +50,7 @@
 #ifdef MGMP_LIVE_INSPECT
 #include "mgmp_inspect.h"
 #include "mgmp_inspect_battle.h"
+#include "mgmp_inspect_bar.h"
 #endif
 #ifdef MGMP_LIVE_CONTROL
 #include "mgmp_control.h"
@@ -730,6 +731,9 @@ void __fastcall h_CombatMenu(void* self) {
     // original is what walks the bar and calls each button's update, which is
     // the only moment between "the game decided this button's state" and "the
     // game drew it". See mgmp_combatlock.h.
+#ifdef MGMP_LIVE_INSPECT
+    inspect::BarScope scope(self);
+#endif
     combatlock_enter(self);
     o_CombatMenu(self);
     combatlock_leave();
@@ -930,6 +934,9 @@ void __fastcall h_ButtonUpdate(void* self) {
     // load and a branch: combatlock_on_button's first test is the scope flag.
     combatlock_on_button(self);
     o_ButtonUpdate(self);
+#ifdef MGMP_LIVE_INSPECT
+    inspect::battle_button_updated(self);
+#endif
 
     // AFTER the original, and this one has to be. Button::update recomputes the
     // button's state and pushes it into the SWF before it returns, and

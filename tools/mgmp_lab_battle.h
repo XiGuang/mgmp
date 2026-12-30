@@ -111,7 +111,15 @@ inline Json input(const Json& b) {
         if (slot.is_null()) return nullptr;
         slots.push_back(slot);
     }
-    return {{"actor",actor},{"owner",label(p,"owner",{"host","guest","solo"})},
+    const auto bar=p.find("end_turn");
+    Json end=nullptr;
+    if (bar!=p.end()) {
+        auto why=label(*bar,"reason",{"available","not_local","unobserved","wrong_subject","stale_subject",
+            "invalid_bar","ambiguous_button","unbound_button","unsupported_trigger","disabled","blocked","cooldown"});
+        const bool ready=why=="available" && flag(*bar,"ready") && flag(p,"local_poll");
+        end={{"ready",ready},{"reason",why}};
+    }
+    return {{"actor",actor},{"owner",label(p,"owner",{"host","guest","solo"})},{"end_turn",end},
             {"local_poll",flag(p,"local_poll")},{"request",request},{"slots_read",flag(p,"slots_read")},
             {"slots",slots},{"legal_targets",nullptr}};
 }
