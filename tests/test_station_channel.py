@@ -19,14 +19,28 @@ def expect_refused(fn):
     raise AssertionError("publisher accepted an unexpected archive")
 
 
-def main(runner, station):
+def main(runner, station, paired='0'):
+    pair = paired == '1'
     source = Path(station).resolve().parent
     commit = "a" * 40
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         archive = root / "kit.zip"
-        files = kit.content(source, commit)
-        kit.build(source, archive, commit)
+        expect_refused(lambda: kit.content(source, commit, not pair))
+        files = kit.content(source, commit, pair)
+        assert b'live_control' not in files['mgmp.json']
+        assert b'control_key' not in files['mgmp.json']
+        assert b'pair_station' not in files['mgmp.json']
+        assert (b'MGMP_LAB_PAIR=ON' in files['README.txt']) == pair
+        kit.build(source, archive, commit, pair)
+        if pair:
+            assert b"Choose No for read-only" in files['README.txt']
+        guarded = root / "mgmp.json"
+        profile = json.loads(files["mgmp.json"])
+        profile["debug"]["live_control"] = True
+        profile["debug"]["pair_station"] = 1234
+        guarded.write_text(json.dumps(profile), encoding="ascii")
+        assert subprocess.run([station, "--check-profile"], cwd=root, timeout=5).returncode == 1
         data = archive.read_bytes()
         doc = channel.index(data, files, commit, 2)
         expect_refused(lambda: channel.index(data, files, commit, 0))

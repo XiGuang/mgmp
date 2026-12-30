@@ -67,6 +67,7 @@ def signed(doc):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--serial", required=True, type=int)
+    parser.add_argument("--pair", action="store_true")
     args = parser.parse_args()
 
     def git(*argv):
@@ -84,7 +85,7 @@ def main():
         lab.check(previous["channel"] == CHANNEL and previous["serial"] < args.serial,
                   "serial_must_increase")
         lab.check(previous["lab"]["sha256"] != digest(data), "unchanged_archive")
-    expected = kit.content(lab.ROOT / "build_inspect" / "Release", source)
+    expected = kit.content(kit.source_root(args.pair), source, args.pair)
     doc = index(data, expected, commit, args.serial)
     output = lab.RESULTS / f"station-{args.serial}.json"
     lab.RESULTS.mkdir(exist_ok=True, parents=True)

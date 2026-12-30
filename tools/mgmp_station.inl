@@ -1,11 +1,14 @@
-// Alternative GUI entry point for the read-only, two-machine test kit.
-// Compiled only with MGMP_LAB_STATION. Reuse the normal preflight checks
-// and the CLI's outbound-only reader. No command transport or account input.
+// The signed station defaults to read-only. Pairing is a separate build
+// option and requires an explicit per-launch decision after verification.
 #include "mgmp_ctl.h"
 #include "mgmp_build.h"
 #include "mgmp_station_key.h"
 #include "mgmp_station_update.h"
 #include "mgmp_lab_digest.h"
+#ifdef MGMP_LAB_PAIR
+#include "mgmp_pair_client.h"
+#include "mgmp_room.h"
+#endif
 #include <regex>
 #include <set>
 namespace {
@@ -46,6 +49,7 @@ struct Handle {
 struct Installation {
     fs::path here,game,slot;
     std::wstring dll,loader,lab;
+    Json expected=profile();
     void inspect() const {
         for (auto key:{L"MGMP_DLL",L"MGMP_WAIT",L"MGMP_NOINJECT",L"MGMP_NOFOLLOW",L"MGMP_FOLLOW_TIMEOUT"})
             check(!GetEnvironmentVariableW(key,nullptr,0),L"Unexpected loader override.");
@@ -53,7 +57,7 @@ struct Installation {
               fs::is_regular_file(game.parent_path()/L"steam_api64.dll") && installed_game()==game &&
               sha(bytes(game))==game_sha,L"Expected registered Steam build 25143593, game 1.1.21239.");
         for (auto key:{L"mgmp.json",L"mgmp.dll",L"mgmp_loader.exe"}) plain(here/key);
-        check(Json::parse(bytes(here/L"mgmp.json"))==profile(),L"Not the read-only test profile.");
+        check(Json::parse(bytes(here/L"mgmp.json"))==expected,L"Unexpected test profile.");
         check(dll==sha(bytes(here/L"mgmp.dll")) && loader==sha(bytes(here/L"mgmp_loader.exe")),
               L"Mod deployment changed.");
         game_closed();
@@ -102,6 +106,9 @@ struct Installation {
         return pid;
     }
 };
+#ifdef MGMP_LAB_PAIR
+#include "mgmp_station_pair.inl"
+#endif
 struct SummaryFailure {};
 struct Summary {
     bool menu=false,home=false,connected=false,four=false,classes=false,storage=false,map=false;
@@ -148,6 +155,9 @@ struct Summary {
     }
 };
 bool self_test() {
+#ifdef MGMP_LAB_PAIR
+    if (!invitation::self_test() || profile()["debug"].contains("live_control")) return false;
+#endif
     if (verified(L"\nVERIFIED   4") || verified(L"\nLAB     a\nSTOP\nVERIFIED   4") ||
         !verified(L"\nLAB     a\nVERIFIED   4") || profile()["debug"]["test_copy"]!=true) return false;
     Summary s;
@@ -198,7 +208,7 @@ bool self_test() {
     try {s.add(r);} catch (const wchar_t*) {return true;}
     return false;
 }
-void station() {
+void station(bool hosting=false) {
     wchar_t path[MAX_PATH]{};
     auto n=GetModuleFileNameW(nullptr,path,MAX_PATH);
     check(n && n<MAX_PATH,L"Unknown directory.");
@@ -211,16 +221,26 @@ void station() {
     kit.dll=sha(bytes(here/L"mgmp.dll"));
     kit.loader=sha(bytes(here/L"mgmp_loader.exe"));
     kit.inspect();
+#ifdef MGMP_LAB_PAIR
+    invitation::Run paired;
+    const auto account=std::stoull(kit.user_slot().parent_path().filename().wstring());
+    if (!paired.choose(hosting,receipt.serial,account)) return;
+    paired.prepare(kit);
+    check(kit.user_slot().parent_path().filename()==std::to_wstring(account),L"Active Steam user changed.");
+#endif
     kit.slot=kit.user_slot();
     auto before=campaigns();
     std::wostringstream status;
-    run(status);
+    run(status,kit.here);
     check(verified(status.str()),L"Missing VERIFIED or LAB.");
     kit.lab=sha(bytes(kit.slot));
     kit.check_lab();
     auto message=L"VERIFIED  +  LAB\nSteam 25143593   /   P57-R1   #"+std::to_wstring(receipt.serial)+
                  L"\nDLL  "+kit.dll.substr(0,16)+
                  L"\nLoader  "+kit.loader.substr(0,16)+L"\n\nStart Steam game with the private slot 1 copy?";
+#ifdef MGMP_LAB_PAIR
+    message+=paired.prompt();
+#endif
     if (MessageBoxW(nullptr,message.c_str(),title,MB_YESNO|MB_DEFBUTTON2|MB_SETFOREGROUND)!=IDYES) return;
     check(before==campaigns(),L"Campaign changed before launch.");
     const auto start=now();
@@ -233,15 +253,58 @@ void station() {
         try {summary.add(ctl::observe(pid,"snapshot"));} catch (const std::exception&) {}
     }
     check(summary.menu,L"Read-only menu not confirmed. Do not select any save.");
+#ifdef MGMP_LAB_PAIR
+    lab_rpc::Station local(pid);
+    bool paired_once=false,pair_failed=false;
+    if (paired.active) paired.start(pid);
+    else
+#endif
     MessageBoxW(nullptr,L"PID + DLL + read-only menu verified.\nSelect Play and slot 1. Use the Steam room in House.\n"
                 L"Exit normally when done. No other game may start during this test.",title,MB_OK|MB_SETFOREGROUND);
     until=GetTickCount64()+90*60*1000;
-    while (WaitForSingleObject(client.h,650)==WAIT_TIMEOUT && GetTickCount64()<until) {
-        try {summary.add(ctl::observe(pid,"snapshot"));} catch (const std::exception&) {}
+    DWORD interval=650;
+#ifdef MGMP_LAB_PAIR
+    if (paired.active) interval=50;
+    uint64_t next=0;
+#endif
+    while (WaitForSingleObject(client.h,interval)==WAIT_TIMEOUT && GetTickCount64()<until) {
+#ifdef MGMP_LAB_PAIR
+        if (paired.active) {
+            if (!pair_failed) {
+                auto state=lab_rpc::service(pid,local);
+                if (state==lab_rpc::State::Paired && !paired_once) {
+                    paired_once=true;
+                    paired.clear_clipboard();
+                }
+                if (state==lab_rpc::State::Stopped) {
+                    local.stop();
+                    pair_failed=true;
+                    interval=650;
+                }
+            }
+            if (GetTickCount64()<next) continue;
+            next=GetTickCount64()+650;
+        }
+#endif
+        try {
+            auto frame=ctl::observe(pid,"snapshot");
+            summary.add(frame);
+#ifdef MGMP_LAB_PAIR
+            if (paired.active) local.sample(frame);
+#endif
+        } catch (const std::exception&) {}
     }
     check(WaitForSingleObject(client.h,0)==WAIT_OBJECT_0,L"Observer ended. Close the lab game normally.");
     game_closed();
     auto result=summary.json();
+#ifdef MGMP_LAB_PAIR
+    if (paired.active) {
+        result["pair"]={{"connected",paired_once},{"link_stopped",pair_failed},{"host",paired.host},
+                        {"diagnostics",local.diagnostics()}};
+        if (!paired_once) result["status"]="BLOCKED";
+        if (summary.history.failed()) result["status"]="FAIL";
+    }
+#endif
     result["station_serial"]=receipt.serial;
     result["kit_commit"]=receipt.commit;
     const auto finish=now();
@@ -278,7 +341,12 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,wchar_t* args,int) {
     if (!wcscmp(args,L"--check-profile")) {
         try {return Json::parse(bytes(L"mgmp.json"))==profile()?0:1;} catch (...) {return 1;}
     }
-    try {check(!*args,L"No arguments supported."); station();return 0;}
+    try {
+#ifdef MGMP_LAB_PAIR
+        if (!wcscmp(args,L"--pair-host")) {station(true);return 0;}
+#endif
+        check(!*args,L"No arguments supported."); station();return 0;
+    }
     catch (const SummaryFailure&) {return 1;}
     catch (const wchar_t* text) {MessageBoxW(nullptr,text,title,MB_ICONWARNING|MB_SETFOREGROUND);}
     catch (...) {MessageBoxW(nullptr,L"STOP. Cannot verify the private test kit or game.",title,MB_ICONWARNING);}

@@ -436,12 +436,12 @@ void lab(const fs::path& here, const fs::path& backup, const std::wstring& accou
     }
 }
 
-void run(std::wostringstream& status) {
+void run(std::wostringstream& status,const fs::path& deployment={}) {
     game_closed();
     wchar_t self[MAX_PATH]{};
     const auto length=GetModuleFileNameW(nullptr,self,MAX_PATH);
     check(length && length<MAX_PATH,L"Cannot locate preflight executable.");
-    const auto here=fs::path(self).parent_path();
+    const auto here=deployment.empty()?fs::path(self).parent_path():deployment;
     const auto game=installed_game();
     status << L"Game    " << sha(bytes(game)).substr(0,16)
            << L"\nDLL       " << sha(bytes(here/L"mgmp.dll")).substr(0,16)

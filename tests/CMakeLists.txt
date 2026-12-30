@@ -306,7 +306,7 @@ if(MGMP_TEST_PYTHON)
         add_dependencies(test_station_update mgmp_test mgmp_station mgmp mgmp_loader mgmp_preflight)
         add_test(NAME test_station_update COMMAND "${MGMP_TEST_PYTHON}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/test_station_channel.py"
-            "$<TARGET_FILE:test_station_update>" "$<TARGET_FILE:mgmp_station>")
+            "$<TARGET_FILE:test_station_update>" "$<TARGET_FILE:mgmp_station>" "$<BOOL:${MGMP_LAB_PAIR}>")
     endif()
     add_test(NAME test_strict_trace COMMAND "${MGMP_TEST_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test_strict_trace.py")
