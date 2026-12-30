@@ -8,6 +8,7 @@
 #include <fstream>
 #include <vector>
 #include <stdexcept>
+#include <string_view>
 #define STBI_ONLY_ZLIB
 #define STBI_SUPPORT_ZLIB
 #define STBI_NO_STDIO
@@ -108,6 +109,7 @@ Index parse(const std::string& bytes,const std::string& public_key) {
     }
     require(result.files.at("mgmp.json").hash==profile,"unexpected_profile");
     // The initial launcher is the local trust anchor. It is never replaced.
+    result.launcher=result.files.at("mgmp_test.exe");
     result.files.erase("mgmp_test.exe");
     return result;
 }
@@ -121,6 +123,34 @@ bool verified(const fs::path& root,const Index& index) {
         for (auto& [name,file]:index.files) match(file,bytes(root/name,max_archive));
         return true;
     } catch (const std::exception&) { return false; }
+}
+
+// Never patch the directory of a running supervisor. A newer signed kit is
+// staged into a NEW directory between verified, fully closed game processes.
+// A failed or incomplete stage is not reused, and has no installation receipt.
+Index provision(const fs::path& fresh,uint32_t current,uint32_t requested,
+                const std::string& public_key,const Fetch& load,const Guard& idle) {
+    require(idle() && current && requested>current && requested<=INT32_MAX,"bad_update_request");
+    require(fresh.is_absolute() && exists_plain(fresh.parent_path(),true) &&
+            fs::canonical(fresh.parent_path())==fresh.parent_path() &&
+            !exists_plain(fresh,true),"invalid_cycle_directory");
+    auto next=parse(load(index_path,max_index),public_key);
+    require(next.serial==requested,"wrong_cycle_serial");
+    const auto archive=load(next.commit+"/tests/kits/p57-r1-lab.zip",next.package.size);
+    mgmp_update::verify(next.package,archive);
+    require(idle() && fs::create_directory(fresh),"cycle_stage_unavailable");
+    for (auto name:members) {
+        const File& m=std::string_view(name)=="mgmp_test.exe"?next.launcher:next.files.at(name);
+        auto data=unpack(archive,m);
+        match(m,data);
+        require(idle() && exists_plain(fresh,true),"cycle_stage_interrupted");
+        write_new(fresh/name,data);
+    }
+    require(idle() && verified(fresh,next),"cycle_image_changed");
+    match(next.launcher,bytes(fresh/"mgmp_test.exe",max_archive));
+    write_new(fresh/marker,next.envelope);
+    require(local(fresh,public_key).envelope==next.envelope,"bad_cycle_receipt");
+    return next;
 }
 
 Outcome refresh(const fs::path& root,const Index& next,const std::string& public_key,

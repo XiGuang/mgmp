@@ -40,6 +40,7 @@ python tools/automation/kit.py
 
 - 仅访问 GitHub 固定的 `test/p57-live-inspect` 清单与清单签名指定的提交。优先使用 raw，连接失败可走 GitHub API。无需 Git、Python 或 Codex，不会访问正式更新源。没有后台服务，游戏或监测器运行时拒绝更新。
 - 用测试专用公钥验证清单、整包和逐文件摘要。只替换七个固定的发布文件，保留原启动器、`mgmp.json`、测试副本、日志和本机报告。更新前将待替换文件备份在 `station-update-*/previous/`。如替换中发生错误，回滚已替换文件并停止。中途断电后请重新运行启动器，保留备份。
+- 连续测试的新版安装在两个游戏轮次之间进行。只接受双方刚刚确认的更高序号，固定测试分支返回其他序号时停止。使用新目录逐一校验九个签名成员，最后写入收据。目录冲突、部分下载、篡改及用户停止均不复用半成品。原启动器及工作站在本轮保持原样，下一次独立启动时走正常更新。
 - 已安装的签名清单是 `station-installed.json`。已读到新清单但验签或下载校验失败时不会启动。无法获取清单时，只有完整通过上次签名清单校验的安装才可手动选择离线使用。仍须确认另一端版本一致。
 - 自动化使用 `mgmp_test.exe --check`（只检查，相同 0、可更新 3）或 `mgmp_test.exe --update-only`（安装或已是最新 0）。两者都不预检、不启动游戏，失败 1，未知参数 2。PowerShell 可用 `(Start-Process .\mgmp_test.exe -ArgumentList '--check' -PassThru -Wait -WindowStyle Hidden).ExitCode` 取退出码。
 

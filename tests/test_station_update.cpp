@@ -147,5 +147,34 @@ int main(int argc,char** argv) {
     CHECK(!verified(root,newer));
     CHECK(update(newer)==Outcome::Installed && verified(root,newer) && downloads==1);
     CHECK(read(root/"mgmp_test.exe")=="previous" && read(root/"private.log")=="untouched");
+
+    auto channel=[&](const std::string& path,size_t limit) {
+        if (path==index_path) {
+            require(limit==max_index,"invalid request");
+            return newer.envelope;
+        }
+        return download(path,limit);
+    };
+    const auto dir=root.parent_path()/"between-games";
+    CHECK(rejects([&]{provision(dir,3,3,test.pub,channel,idle);}));
+    CHECK(rejects([&]{provision(dir,3,2,test.pub,channel,idle);}));
+    CHECK(rejects([&]{provision(dir,2,4,test.pub,channel,idle);}));
+    CHECK(rejects([&]{provision(dir,2,3,kStationPublicPoint,channel,idle);}));
+    CHECK(rejects([&]{provision(dir,2,3,test.pub,channel,[]{return false;});}));
+    CHECK(rejects([&]{provision(root,2,3,test.pub,channel,idle);}));
+    archive[150]^=1;
+    CHECK(rejects([&]{provision(dir,2,3,test.pub,channel,idle);}));
+    archive[150]^=1;
+    CHECK(!fs::exists(dir));
+    polls=0;
+    auto early=root.parent_path()/"stopped";
+    CHECK(rejects([&]{provision(early,2,3,test.pub,channel,[&]{return ++polls<5;});}));
+    CHECK(!fs::exists(early/marker));
+    CHECK(rejects([&]{provision(early,2,3,test.pub,channel,idle);}));
+    auto installed=provision(dir,2,3,test.pub,channel,idle);
+    CHECK(verified(dir,installed) && installed.envelope==newer.envelope && local(dir,test.pub).serial==3);
+    CHECK(!fs::exists(dir/"mgmp-lab") && !fs::exists(dir/"private.log"));
+    CHECK(read(dir/"mgmp_test.exe")!="previous" && read(root/"mgmp_test.exe")=="previous");
+    CHECK(rejects([&]{provision(dir,2,3,test.pub,channel,idle);}));
     return 0;
 }
