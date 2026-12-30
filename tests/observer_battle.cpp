@@ -156,6 +156,26 @@ struct Route {
     }
 };
 Route route;
+// Fixture-only PlayerBrain output. There is no corresponding write on the
+// station. Each side must pass through its own observer and apply callback.
+void play_ability(const std::string& name) {
+    auto& f=board;
+    if (!f.poll || f.clicked || !f.link.active) std::abort();
+    TurnAction a{};
+    a.type=TA_Ability;
+    a.actor=f.actor.data;
+    a.ability=name=="played-move"?f.ability.data:name=="played-attack"?f.sword.data:f.spell.data;
+    a.target_x=3;
+    a.target_y=name=="played-move"?5:4;
+    a.dir_x=-1;
+    if (f.remote) ++f.link.applied;
+    else {++f.link.sent;f.link.outstanding=true;}
+    battle_poll(f.brain.data,&a,f.remote);
+    if (!f.remote) ++f.link.applied;
+    f.link.outstanding=false;
+    battle_apply(f.tc.data,&a);
+}
+
 // Only the owner passes through Button::Click. The other simulated game's
 // receipt is explicitly driven by the test, not synthesized by the station.
 void apply_end(bool remote) {
@@ -300,6 +320,8 @@ bool battle_scene(const std::string& name) {
             apply_end(false);
         };
         battle_boundary(f.tc.data,true);
+    } else if (name=="played-move" || name=="played-attack" || name=="played-spell") {
+        play_ability(name);
     } else if (name=="receive-end") {
         apply_end(true);
     } else if (name=="reordered") {

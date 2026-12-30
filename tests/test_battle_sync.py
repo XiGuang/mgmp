@@ -262,6 +262,48 @@ class Turns(unittest.TestCase):
         self.endpoint.request.side_effect = request
         self.point = self.driver.sync_check()['end_point']
 
+    def test_observation_replays_without_any_command_dispatched(self):
+        self.report.report.update(generation=3, started='unit', kit_commit='c'*40, mode='fixture')
+        order = ability()
+        marker = self.driver.last_agreed['event']['action_point']
+        with self.assertRaisesRegex(lab.Stop, 'invalid_ability'):
+            self.driver.verify_action(marker, dict(order, raw='invalid'))
+        self.assertEqual(len(self.reads), 2)
+        self.assertEqual(self.driver.verify_action(marker, order)['status'], 'INCONCLUSIVE')
+        self.reads = [action_views(n, order, applied=True) for n in (5, 6)]
+        event = self.driver.verify_action(marker, order)
+        self.assertEqual(event['reason'], 'ability_applied_both')
+        self.assertNotEqual(marker, event['action_point'])
+        self.assertEqual(self.report.report['observed_abilities'], dict(host=0, guest=1))
+        self.assertEqual(self.report.report['player_actions'], 0)
+        self.assertEqual(self.report.report['synchronized_battle_actions'], dict(host=0, guest=0))
+        self.assertEqual(self.report.report['compared_turns'], 1)
+        self.assertEqual(self.writes, [])
+        self.assertTrue(all(c.args[1]['command'] == 'battle status'
+                            for c in self.endpoint.request.call_args_list))
+        with self.assertRaisesRegex(lab.Stop, 'stable_battle_point_required'):
+            self.driver.verify_action(marker, order)
+        saved = self.report.out/'summary.json'
+        r = subprocess.run([sys.executable, '-B', sync.__file__, saved, '--last-observation'],
+                           text=True, capture_output=True)
+        self.assertEqual((r.returncode, r.stderr), (0, ''), r.stdout)
+        self.assertEqual(json.loads(r.stdout)['compared_turns'], 0)
+        report = json.loads(saved.read_text(encoding='ascii'))
+        report['last_observation']['before']['event']['action_point'] = 'f'*16
+        with self.assertRaises(ValueError):
+            sync.observation(report)
+
+    def test_observed_wrong_target_freezes_without_faking_a_command(self):
+        marker = self.driver.last_agreed['event']['action_point']
+        self.reads = [action_views(n, dict(ability(), target=[5, 6]), applied=True) for n in (3, 4)]
+        result = self.driver.verify_action(marker, ability())
+        self.assertEqual((result['status'], result['reason']), ('FAIL', 'unexpected_player_action'))
+        self.assertTrue(self.driver.frozen)
+        self.assertEqual(self.report.report['first_divergence']['event'], result)
+        self.assertEqual(set(self.report.report['diagnostics']), set(sync.SIDES))
+        self.assertEqual(self.report.report['observed_abilities'], dict(host=0, guest=0))
+        self.assertEqual(self.writes, [])
+
     def test_driver_waits_for_ai_and_counts_only_verified_receipts(self):
         self.busy = 2
         v = self.driver.end_turn(self.point)

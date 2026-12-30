@@ -188,7 +188,7 @@ class Driver:
         self.battle_checks = []
         self._end = None
         self.action_error = None
-        self.last_agreed = self.first_combat_error = None
+        self.last_agreed = self.first_combat_error = self.last_observation = None
 
     def mark(self, name):
         self.marks.append(name)
@@ -265,7 +265,7 @@ class Driver:
                   not s['pair']['frozen'], 'pair_identity_changed', 'FAIL')
         return rows
 
-    def sync_check(self, *, end_from=None):
+    def sync_check(self, *, end_from=None, observed=None):
         """Read both sides twice without changing either game's input."""
         def sample():
             values = {}
@@ -287,6 +287,15 @@ class Driver:
                 result = battle_sync.stable(*readings)
                 if result['status'] == 'PASS' and end_from is not None:
                     result = battle_sync.end_confirmed(end_from, readings[-1])
+                if result['status'] == 'PASS' and observed is not None:
+                    prior, expected = observed
+                    before = prior['readings'][-1]
+                    result = battle_sync.ability_confirmed(before, readings[-1], expected)
+                    if result['status'] == 'PASS' and any(
+                            readings[0][s]['battle']['input']['frame'] <= before[s]['battle']['input']['frame']
+                            for s in SIDES):
+                        result = dict(scope='battle_player_receipt', status='INCONCLUSIVE',
+                                      reason='stale_poll', compared_turns=0)
             if self.frozen and result['status'] != 'FAIL':
                 result = dict(scope='battle_input', status='INCONCLUSIVE', reason='station_frozen', compared_turns=0)
         except lab.Stop as e:
@@ -294,6 +303,12 @@ class Driver:
             result = dict(scope='battle_input', status='FAIL' if e.status == 'FAIL' else 'INCONCLUSIVE',
                           reason=str(e), compared_turns=0)
         event = dict(result, utc=lab.utc())
+        if observed is not None:
+            prior, expected = observed
+            event.update(expected=expected, observation_from=prior['event']['action_point'])
+            self.last_observation = dict(before=prior, after=dict(event=event, readings=readings))
+        if result['status'] == 'PASS' and 'player_base' in result:
+            event['action_point'] = secrets.token_hex(8)
         if result['status'] == 'PASS' and battle_sync.end_request(readings[-1]):
             # Local, single-use observation handle. Never interpreted by a game or a peer.
             event['end_point'] = secrets.token_hex(8)
@@ -308,6 +323,15 @@ class Driver:
             self.last_agreed = dict(event=event, readings=readings)
         self.save(self)
         return event
+
+    def verify_action(self, point, expected):
+        """Read both games after an externally performed ability. No RPC action is sent."""
+        check(not self.frozen, 'writes_frozen', 'FAIL')
+        check(battle_sync.ability(expected), 'invalid_ability')
+        prior = self.last_agreed
+        check(type(point) is str and prior and prior['event'].get('action_point') == point,
+              'stable_battle_point_required')
+        return self.sync_check(observed=(prior, expected))
 
     def end_turn(self, point):
         """One explicit action for a verified point. No implicit retry after dispatch."""
@@ -864,6 +888,9 @@ def interactive(driver, station, on_goal, on_cycle=None):
             if 'battle' in item:
                 if item == {'battle': 'sync-check'}:
                     result = driver.sync_check()
+                elif item.get('battle') == 'verify-action':
+                    check(set(item) == {'battle', 'point', 'expected'}, 'invalid_battle_request')
+                    result = driver.verify_action(item['point'], item['expected'])
                 else:
                     check(set(item) == {'battle', 'point'} and item['battle'] == 'end-turn',
                           'invalid_battle_request')
@@ -950,6 +977,12 @@ class Run:
                 self.report.update(battle_checks=driver.battle_checks, last_agreed=driver.last_agreed,
                                    compared_turns=len(points), battles=len({e['battle_id'] for e in
                                        driver.battle_checks if 'battle_id' in e}))
+                if driver.last_observation:
+                    self.report.update(last_observation=driver.last_observation,
+                                       observed_abilities={side: sum(
+                                           e['status'] == 'PASS' and 'observation_from' in e
+                                           and e['last_player']['owner'] == side for e in driver.battle_checks)
+                                           for side in SIDES})
                 if driver.first_combat_error and not self.report.get('first_divergence'):
                     self.report['first_divergence'] = driver.first_combat_error
                     self.record_failure('FAIL', driver.first_combat_error['event']['reason'])

@@ -420,6 +420,44 @@ class Combat(PairFixture):
         self.assertEqual([e['side'] for e in driver.events if e.get('synchronized')], forwarded)
 
 
+class Receipts(PairFixture):
+    def check_abilities(self, owner):
+        self.pair()
+        driver = paired.Driver(paired.Endpoint(live.CLI, self.h.pid, self.hostkey),
+                               dict(act='alley', preference='normal'))
+        driver.probe('map')
+        for game in (self.h, self.g):
+            self.drive(game, 'scene owner-'+owner)
+        writes = len(driver.events)
+        current = driver.sync_check()
+        self.assertEqual(current['status'], 'PASS', current)
+        for index, (kind, slot) in enumerate((('move', 0), ('attack', 0), ('spell', 1)), 1):
+            self.assertEqual(current['owner'], owner)
+            marker = current['action_point']
+            expected = dict(kind='ability', skill=dict(kind=kind, index=slot),
+                            target=[3, 5 if kind == 'move' else 4], direction=[-1, 0])
+            # Simulate the game's decision and the other game's receipt
+            # independently, outside the station and its read-only check.
+            for game in (self.h, self.g):
+                self.drive(game, 'scene played-'+kind)
+            current = driver.verify_action(marker, expected)
+            self.assertEqual(current['status'], 'PASS', (current, driver.latest))
+            self.assertEqual(current['last_player'], dict(expected, turn=0, actor=0, owner=owner, applied=index))
+            self.assertEqual(current['next_boundary'], 'not_observed')
+            self.assertEqual(current['compared_turns'], 0)
+            self.assertEqual(len(driver.events), writes)
+            with self.assertRaisesRegex(lab.Stop, 'stable_battle_point_required'):
+                driver.verify_action(marker, expected)
+        self.assertEqual(len(driver.battle_checks), 4)
+        self.assertFalse(driver.frozen)
+
+    def test_host_receipts(self):
+        self.check_abilities('host')
+
+    def test_guest_receipts(self):
+        self.check_abilities('guest')
+
+
 class Journey(PairFixture):
     def test_both_departures_and_map(self):
         self.pair()

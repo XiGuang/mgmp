@@ -298,6 +298,17 @@ python tools/automation/mixed.py reject-build
 python -B tools/automation/battle_sync.py first.json second.json
 ```
 
+### 从工作站核实一次已发生的操作
+
+两端需要能报告 `last_player` 的诊断版。先做 `{"battle":"sync-check"}`，保留返回的 `action_point`。所属端通过游戏正常操作一次，等双方重新进入玩家输入点后，在交互驱动里复核。下一条示例的点号需替换为本轮返回值，动作参数取自本次预期。
+
+```json
+{"battle":"verify-action","point":"<action_point>","expected":{"kind":"ability","skill":{"kind":"move","index":0},"target":[3,5],"direction":[-1,0]}}
+```
+
+- 此命令只发 `battle status` 读取请求。预期操作留在本地用于比对。成功后换发新的 `action_point`，旧点不能重复计数。未观察到动作可重查原点。发生冲突时冻结写入并采集诊断，停止继续操作。
+- `observed_abilities` 分房主与客机统计，只记录成功复核的外部操作。驱动实际发送的操作数另计。`last_observation` 保留本轮最近一次核验前后的原始双端读取，仅限本机。可以用 `python -B tools/automation/battle_sync.py summary.json --last-observation` 重算。不要把这条命令当成施放技能的命令。
+
 ### 离线复核一次玩家操作
 
 在一次操作的前后分别完成 `{"battle":"sync-check"}`，在下一次操作之前各自另存该轮的 `summary.json`。准备只含期望操作的 JSON 文件，坐标和方向为两个有符号整数。下面用普通攻击举例。

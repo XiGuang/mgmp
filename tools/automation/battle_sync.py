@@ -325,6 +325,37 @@ def audit(before, after, expected):
     return result
 
 
+def observation(summary):
+    """Re-evaluate just the last read-only ability check preserved in this round."""
+    packet, checks = summary.get('last_observation'), summary.get('battle_checks')
+    if type(packet) is not dict or type(checks) is not list:
+        raise ValueError
+    fault = first_fault(summary)
+    if fault or summary.get('first_divergence') or summary.get('status') == 'FAIL':
+        return dict(scope='battle_player_receipt', status='FAIL',
+                    reason=fault or 'station_failed', compared_turns=0)
+
+    def window(name):
+        saved = packet.get(name)
+        if type(saved) is not dict or type(saved.get('event')) is not dict:
+            raise ValueError
+        event = saved['event']
+        if checks.count(event) != 1:
+            raise ValueError
+        return dict(summary, battle_checks=checks[:checks.index(event)+1], last_agreed=saved), event
+
+    first, start = window('before')
+    second, end = window('after')
+    marker = start.get('action_point')
+    i, j = checks.index(start), checks.index(end)
+    if (not digest(marker) or marker != end.get('observation_from') or i >= j
+            or any(type(c) is not dict or c.get('status') != 'INCONCLUSIVE' for c in checks[i+1:j])
+            or any(type(c) is not dict or 'observation_from' in c for c in checks[j+1:])
+            or not ability(end.get('expected'))):
+        raise ValueError
+    return audit(first, second, end['expected'])
+
+
 def unique(pairs):
     if len(pairs) != len(dict(pairs)):
         raise ValueError
@@ -372,10 +403,16 @@ def main():
     parser.add_argument('summary', type=Path)
     parser.add_argument('repeat', nargs='?', type=Path)
     parser.add_argument('--expect', type=Path, help='Strict JSON action file. Requires two fresh paired reports.')
+    parser.add_argument('--last-observation', action='store_true', help='Recheck a saved verify-action result.')
     args = parser.parse_args()
     try:
         first = load(args.summary)
-        if args.expect:
+        if args.last_observation:
+            if args.repeat or args.expect:
+                raise ValueError
+            summaries = [first]
+            report = observation(first)
+        elif args.expect:
             if not args.repeat:
                 raise ValueError
             second = load(args.repeat)
