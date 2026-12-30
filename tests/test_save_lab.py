@@ -90,6 +90,29 @@ class Saves(unittest.TestCase):
         self.assertEqual(bucket['added'], [b['inventory']['storage'][1]['variant']])
         self.assertNotEqual(bucket['removed'], bucket['added'])
 
+    def test_versioned_progress_and_difficulty_have_distinct_evidence(self):
+        images = [image('journal'), image('hard-journal')]
+        a, b = saves.project(*images)
+        self.assertEqual(a['journal'], dict(visited=['sewers'], normal_clears={'sewers': 3},
+                                            pending_jobs=[], npc_goals=[]))
+        self.assertEqual(b['journal']['normal_clears'], {})
+        self.assertEqual(set(a['unlocks']['classes']), {'Colorless', 'Medic', 'Thief'})
+        self.assertEqual(a['unlocks']['bosses'], ['ratking'])
+        delta = saves.difference(images, [a, b])
+        self.assertEqual(set(delta['progress']), {'journal'})
+        self.assertEqual(delta['progress']['journal']['after'], b['journal'])
+        self.assertNotIn('special_healthidol', json.dumps(a))
+
+    def test_missing_and_unknown_sections_do_not_claim_locked_or_earned(self):
+        home, normal = saves.project(self.original, image('journal'))
+        self.assertIsNone(home['journal'])
+        self.assertIsNone(home['unlocks'])
+        for key, missing, present in [('npc_progress', 'journal', 'unlocks'), ('unlocks', 'unlocks', 'journal')]:
+            broken = altered(image('journal'), 'UPDATE files SET data=zeroblob(160) WHERE key=?', (key,))
+            view, = saves.project(broken)
+            self.assertIsNone(view[missing])
+            self.assertEqual(view[present], normal[present])
+
     def test_unprojected_changes_are_still_counted(self):
         other = altered(self.original, "UPDATE properties SET data=0 WHERE key='keep_me'")
         d = saves.difference((self.original, other), saves.project(self.original, other))

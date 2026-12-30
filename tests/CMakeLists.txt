@@ -191,7 +191,9 @@ target_link_libraries(mgmp_ctl PRIVATE mgmp_link_fixture)
 target_compile_options(mgmp_ctl PRIVATE /utf-8 /W3)
 set_target_properties(mgmp_ctl PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 # Offline stdin adapter. Never copied into the station or game directory.
-add_executable(mgmp_save_probe ${CMAKE_SOURCE_DIR}/tools/mgmp_save_probe.cpp)
+add_executable(mgmp_save_probe ${CMAKE_SOURCE_DIR}/tools/mgmp_save_probe.cpp
+    ${CMAKE_SOURCE_DIR}/src/session/mgmp_expedition_progress.cpp)
+target_compile_definitions(mgmp_save_probe PRIVATE MGMP_OFFLINE_PROGRESS_VIEW)
 set_target_properties(mgmp_save_probe PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_executable(test_save_images test_save_images.cpp)
 foreach(target IN ITEMS mgmp_save_probe test_save_images)

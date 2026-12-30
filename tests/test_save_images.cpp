@@ -1,5 +1,5 @@
 // Synthetic in-memory v19 homes for the offline tools. No actual slots.
-#include "expedition_fixtures.h"
+#include "progress_fixtures.h"
 #include <io.h>
 #include <fcntl.h>
 
@@ -21,6 +21,11 @@ int main(int argc,char** argv) {
         db.file("house_state",room({2,8,3,1}));
         db.file("inventory_backpack",bucket({gear("Helmet")}));
         db.file("inventory_storage",bucket({gear("Stick",4),gear("Stick",2),gear("Tome")}));
+    } else if (mode=="journal" || mode=="hard-journal") {
+        const auto s=state(3,42,false,"sewers",true,0,mode=="journal"?UINT32_MAX:0);
+        db.file("npc_progress",s.npc);
+        db.file("unlocks",s.unlocks);
+        for (const auto& [k,n]:s.flags) db.set(k,n);
     } else if (mode=="twin") {
         db.put_cat(2,cat(101,8));
     } else if (mode=="quest") {

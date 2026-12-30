@@ -200,7 +200,8 @@ def payload(image):
                 flags[key] = value if type(value) is int else None
         party, balances = adventure(db)
         blocks = [image, *party, *(data_file(db, 'inventory_'+bucket) for bucket in BUCKETS),
-                  json.dumps(flags, separators=(',', ':')).encode('ascii')]
+                  json.dumps(flags, separators=(',', ':')).encode('ascii'),
+                  data_file(db, 'npc_progress'), data_file(db, 'unlocks')]
         return b''.join(struct.pack('<I', len(b))+b for b in blocks), balances
 
 
@@ -287,6 +288,7 @@ def difference(images, views):
     return dict(bytes_equal=images[0] == images[1], tables=counts,
                 home=changes(*({k: v[k] for k in ('phase', 'day', 'gold', 'food', 'routes', 'adventure')} for v in views)),
                 flags=changes(a['flags'], b['flags']), roster=cats, inventory=inventory,
+                progress=changes(*({k: v[k] for k in ('journal', 'unlocks')} for v in views)),
                 collections={k: files[0].get(k.encode()) != files[1].get(k.encode())
                              for k in ('house_state', 'npc_progress', 'unlocks')})
 

@@ -1,4 +1,7 @@
 #include "mgmp_expedition_progress.h"
+#ifdef MGMP_OFFLINE_PROGRESS_VIEW
+#include "mgmp_progress_view.h"
+#endif
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -197,6 +200,35 @@ bool recorded(const Journal& j,const Sequence& scene) {
 }
 } // namespace
 
+#ifdef MGMP_OFFLINE_PROGRESS_VIEW
+// The offline target compiles this translation unit separately so it can
+// reuse the exact private v3/v38 readers without exporting them from the DLL.
+View observe(const Bytes& npc,const Bytes& unlocks) {
+    View v;
+    try {
+        const auto groups=unpack(unlocks);
+        check(pack(groups)==unlocks);
+        for (const auto& name:classes) if (has(groups[0],name)) v.jobs.push_back(name);
+        for (const auto* boss:{"queenhippo","ratking","gambit","bumblefoot","infestedduo","jestercat"})
+            if (has(groups[4],boss)) v.bosses.emplace_back(boss);
+        v.read_unlocks=true;
+    } catch (const Invalid&) {}
+    try {
+        const auto j=journal(npc);
+        for (const auto& name:chapters) if (has(j.visited,name)) v.visited.push_back(name);
+        for (const auto& job:classes)
+            if (has(j.pending,Sequence{1,"class_unlock_"+lower(job)})) v.pending_jobs.push_back(job);
+        for (const auto* npc_id:{"jack","tracy","beanies","steven"})
+            if (has(j.goals,Text("unlock_")+npc_id)) v.npc_goals.emplace_back(npc_id);
+        for (const auto& w:j.wins)
+            if (has(chapters,w.chapter) && w.job=="any" && !w.fields[0] &&
+                w.fields[1]==UINT32_MAX && !w.fields[3] && !w.fields[4])
+                v.normal_clears.emplace(w.chapter,w.fields[2]);
+        v.read_journal=true;
+    } catch (const Invalid&) {}
+    return v;
+}
+#else
 bool known(const std::string& name) { return allowed().count(name)!=0; }
 
 static Delta merge_archive(const State& local,const State& departure,const State& finish) {
@@ -502,4 +534,5 @@ bool audit(const State& before,const State& after,Delta& changes,bool archive) {
     return flags==after.flags && (changes.npc.empty()?before.npc:changes.npc)==after.npc &&
            (changes.unlocks.empty()?before.unlocks:changes.unlocks)==after.unlocks;
 }
+#endif // MGMP_OFFLINE_PROGRESS_VIEW
 } // namespace mgmp::expedition::progress

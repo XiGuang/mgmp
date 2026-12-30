@@ -4,6 +4,7 @@
 #include "mgmp_expedition_store.h"
 #include "mgmp_lab_jobs.h"
 #include "mgmp_save_pair.h"
+#include "mgmp_progress_view.h"
 #include "json.hpp"
 #include <windows.h>
 #include <fcntl.h>
@@ -107,6 +108,15 @@ struct Labels {
             require(v.is_number_unsigned() && v<=1000000000,"invalid_flag_value");
             r["flags"][key]=v;
         }
+        const auto npc=block(),unlocks=block();
+        const auto view=progress::observe(npc,unlocks);
+        r["journal"]=nullptr;
+        r["unlocks"]=nullptr;
+        if (view.read_journal)
+            r["journal"]={{"visited",view.visited},{"normal_clears",view.normal_clears},
+                          {"pending_jobs",view.pending_jobs},{"npc_goals",view.npc_goals}};
+        if (view.read_unlocks)
+            r["unlocks"]={{"classes",view.jobs},{"bosses",view.bosses}};
         return r;
     }
 };
