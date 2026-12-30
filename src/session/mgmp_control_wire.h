@@ -5,23 +5,37 @@
 #include <string>
 
 namespace mgmp::control {
-enum class Op : uint32_t { Play=1, LoadLab, Host, Join, Disconnect, BoxAdd, BoxRemove, Prepare, Ready };
+enum class Op : uint32_t {
+    Play=1, LoadLab, Host, Join, Disconnect, BoxAdd, BoxRemove, Prepare, Ready, Propose, Accept
+};
+struct Arguments {
+    uint64_t cat=0,run=0,round=0;
+    uint32_t act=0,level=0;
+    bool operator==(const Arguments& a) const {
+        return cat==a.cat && run==a.run && round==a.round && act==a.act && level==a.level;
+    }
+};
 inline bool box_op(Op op) { return op==Op::BoxAdd || op==Op::BoxRemove; }
 inline bool depart_op(Op op) { return op==Op::Prepare || op==Op::Ready; }
-inline bool allowed(Op op,uint64_t cat) {
-    return op>=Op::Play && op<=Op::Ready && (box_op(op)?cat>0 && cat<=INT64_MAX:cat==0);
+inline bool route_op(Op op) { return op==Op::Propose || op==Op::Accept; }
+inline bool allowed(Op op,const Arguments& a) {
+    if (route_op(op))
+        return !a.cat && a.run && a.act>=1 && a.act<=3 && a.level<4 &&
+               (op==Op::Propose?a.round<UINT64_MAX:a.round!=0);
+    return op>=Op::Play && op<=Op::Ready && !a.run && !a.round && !a.act && !a.level &&
+           (box_op(op)?a.cat>0 && a.cat<=INT64_MAX:a.cat==0);
 }
 inline std::wstring endpoint(uint32_t pid) {
-    return LR"(\\.\pipe\mgmp-control-v2-)"+std::to_wstring(pid);
+    return LR"(\\.\pipe\mgmp-control-v3-)"+std::to_wstring(pid);
 }
-constexpr uint32_t version=2, max_reply=1024, max_wait_ms=20000;
+constexpr uint32_t version=3, max_reply=1024, max_wait_ms=20000;
 struct Request {
     uint32_t schema=version,pid=0;
     uint64_t id=0,deadline=0;
     Op op{};
     uint32_t reserved=0;
-    uint64_t cat=0;
+    Arguments args{};
     char key[32]{};
 };
-static_assert(sizeof(Request)==72);
+static_assert(sizeof(Request)==96);
 } // namespace mgmp::control

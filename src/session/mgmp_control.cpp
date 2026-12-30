@@ -88,6 +88,9 @@ bool permitted(Op op) {
     if (op==Op::Play || op==Op::LoadLab)
         return solo() && !savefile_local_selected() && page()==(op==Op::Play?Page::Menu:Page::Picker);
     if (page()!=Page::Home) return false;
+    if (route_op(op)) return session_native_box() && session_ready() && net_peer_count()==2 &&
+        expedition::trip().stage()==expedition::Stage::Prep && house_box_home() &&
+        !leave_scene_attached("YesNoPrompt");
     if (depart_op(op)) return !leave_scene_attached("YesNoPrompt");
     if (box_op(op))
         return solo() && savefile_local_ready() && inspect_solo_home() &&
@@ -102,7 +105,8 @@ bool permitted(Op op) {
 struct Result {
     uint64_t id=0,deadline=0;
     Op op{};
-    uint64_t cat=0,other=0;
+    Arguments args{};
+    uint64_t other=0;
     Departure departure{};
     bool dispatched=false,confirmed=false;
     const char* status=nullptr;
@@ -160,9 +164,25 @@ void confirm_departure(void* button,void(*click)(void*,bool)) {
     click(button,false);
 }
 
-void start(Op op) {
+const char* route_refusal(Op op,const Arguments& a) {
+    using expedition::RoutePhase;
+    const auto v=expedition::route_view();
+    if (a.run!=v.run || v.run!=expedition::trip().id() || v.round!=a.round) return "stale_route";
+    if (v.guest!=(op==Op::Accept) || v.guest!=(net_role()==NetRole::Client))
+        return "wrong_role";
+    if ((v.phase!=RoutePhase::Editing && v.phase!=RoutePhase::Proposed) ||
+        (v.local_mask==1 && v.peer_mask==1)) return "route_not_editable";
+    if (!(v.local_mask&v.peer_mask&(1u<<(a.act-1))) ||
+        (a.level && (v.local_mask==1 || v.peer_mask==1))) return "route_unavailable";
+    const bool same=v.act==a.act && v.difficulty==a.level;
+    if (op==Op::Accept && (!same || v.phase!=RoutePhase::Proposed)) return "stale_route";
+    if (op==Op::Propose && same && v.phase==RoutePhase::Proposed) return "already_proposed";
+    return nullptr;
+}
+void start(Op op,const Arguments& args) {
     Departure d;
     if (!permitted(op) || (depart_op(op) && !departure(op,d))) return finish("refused","precondition");
+    if (route_op(op)) if (auto why=route_refusal(op,args)) return finish("refused",why);
     {
         Lock lock;
         if (GetTickCount64()>=latest.deadline) return latest.finish("timeout","deadline");
@@ -176,6 +196,7 @@ void start(Op op) {
     if (op==Op::Host) session_request_host(config().net_port);
     if (op==Op::Join) session_request_join("127.0.0.1",config().net_port);
     if (op==Op::Disconnect) session_request_disconnect();
+    if (route_op(op)) expedition::request_route(uint8_t(args.act),uint8_t(args.level));
 }
 
 void advance() {
@@ -187,6 +208,22 @@ void advance() {
         return finish("failed","safety_gate");
     if (!r.dispatched) return;
     switch (r.op) {
+        case Op::Propose:
+        case Op::Accept: {
+            using expedition::RoutePhase;
+            const auto v=expedition::route_view();
+            const auto& a=r.args;
+            const auto round=a.round+(r.op==Op::Propose?1:0);
+            if (!session_ready() || !session_native_box() || v.run!=a.run ||
+                v.guest!=(r.op==Op::Accept) || v.phase==RoutePhase::Off)
+                finish("failed","roster_or_session_changed");
+            else if (v.round!=round || v.act!=a.act || v.difficulty!=a.level ||
+                     v.phase==RoutePhase::Editing || v.phase==RoutePhase::Waiting)
+                finish("failed","route_changed");
+            else if (r.op==Op::Propose) finish("success","proposal_observed");
+            else if (v.phase==RoutePhase::Agreed) finish("success","route_agreed");
+            break;
+        }
         case Op::Prepare:
             if (!solo()) finish("failed","scene_or_profile_changed");
             else if (page()==Page::Prep) finish("success","prep_observed");
@@ -201,7 +238,7 @@ void advance() {
         case Op::BoxAdd:
         case Op::BoxRemove:
             if (!permitted(r.op)) finish("failed","scene_or_profile_changed");
-            else if (observed_placement(r.op,r.cat,r.other))
+            else if (observed_placement(r.op,r.args.cat,r.other))
                 finish("success",r.op==Op::BoxAdd?"box_add_observed":"box_remove_observed");
             else finish("failed","box_mismatch");
             break;
@@ -259,21 +296,21 @@ struct Server {
         since=GetTickCount64();
     }
     void accept(const Request& q) {
-        Result r{q.id,q.deadline,q.op,q.cat};
+        Result r{q.id,q.deadline,q.op,q.args};
         const auto now=GetTickCount64();
-        if (q.schema!=version || q.pid!=GetCurrentProcessId() || !q.id || !allowed(q.op,q.cat) || q.reserved ||
+        if (q.schema!=version || q.pid!=GetCurrentProcessId() || !q.id || !allowed(q.op,q.args) || q.reserved ||
             memcmp(q.key,config().control_key,sizeof(q.key))) r.finish("refused","invalid_request");
         else if (q.deadline<=now || q.deadline-now>max_wait_ms) r.finish("timeout","deadline");
         else {
             Lock lock;
-            if (q.id==latest.id && q.op==latest.op && q.cat==latest.cat) replayed=true;
+            if (q.id==latest.id && q.op==latest.op && q.args==latest.args) replayed=true;
             else if (q.id<=latest.id) r.finish("refused","stale_or_conflicting_id");
             else if (latest.id && !latest.status) r.finish("refused","busy");
             else latest=r;
         }
         if (r.status) return reply(r);
         serving=true;
-        if (!replayed) start(q.op);
+        if (!replayed) start(q.op,q.args);
     }
     void poll() {
         advance();
@@ -357,7 +394,7 @@ void house_click_updated(void* manager) {
     try {
         if (!permitted(r.op)) return finish("refused","scene_or_profile_changed");
         Placement p;
-        if (auto why=plan_placement(manager,r.op,r.cat,p)) return finish("refused",why);
+        if (auto why=plan_placement(manager,r.op,r.args.cat,p)) return finish("refused",why);
         if (!claim(r.op,r.id,p.other)) return;
         if (auto why=perform_placement(p)) finish("failed",why);
     } catch (...) {finish("failed","control_error");}

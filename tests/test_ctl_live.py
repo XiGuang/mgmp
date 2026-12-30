@@ -311,6 +311,49 @@ class LiveReader(unittest.TestCase):
             self.assertTrue(s['connected'] and s['remote']['ready'] and s['local']['ready'])
             self.assertEqual(len(self.query(p, 'party inspect')['data']), 4)
 
+    def test_control_route_parameters_roles_and_stale_round(self):
+        h, g = self.control_ready_pair()
+        for p in (h, g):
+            self.wait(p, lambda s: s['route']['phase'] == 'editing')
+        s = self.query(h, 'status')['state']
+        self.assertEqual(s['route']['available'], ['alley', 'desert'])
+        first = dict(run=s['run'], round=s['route']['round'], act='alley', preference='normal')
+        for patch in [dict(round=-1), dict(round=True), dict(round=2**64-1),
+                      dict(run='012'), dict(run='1x'), dict(run=123), dict(run='0'),
+                      dict(act='other'), dict(preference=1), dict(cat=2)]:
+            self.control(h, 9, 'route propose', 'refused', **dict(first, **patch))
+        self.assertEqual(self.control(g, 8, 'route propose', 'refused', **first)['reason'], 'wrong_role')
+        for n, (change, reason) in enumerate(((dict(run='1' if s['run'] != '1' else '2'), 'stale_route'),
+                                              (dict(act='lab'), 'route_unavailable')), 9):
+            response = self.control(h, n, 'route propose', 'refused', **dict(first, **change))
+            self.assertEqual(response['reason'], reason)
+            self.assertFalse(response['dispatched'])
+        self.assertEqual(self.control(h, 11, 'route propose', **first)['reason'], 'proposal_observed')
+        self.assertTrue(self.control(h, 11, 'route propose', **first)['replayed'])
+        self.control(h, 11, 'route propose', 'refused', **dict(first, act='desert'))
+        self.wait(g, lambda s: s['route']['phase'] == 'proposed')
+        proposed = dict(first, round=first['round']+1)
+        self.control(h, 12, 'route accept', 'refused', **proposed)
+        self.control(h, 13, 'route propose', 'refused', **proposed)
+        change = dict(proposed, act='desert', preference='hard')
+        self.control(h, 14, 'route propose', **change)
+        final = dict(change, round=change['round']+1)
+        self.wait(g, lambda s: s['route']['round'] == final['round'])
+        for n, bad in enumerate((proposed, dict(final, act='alley'), dict(final, preference='normal')), 9):
+            result = self.control(g, n, 'route accept', 'refused', **bad)
+            self.assertEqual(result['reason'], 'stale_route')
+            self.assertFalse(result['dispatched'])
+        self.assertEqual(self.control(g, 12, 'route accept', **final)['reason'], 'route_agreed')
+        self.assertTrue(self.control(g, 12, 'route accept', **final)['replayed'])
+        for p in (h, g):
+            self.wait(p, lambda s: s['stage'] == 'prep' and s['route']['phase'] == 'agreed')
+            s = self.query(p, 'snapshot')['state']
+            self.assertEqual(s['scene'], 'ClassChooser')
+            self.assertEqual(s['run'], final['run'])
+            self.assertEqual({k: s['route'][k] for k in ('act', 'preference', 'round')},
+                             {k: final[k] for k in ('act', 'preference', 'round')})
+        self.control(g, 13, 'route accept', 'refused', **final)
+
     def test_control_real_loopback_fixture(self):
         h, port = self.server('control')
         g, _ = self.server('control', port)

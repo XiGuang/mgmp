@@ -114,17 +114,28 @@ python tools/live_check.py pair build/host.json build/guest.json
 | `box remove` | 同一住宅中通过此接口装入的猫，原放置区仍在 | 原版接受回原区域，下一帧箱中其余猫不变 |
 | `adventure prepare` | 测试住宅尚未联机，箱中两只已核实的猫 | 原版职业、物品或选章页已可操作 |
 | `box ready` | 两端已联机，双方名单组成有效四猫指纹，当前一侧还未准备 | 同一会话、同一名单的本端准备标志生效 |
+| `route propose` | 房主在编辑或改选，双方共有的章节和难度 | 出现下一轮提案且选择一致 |
+| `route accept` | 客机逐项回传当前提案 | 当前轮达成一致，旧提案或参数变化会拒绝 |
 | `session host` | 允许联机的独立测试住宅 | 回环房主已启动，脚本另查系统监听表 |
 | `session join` | 同上，使用本端预配置端口 | 回环握手完成，会话就绪 |
 | `session disconnect` | 仅有房主的空闲监听 | 本端网络关闭 |
 
 使用本机 `--live --json --pid N cats list` 返回的 `id` 作为正整数参数，例如 `{"id":3,"command":"box add","cat":1}`。猫编号只在本端有效。操作在原版住宅点击管理器更新后执行，使用原生 `CatPlacementArea::place_cat`，不直接写位置或名单。执行后可用 `snapshot` 核对 `state.local.ids` 和 `data.party`。出发或准备时通过 `Depart_Sign` 请求原版操作。游戏可能提示队伍不足四只。只处理本次点击后出现的原生 `YesNoPrompt`，并核对按钮所属场景、出发回调类型和捕获的两只猫。没有通用确认命令。回执的 `confirmation_dispatched` 表明是否实际尝试过额外确认，最终成功仍需原版场景或会话状态证明。
 
-操作管道已经升级到 v2，请同时构建 DLL 与命令行工具。只读协议仍为 v1。
+两端 `box ready` 后，分别读取 `--live --json --pid N snapshot`。自动达成一致的单章流程不需要发送路线请求。出现 `state.route.phase=editing` 时使用房主当前 `state.run` 的十进制字符串和 `state.route.round` 的整数值。客机在 `proposed` 时从自己的快照读取新轮次。以下为两端各自的请求示例。
+
+```jsonl
+{"id":8,"command":"route propose","run":"100","round":0,"act":"alley","preference":"normal"}
+{"id":8,"command":"route accept","run":"100","round":1,"act":"alley","preference":"normal"}
+```
+
+`act` 只能取当前 `available` 中的 `alley`、`desert` 或 `lab`。`preference` 可取 `normal`、`hard`、`crazy` 或 `impossible`，`normal_only=true` 时仅可选 `normal`。难度是路线协议的偏好，不能证明原版实际应用该难度。请求走面板使用的同一条路线意图队列。接受后需要分别核对两端的会话、轮次、章节、偏好和 `agreed`，不能只看单端回执。
+
+操作管道已经升级到 v3，请同时构建 DLL 与命令行工具。只读协议仍为 v1。
 
 控制脚本在独立配置中开启 `debug.test_copy`、`debug.live_inspect`、`debug.live_control` 和 `net.loopback_only`。每次使用新生成的 32 位十六进制 `debug.control_key`，只向命令行子进程传递同值的 `MGMP_LAB_KEY`。不打印密钥、配置或原始快照。服务端使用另一条仅限本机当前登录会话的命名管道，核对 PID 和密钥。管道没有通用按钮、路径、内存或脚本接口。网络地址和端口不可通过命令改变。
 
-每个进程的请求号严格递增。重复最近一条相同请求会返回缓存结果，`replayed=true`。更旧的编号或相同编号的不同命令或不同猫都会被拒绝。`result` 为 `success`、`failed`、`timeout` 或 `refused`，`dispatched` 表示是否已向游戏发起动作。超时默认 10000 毫秒，允许 250 至 20000 毫秒。通信超时无法证明未执行，先只读检查实际结果，禁止换新编号盲目重试。加入 `--batch` 会在首个非成功响应后停止。
+每个进程的请求号严格递增。重复最近一条相同请求会返回缓存结果，`replayed=true`。更旧的编号或相同编号的不同命令或不同参数都会被拒绝。`result` 为 `success`、`failed`、`timeout` 或 `refused`，`dispatched` 表示是否已向游戏发起动作。超时默认 10000 毫秒，允许 250 至 20000 毫秒。通信超时无法证明未执行，先只读检查实际结果，禁止换新编号盲目重试。加入 `--batch` 会在首个非成功响应后停止。
 
 ## 双端模拟示范
 

@@ -1,6 +1,7 @@
 // Local command client. The observer remains an entirely separate protocol.
 #include "mgmp_ctl.h"
 #include "mgmp_control_wire.h"
+#include "mgmp_inspect_json.h"
 #include <charconv>
 #include <iostream>
 #include <cstring>
@@ -14,6 +15,7 @@ constexpr const char* help=
     "game play | game load-lab | session host | session join | session disconnect\n"
     "box add | box remove   (requires a positive integer cat from the local lab home)\n"
     "adventure prepare (solo) | box ready (connected)\n"
+    "route propose | route accept   (requires run, round, act and preference)\n"
     "Requires an explicitly enabled local control build and MGMP_LAB_KEY from this lab run.\n";
 
 struct Pipe {
@@ -34,15 +36,17 @@ Op parse(const std::string& name) {
     if (name=="box remove") return Op::BoxRemove;
     if (name=="adventure prepare") return Op::Prepare;
     if (name=="box ready") return Op::Ready;
+    if (name=="route propose") return Op::Propose;
+    if (name=="route accept") return Op::Accept;
     return {};
 }
 
-Json send(unsigned pid,uint64_t id,Op op,uint32_t wait,uint64_t cat) {
+Json send(unsigned pid,uint64_t id,Op op,uint32_t wait,const Arguments& args) {
     Request q;
     q.op=op;
     q.pid=pid;
     q.id=id;
-    q.cat=cat;
+    q.args=args;
     q.deadline=GetTickCount64()+wait;
     Pipe pipe;
     const auto name=endpoint(pid);
@@ -93,12 +97,29 @@ Json execute(unsigned pid,const std::string& line) {
     if (op==Op{}) return error("unknown_command");
     for (const auto& item:r.items()) {
         if (box_op(op) && item.key()=="cat") continue;
+        if (route_op(op) && (item.key()=="run" || item.key()=="round" ||
+                             item.key()=="act" || item.key()=="preference")) continue;
         if (item.key()!="id" && item.key()!="command" && item.key()!="timeout_ms")
             return error("unexpected_field");
     }
-    if (box_op(op) && !r["cat"].is_number_unsigned()) return error("invalid_cat");
-    const auto cat=box_op(op)?r["cat"].get<uint64_t>():0;
-    if (!allowed(op,cat)) return error("invalid_cat");
+    Arguments args;
+    if (box_op(op)) {
+        if (!r["cat"].is_number_unsigned()) return error("invalid_cat");
+        args.cat=r["cat"].get<uint64_t>();
+    }
+    if (route_op(op)) {
+        if (!r["run"].is_string() || !r["round"].is_number_unsigned() ||
+            !r["act"].is_string() || !r["preference"].is_string()) return error("invalid_route");
+        const auto run=r["run"].get<std::string>();
+        const auto end=run.data()+run.size();
+        const auto parsed=std::from_chars(run.data(),end,args.run);
+        if (parsed.ec!=std::errc{} || parsed.ptr!=end || std::to_string(args.run)!=run)
+            return error("invalid_run");
+        args.round=r["round"].get<uint64_t>();
+        for (args.act=1;args.act<=3 && r["act"]!=mgmp::inspect::acts[args.act];++args.act) {}
+        while (args.level<4 && r["preference"]!=mgmp::inspect::levels[args.level]) ++args.level;
+    }
+    if (!allowed(op,args)) return error(route_op(op)?"invalid_route":"invalid_cat");
     uint32_t wait=10000;
     if (r.contains("timeout_ms")) {
         const auto& value=r.at("timeout_ms");
@@ -107,7 +128,7 @@ Json execute(unsigned pid,const std::string& line) {
         wait=value.get<uint32_t>();
     }
     const auto id=r["id"].get<uint64_t>();
-    auto result=send(pid,id,op,wait,cat);
+    auto result=send(pid,id,op,wait,args);
     result["id"]=id;
     result["command"]=r.at("command");
     return result;
