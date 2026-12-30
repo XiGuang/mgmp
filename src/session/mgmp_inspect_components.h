@@ -4,12 +4,31 @@
 #include "mgmp_addresses.h"
 #include "mgmp_mem.h"
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace mgmp::inspect::components {
 template<class T>
 bool read(const void* base,size_t off,T& value) {
     return base && mem_read(static_cast<const uint8_t*>(base)+off,&value,sizeof(value));
+}
+
+// The caller still has to prove which native control owns the button.
+// Reuse the normal press/release selector and leave final acceptance to Click.
+inline const char* click_blocker(const void* button,bool& press) noexcept {
+    const void *handler=nullptr,*press_handler=nullptr;
+    if (!read(button,kBtn_ClickHandler,handler) || !handler) return "unbound_button";
+    uint8_t trigger=0,blocked=0;
+    if (!read(button,89,trigger) || trigger>1 || !read(button,0x130,press_handler) || press_handler)
+        return "unsupported_trigger";
+    press=trigger!=0;
+    int state=0,mode=0;
+    if (!read(button,kBtn_State,state) || (state!=0 && state!=1)) return "disabled";
+    if (!read(button,90,blocked) || blocked || !read(button,764,mode) || mode==1) return "blocked";
+    double wait=0,elapsed=0;
+    if (!read(button,96,wait) || !read(button,104,elapsed) ||
+        !std::isfinite(wait) || !std::isfinite(elapsed) || wait>elapsed) return "cooldown";
+    return nullptr;
 }
 
 inline bool active(const void* scene,int type,std::vector<const void*>& result) {

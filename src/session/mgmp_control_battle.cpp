@@ -36,6 +36,27 @@ bool combat_session(uint64_t run) {
         expedition::trip().guest()==(net_role()==NetRole::Client);
 }
 
+bool map_page(uint64_t run) {
+    if (!combat_session(run) || continuity::blocks_input() || continuity::block_gameplay() ||
+        !hooks_is_live(T_ButtonUpdate) || !hooks_is_live(T_MapUpdate) || !hooks_is_live(T_EnterNode) ||
+        (run && (net_role()!=NetRole::Host || expedition::private_map_pending()))) return false;
+#ifdef MGMP_LAB_PAIR
+    if (!pair::writes_allowed() || (steam::active() && !pair::room_matches())) return false;
+#else
+    if (steam::active()) return false;
+#endif
+    bool map=false;
+    for (const auto& s:inspect::scenes()) {
+        if (s.suspended) continue;
+        if (s.name=="Map") {
+            if (map || !s.controllable) return false;
+            map=true;
+        } else if (s.controllable || s.name=="PauseMenu" || s.name=="YesNoPrompt" ||
+                   s.name=="Inventory" || s.name=="Cutscene" || s.name=="Tutorial") return false;
+    }
+    return map;
+}
+
 bool combat_page(uint64_t run) {
     if (!combat_session(run) || continuity::blocks_input() || continuity::block_gameplay() ||
         !hooks_is_live(T_PlayerOnRequestAction) || !hooks_is_live(T_ApplyAction) ||

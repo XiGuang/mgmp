@@ -23,15 +23,67 @@ class Preparation(unittest.TestCase):
     wait = live.LiveReader.wait
     control_ready_pair = live.LiveReader.control_ready_pair
 
+    def map_fixture(self):
+        p = self.prepared()
+        self.control(p, 6, 'class select', cat=1, job='Fighter')
+        self.control(p, 7, 'prep focus', cat=2)
+        self.control(p, 8, 'class select', cat=2, job='Medic')
+        self.control(p, 9, 'class confirm')
+        self.control(p, 10, 'adventure launch')
+        return p
+
+    def test_select_only_a_direct_native_combat_node(self):
+        p = self.map_fixture()
+        fp = self.query(p, 'map inspect')['state']['map']['fingerprint']
+        args = dict(at=0, node=1, type=5, fingerprint=fp)
+        for bad in [dict(at=True), dict(node=512), dict(node=0), dict(type=4), dict(type=9),
+                    dict(type=2**32+5), dict(fingerprint='X'*16), dict(fingerprint='0'*16)]:
+            self.assertEqual(self.control(p, 11, 'map select', 'refused', **dict(args, **bad))['reason'],
+                             'invalid_map_choice')
+        n = 11
+        for mode, why in [('incomplete', 'source_incomplete'), ('overflow', 'bad_outgoing'),
+                          ('move', 'moving'), ('wrong', 'not_adjacent'), ('complete', 'closed_node'),
+                          ('locked', 'closed_node'), ('clip', 'wrong_clip'), ('dead', 'inactive'),
+                          ('owner', 'unbound_button'), ('tag', 'unbound_button'), ('disabled', 'disabled'),
+                          ('stale', 'available')]:
+            self.drive(p, 'scene path-'+mode)
+            m = self.query(p, 'map inspect')['state']['map']
+            v = m['direct_combat']
+            self.assertEqual(v[0]['reason'] if v else m['direct_status'], why, mode)
+            reply = self.control(p, n, 'map select', 'refused', **args)
+            self.assertFalse(reply['dispatched'])
+            self.assertEqual(reply['reason'], 'map_choice_changed' if mode == 'stale'
+                             else 'map_choice_unavailable')
+            n += 1
+        self.drive(p, 'scene path-press')
+        for bad in [dict(node=2), dict(at=2), dict(type=6), dict(fingerprint='a'*16)]:
+            self.assertFalse(self.control(p, n, 'map select', 'refused', **dict(args, **bad))['dispatched'])
+            n += 1
+        r = self.control(p, n, 'map select', **args)
+        self.assertTrue(r['dispatched'])
+        self.assertEqual(r['reason'], 'node_entry_observed')
+        self.assertTrue(self.control(p, n, 'map select', **args)['replayed'])
+        entry = self.query(p, 'snapshot')['state']['map']['last_entry_request']
+        self.assertEqual((entry['fingerprint'], entry['index'], entry['type']), (fp, 1, 5))
+
+    def test_no_success_from_just_clicking_a_node(self):
+        for mode, outcome in [('ignore', 'timeout'), ('other', 'failed')]:
+            p = self.map_fixture()
+            self.drive(p, 'scene path-'+mode)
+            fp = self.query(p, 'map inspect')['state']['map']['fingerprint']
+            args = dict(at=0, node=1, type=5, fingerprint=fp)
+            r = self.control(p, 11, 'map select', outcome, timeout_ms=600, **args)
+            self.assertTrue(r['dispatched'])
+            if mode == 'ignore':
+                self.assertEqual(self.control(p, 12, 'map select', 'refused', **args)['reason'],
+                                 'map_choice_spent')
+            else:
+                self.assertEqual(r['reason'], 'map_entry_changed')
+
     def test_solo_end_only_accepts_native_decision_on_current_departure(self):
         for mode, result in [('solo-end', 'success'), ('solo-wrong', 'failed')]:
             with self.subTest(mode=mode):
-                p = self.prepared()
-                self.control(p, 6, 'class select', cat=1, job='Fighter')
-                self.control(p, 7, 'prep focus', cat=2)
-                self.control(p, 8, 'class select', cat=2, job='Medic')
-                self.control(p, 9, 'class confirm')
-                self.control(p, 10, 'adventure launch')
+                p = self.map_fixture()
                 self.drive(p, 'scene '+mode)
                 b = self.query(p, 'snapshot')['state']['battle']
                 self.assertTrue(b['input']['end_turn']['ready'])

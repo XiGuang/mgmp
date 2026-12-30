@@ -11,6 +11,7 @@
 #include "mgmp_control_prep.h"
 #include "mgmp_control_battle.h"
 #include "mgmp_inspect_prep.h"
+#include "mgmp_inspect_map.h"
 #include "mgmp_lab_pipe.h"
 #include "mgmp_addresses.h"
 #include "mgmp_config.h"
@@ -118,6 +119,7 @@ bool permitted(Op op) {
     if (!enabled() || !redirect_ready() || session_request_pending()) return false;
     if (op==Op::Play || op==Op::LoadLab)
         return solo() && !savefile_local_selected() && page()==(op==Op::Play?Page::Menu:Page::Picker);
+    if (op==Op::MapSelect) return prepared.valid() && map_page(prepared.run);
     if (end_op(op)) return prepared.valid() && bool(prepared.run)==(op==Op::EndTurn) &&
         combat_page(prepared.run);
     if (op==Op::Launch && (!storage_confirmed || !hooks_is_live(T_StartAdventureCb))) return false;
@@ -158,6 +160,7 @@ struct Result {
     PrepParty party{};
     PrepPlan plan{};
     EndPlan end{};
+    inspect::MapChoice map{};
     unsigned starts=0;
     bool dispatched=false,confirmed=false;
     const char* status=nullptr;
@@ -168,6 +171,10 @@ Result latest;
 // This process never reuses a player poll ID. A click whose result was
 // lost or timed out must not be submitted again under a new RPC number.
 uint32_t spent_request=0;
+inspect::MapChoice spent_map;
+bool consumed(const inspect::MapChoice& m) {
+    return spent_map.fingerprint==m.fingerprint && spent_map.at==m.at && spent_map.entry==m.entry;
+}
 std::atomic<Op> armed{};
 std::atomic<bool> pending_prompt{};
 SRWLOCK mutex=SRWLOCK_INIT;
@@ -196,10 +203,12 @@ bool claim(Op op,uint64_t id=0,uint64_t other=0) noexcept {
     if (GetTickCount64()>=latest.deadline) latest.finish("timeout","deadline");
     else if (!valid || (depart_op(op) && !(d==latest.departure)))
         latest.finish("refused","scene_or_profile_changed");
+    else if (op==Op::MapSelect && consumed(latest.map)) latest.finish("refused","map_choice_spent");
     else if (end_op(op) && latest.args.act<=spent_request)
         latest.finish("refused","battle_input_spent");
     else {
         if (end_op(op)) spent_request=latest.args.act;
+        if (op==Op::MapSelect) spent_map=latest.map;
         latest.dispatched=true;
         latest.other=other;
     }
@@ -257,6 +266,11 @@ void start(Op op,const Arguments& args) {
     PrepParty party;
     PrepPlan plan;
     EndPlan end;
+    inspect::MapChoice map;
+    if (op==Op::MapSelect) {
+        map={args.run,0,uint32_t(args.round),uint32_t(args.cat),args.act};
+        if (!inspect::map_choice(map)) return finish("refused","map_choice_unavailable");
+    }
     if (end_op(op)) {
         if (auto why=plan_end(args,end)) return finish("refused",why);
     }
@@ -273,7 +287,10 @@ void start(Op op,const Arguments& args) {
         Lock lock;
         if (GetTickCount64()>=latest.deadline) return latest.finish("timeout","deadline");
         if (end_op(op) && args.act<=spent_request) return latest.finish("refused","battle_input_spent");
-        if (op==Op::Play || op==Op::LoadLab || box_op(op) || depart_op(op) || prep_op(op) || end_op(op)) {
+        if (op==Op::MapSelect && consumed(map)) return latest.finish("refused","map_choice_spent");
+        if (op==Op::Play || op==Op::LoadLab || box_op(op) || depart_op(op) || prep_op(op) ||
+            end_op(op) || op==Op::MapSelect) {
+            latest.map=map;
             latest.end=end;
             latest.departure=d;
             latest.party=party;
@@ -320,8 +337,13 @@ void advance() {
     if (!enabled() || lockstep_halted() || savefile_solo_issue())
         return finish("failed","safety_gate");
     if (!r.dispatched) {
-        if ((prep_op(r.op) || end_op(r.op)) && !permitted(r.op))
+        if ((prep_op(r.op) || end_op(r.op) || r.op==Op::MapSelect) && !permitted(r.op))
             return finish("refused","scene_or_profile_changed");
+        if (r.op==Op::MapSelect) {
+            auto current=r.map;
+            if (!inspect::map_choice(current) || current.entry!=r.map.entry || current.press!=r.map.press)
+                return finish("refused","map_choice_changed");
+        }
         if (end_op(r.op)) {
             EndPlan now;
             if (auto why=plan_end(r.args,now)) finish("refused",why);
@@ -329,6 +351,13 @@ void advance() {
         return;
     }
     switch (r.op) {
+        case Op::MapSelect: {
+            if (!combat_session(prepared.run)) return finish("failed","roster_or_session_changed");
+            const auto result=inspect::map_result(r.map);
+            if (result==inspect::MapResult::Entered) finish("success","node_entry_observed");
+            else if (result==inspect::MapResult::Changed) finish("failed","map_entry_changed");
+            break;
+        }
         case Op::SoloEndTurn:
         case Op::EndTurn: {
             if (!combat_session(prepared.run))
@@ -551,6 +580,18 @@ void tick() noexcept {
 
 void button_updated(void* button) {
     const auto op=armed.load();
+    if (button && op==Op::MapSelect) {
+        Result r;
+        {Lock lock;r=latest;}
+        if (r.op!=op || r.status || r.dispatched) return;
+        const auto result=inspect::map_button(r.map,button);
+        if (result==inspect::MapMatch::Other) return;
+        if (result!=inspect::MapMatch::Ready) return finish("refused","map_choice_changed");
+        const auto click=reinterpret_cast<void(*)(void*,bool)>(addr_of_call(C_ButtonClick));
+        if (!click) return finish("refused","button_unavailable");
+        if (claim(op,r.id)) click(button,r.map.press);
+        return;
+    }
     if (button && end_op(op)) {
         try {
             const auto current=inspect::inspect_end_button(button);

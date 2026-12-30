@@ -231,6 +231,60 @@ class LabTests(unittest.TestCase):
             with self.assertRaisesRegex(lab.Stop, "multiple_starts"):
                 run.depart()
 
+    def test_combat_nodes_require_clear_direct_evidence(self):
+        rows = [dict(index=3, type=7, ready=True, reason="available"),
+                dict(index=2, type=5, ready=True, reason="available"),
+                dict(index=4, type=6, ready=False, reason="closed_node")]
+        m = dict(direct_status="observed", at=1, count=5, direct_combat=rows)
+        self.assertEqual(lab.combat_nodes(m), [(5, 2), (7, 3)])
+        self.assertEqual(lab.combat_nodes(dict(m, direct_status="moving")), [])
+        for change in (dict(type=3), dict(index=5), dict(index=True), dict(index=1), dict(index=3),
+                       dict(ready=1), dict(reason="disabled"), dict(reason="private")):
+            with self.assertRaisesRegex(lab.Stop, "invalid_map_edges"):
+                lab.combat_nodes(dict(m, direct_combat=[rows[0], dict(rows[1], **change)]))
+
+    def test_map_and_turn_require_distinct_polls_and_confirmed_receipt(self):
+        run = object.__new__(lab.Lab)
+        base = dict(role="solo", scene_controllable=True, connected=False, switching=False)
+        target = dict(fingerprint="ab"*8, at=0, node=1, type=5)
+        entry = dict(fingerprint=target["fingerprint"], index=1, type=5)
+        edge = dict(index=1, type=5, ready=True, reason="available")
+        nodes = [dict(index=0, type=2, combat=False), dict(index=1, type=5, combat=True)]
+
+        def road(frame):
+            m = dict(observed=True, marker_read=True, at=0, count=2, next=None, selected=None,
+                     sample_ms=frame, fingerprint=target["fingerprint"],
+                     direct_status="observed", direct_combat=[edge])
+            return dict(state=dict(base, scene="Map", map=m), data=dict(nodes=nodes))
+
+        def battle(frame):
+            p = dict(poll_ms=frame, actor=3, request=5, owner="solo", local_poll=True,
+                     end_turn=dict(ready=True, reason="available"), cat_id="private")
+            b = dict(ordinal=2, native_applies=3, turn=3, observed=True, input=p, lockstep=False,
+                     waiting_input=True, halted=False, diverged=False)
+            return dict(state=dict(base, scene="Battle", battle=b, map=dict(last_entry_request=entry)))
+
+        for correct in (True, False):
+            run.report = dict(checks=[], launch_checkpoint="Map", map_nodes=2)
+            sequence = [road(1), road(1), road(2), battle(2), battle(2), battle(3)]
+            receipt = dict(actor=3, owner="solo", turn=3, kind="endturn",
+                           request=5 if correct else 4, native_index=4)
+            reply = dict(state=dict(battle=dict(ordinal=2, lockstep=False, last_player=receipt)))
+            with patch.object(run, "read", side_effect=sequence) as read, patch.object(lab.time, "sleep"), \
+                    patch.object(run, "dispatch", return_value=reply) as send:
+                if correct:
+                    run.first_turn()
+                    self.assertIn("native_solo_end_turn", run.report["checks"])
+                    self.assertEqual(run.report["solo_battle_actions"], 1)
+                else:
+                    with self.assertRaisesRegex(lab.Stop, "missing_solo_receipt"):
+                        run.first_turn()
+                self.assertEqual(read.call_count, 6)
+                self.assertEqual([c.args[1] for c in send.call_args_list], ["map select", "battle end-turn"])
+                self.assertEqual(send.call_args_list[0].kwargs["selection"], target)
+                self.assertNotIn(target["fingerprint"], json.dumps(run.report))
+                self.assertNotIn("private", json.dumps(run.report))
+
     def test_positive_preflight_only(self):
         good = b"LAB     12345678\nVERIFIED   4 files"
         lab.verify_preflight(0, good)

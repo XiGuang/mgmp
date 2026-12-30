@@ -54,6 +54,11 @@ void place(void* target,void* actor) {
     }
 }
 } // namespace
+void map_tag(void* handler,bool valid) {
+    static Tag tag;
+    tag.attach(handler,valid?".?AV?$_Func_impl_no_alloc@V<lambda_1>@?5??load_data@MapNode@glaiel@@":
+                             ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?P@??Click@MapNode@glaiel@@");
+}
 void scene(const char*,bool,bool);
 extern void (*prep_click_in_fixture)(void*,bool);
 static void** prep_controls=nullptr;

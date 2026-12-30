@@ -8,7 +8,7 @@
 namespace mgmp::control {
 enum class Op : uint32_t {
     Play=1, LoadLab, Host, Join, Disconnect, BoxAdd, BoxRemove, Prepare, Ready, Propose, Accept,
-    SteamHost,SteamJoin,SteamApprove,PrepFocus,ClassSelect,ClassConfirm,Launch,EndTurn,SoloEndTurn
+    SteamHost,SteamJoin,SteamApprove,PrepFocus,ClassSelect,ClassConfirm,Launch,EndTurn,SoloEndTurn,MapSelect
 };
 struct Arguments {
     uint64_t cat=0,run=0,round=0;
@@ -31,6 +31,9 @@ inline bool allowed(Op op,const Arguments& a) {
     // has no paired RPC mapping.
     if (end_op(op)) return a.cat<254 && a.run && a.round<UINT32_MAX &&
         a.act && a.act<UINT32_MAX && a.level<UINT32_MAX;
+    // MapSelect: cat = node, run = fingerprint, round = current index, act = combat node type.
+    if (op==Op::MapSelect) return a.run && a.cat<512 && a.round<512 && a.cat!=a.round &&
+        a.act>=5 && a.act<=8 && !a.level;
     if (op==Op::ClassConfirm || op==Op::Launch) return a==Arguments{};
     if (op==Op::PrepFocus || op==Op::ClassSelect)
         return a.cat && a.cat<=INT64_MAX && !a.run && !a.round && !a.level &&

@@ -110,6 +110,8 @@ python tools/live_check.py pair build/host.json build/guest.json
 
 `mgmp_ctl --live --pid 1234 --json map inspect` 返回 `state.map` 和节点列表 `data`。`snapshot` 将列表放在 `data.nodes`。标记的所在位置 `at`、移动目标 `next` 和选择 `selected` 采用从零开始的索引，`marker_read=false` 时都不可用。超过 512 个节点、地图暂停或连续 250 毫秒没有更新时拒绝提供节点列表。`combat` 只标识战斗类节点，`reachable=null` 表示可达性未知。节点内的 `last_entry_request` 只证明观察到原版入口，进入成功需要另看场景和战斗证据。
 
+`state.map.direct_combat` 是可检测的相邻战斗节点子集。只有标记静止、起点已完成、起点到终点与终点回指起点的记录均可核实，才会检查战斗类节点的原版按钮。每项包括 `index`、`type`、`ready` 和受限的 `reason`。必须同时满足 `direct_status=observed` 和该项 `ready=true`。空列表不说明整张地图没有战斗，观察过程不调用游戏寻路。
+
 ## 独立测试操作
 
 建议直接使用[有限时的实机流程](automation/README.zh-CN.md#从命令行进入测试住宅)。`--live` 仍然只读。额外的 `--control --pid N --json` 按行读取 JSON，要求显式的 PID 和正整数请求号。仅限启用 `MGMP_LIVE_CONTROL` 与 `MGMP_LIVE_INSPECT` 的本机测试版。默认 DLL 与只读诊断 DLL 都没有控制端点。
@@ -295,6 +297,16 @@ ctest --test-dir build -C Release -R '^test_(station_rpc|ctl_live)$' --output-on
 - `battle actors` 额外返回 `actors`，页号 0 至 10，默认 0，每页至多 24 项。根据 `state.battle.more` 决定是否继续。合并页面前应核对同一轮、战斗、回合与 `roster_tag`，不得拼接缺失或过期的页。
 - `roster_tag` 只在本轮配对且角色表完整时生成，覆盖全部起始槽位、归属、在场标记与可读战斗属性。原版动画也会改变朝向，故按锁步实现保留朝向供排查，排除在跨机比较外。位置来自回合边界，不能据此断言刚执行的移动已经生效。
 - `battle actions` 在没有新鲜输入请求时拒绝。三个查询均不会执行战斗动作、计算攻击范围或消耗游戏 RNG。
+
+### 诊断地图选点
+
+本机 `--control` 示例，所有参数都须取自当前可操作地图。先确认两次不同的静止更新结果相同。
+
+```json
+{"id":11,"command":"map select","at":0,"node":1,"type":5,"fingerprint":"000000000000000b"}
+```
+
+目标必须是当下相邻且可用的战斗节点。游戏线程在对应按钮的原生更新回调中核对场景、地图摘要、当前节点、相邻关系、绑定对象、禁用状态和冷却，仅向原版按钮发起一次点击。没有传送、手工赋值或直接调用进入节点。若同一次出发的同一位置已派发，不因请求编号变化重试。原版进入回调须是新发生的事件并匹配节点和地图，否则失败或超时。`node_entry_observed` 仍需配合后续战斗场景核验。
 
 ### 仅限诊断构建的结束回合
 

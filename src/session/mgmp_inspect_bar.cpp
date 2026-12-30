@@ -3,7 +3,6 @@
 #include "mgmp_inspect_bar.h"
 #include "mgmp_inspect_components.h"
 #include "mgmp_config.h"
-#include <cmath>
 #include <cstring>
 
 namespace mgmp::inspect {
@@ -47,19 +46,7 @@ const char* availability(const void* menu,const void* button,EndButton& out) noe
         member|=current==button;
     }
     if (count!=1 || !member) return "ambiguous_button";
-    const void *handler=nullptr,*press_handler=nullptr;
-    if (!read(button,kBtn_ClickHandler,handler) || !handler) return "unbound_button";
-    uint8_t trigger=0,blocked=0;
-    if (!read(button,89,trigger) || trigger>1 || !read(button,0x130,press_handler) || press_handler)
-        return "unsupported_trigger";
-    out.press=trigger!=0;
-    int state=0,mode=0;
-    if (!read(button,kBtn_State,state) || (state!=0 && state!=1)) return "disabled";
-    if (!read(button,90,blocked) || blocked || !read(button,764,mode) || mode==1) return "blocked";
-    double wait=0,elapsed=0;
-    if (!read(button,96,wait) || !read(button,104,elapsed) ||
-        !std::isfinite(wait) || !std::isfinite(elapsed) || wait>elapsed) return "cooldown";
-    return nullptr;
+    return components::click_blocker(button,out.press);
 }
 } // namespace
 

@@ -1641,7 +1641,17 @@ constexpr uintptr_t kMap_NodeData            = 128;
 constexpr uintptr_t kMap_Marker              = 0xA0;
 constexpr uintptr_t kNode_Seed               = 0x118;
 constexpr uintptr_t kNode_Type               = 0x138;
+// Directed neighbours. The native map walk marks completed successors
+// through +0x148. The button update checks completed predecessors at +0x158.
+constexpr uintptr_t kNode_OutCount           = 0x144;
+constexpr uintptr_t kNode_OutData            = 0x148;
+constexpr uintptr_t kNode_InCount            = 0x154;
+constexpr uintptr_t kNode_InData             = 0x158;
 constexpr uintptr_t kNode_Graphics           = 0x160;
+constexpr uintptr_t kNode_Complete           = 0x168;
+constexpr uintptr_t kNode_Blocked            = 0x169;
+constexpr uintptr_t kNode_Map                = 0x170;
+constexpr uintptr_t kNode_Button             = 0x178;
 constexpr uintptr_t kMarker_Transform        = 0x48;
 constexpr uintptr_t kMarker_AtNode           = 0x50;
 constexpr uintptr_t kMarker_NextNode         = 0x58;

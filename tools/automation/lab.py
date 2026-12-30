@@ -31,7 +31,7 @@ BUILD = "P57-R1"
 STEAM_BUILD = "25143593"
 BOOT_NAMES = ("MainMenu", "SaveSelectionScreen", "House", "Map", "Battle", "Tutorial",
               "Cutscene", "PauseMenu", "YesNoPrompt", "ClassChooser", "StorageItems", "ActSelection")
-CLASS_SCENARIOS = ("classes", "launch")
+CLASS_SCENARIOS = ("classes", "launch", "turn")
 PREP_SCENARIOS = ("prep", "prep-view", *CLASS_SCENARIOS)
 CONTROL_SCENARIOS = ("home", "listen", "box", *PREP_SCENARIOS)
 PREP_ERRORS = ("outside_prep", "prep_blocked", "prep_detached", "prep_controller_unavailable",
@@ -57,6 +57,9 @@ OUTCOMES = ("picker_observed", "lab_home_observed", "loopback_listener", "connec
             "class_unavailable", "ambiguous_class", "ambiguous_prep_button", "prep_button_unavailable",
             "prep_binding_changed", "prep_changed", "focus_observed", "class_observed", "storage_observed",
             "button_unavailable", "connection_unavailable", "control_error", "reader_left",
+            "map_choice_unavailable", "map_choice_changed", "map_choice_spent", "map_entry_changed",
+            "node_entry_observed", "stale_battle_input", "wrong_battle_owner", "end_button_unavailable",
+            "battle_input_spent", "battle_receipt_changed", "end_turn_observed",
             "invalid_request", "stale_or_conflicting_id", "busy", "control_unavailable",
             "pid_mismatch", "missing_lab_key", "reply_timeout", "reply_lost", "pipe_busy")
 
@@ -241,8 +244,14 @@ def startup(history, state):
 
 
 def control(folder, pid, key, request_id, command, timeout_ms=10000, *, cat=None, run=None,
-            round=None, act=None, preference=None, job=None):
+            round=None, act=None, preference=None, job=None, selection=None):
     request = dict(id=request_id, command=command, timeout_ms=timeout_ms)
+    if selection is not None:
+        keys = {"map select": {"fingerprint", "at", "node", "type"},
+                "battle end-turn": {"ordinal", "turn", "actor", "request", "native_applies"}}
+        check(type(selection) is dict and set(selection) == keys.get(command)
+              and all(x is None for x in (cat, run, round, act, preference, job)), "invalid_selection")
+        request.update(selection)
     if cat is not None:
         request["cat"] = cat
     if job is not None:
@@ -277,6 +286,33 @@ def loopback_listener(pid, port):
             env=dict(os.environ, LAB_OWNER=str(pid), LAB_PORT=str(port)), timeout=12)
     check(p.returncode != 2, "unexpected_listener", "FAIL")
     check(p.returncode == 0, "listener_query_unavailable")
+
+
+MAP_EVIDENCE = ("observed", "unobserved", "moving", "wrong_source", "source_incomplete",
+                "bad_outgoing", "ambiguous_node", "unknown_node", "wrong_map", "bad_incoming",
+                "not_adjacent", "closed_node", "wrong_clip", "inactive")
+BUTTON_EVIDENCE = ("available", "unobserved", "unbound_button", "unsupported_trigger", "disabled",
+                   "blocked", "cooldown", "wrong_subject", "stale_subject", "invalid_bar",
+                   "ambiguous_button", "not_local")
+
+
+def combat_nodes(m):
+    """Direct selectable combat edges only. This never computes a game path."""
+    if m.get("direct_status") != "observed":
+        return []
+    rows = m.get("direct_combat")
+    check(type(rows) is list and len(rows) <= 16 and type(m.get("count")) is int
+          and type(m.get("at")) is int and 0 <= m["at"] < m["count"] <= 512,
+          "invalid_map_edges", "FAIL")
+    ids = set()
+    for row in rows:
+        check(type(row) is dict and type(row.get("index")) is int
+              and 0 <= row["index"] < m["count"] and row["index"] != m["at"] and row["index"] not in ids
+              and type(row.get("type")) is int and 5 <= row["type"] <= 8
+              and row.get("ready") is (row.get("reason") == "available")
+              and row.get("reason") in (*MAP_EVIDENCE, *BUTTON_EVIDENCE), "invalid_map_edges", "FAIL")
+        ids.add(row["index"])
+    return sorted((r["type"], r["index"]) for r in rows if r["ready"])
 
 
 class Lab:
@@ -603,6 +639,93 @@ class Lab:
             view = self.read("solo")
         raise Stop("launch_unconfirmed", "INCONCLUSIVE")
 
+    def enter_combat(self):
+        check(self.report.get("launch_checkpoint") == "Map", "need_map")
+        until = time.monotonic()+10
+        previous = None
+        while time.monotonic() < until:
+            view = self.read("solo")
+            s = view["state"]
+            check(s.get("role") == "solo" and s.get("connected") is False and s.get("switching") is False
+                  and s.get("scene") == "Map", "map_changed", "FAIL")
+            m = s["map"]
+            status = m.get("direct_status")
+            self.report["direct_status"] = status if status in MAP_EVIDENCE else "unknown"
+            choices = combat_nodes(m)
+            if status == "observed":
+                self.report["combat_buttons"] = [r["reason"] for r in m["direct_combat"]]
+            if (choices and s.get("scene_controllable") is True and m.get("marker_read") is True
+                    and m.get("observed") is True and m["next"] is None and m["selected"] is None
+                    and m["count"] == self.report["map_nodes"] and type(m["sample_ms"]) is int):
+                kind, index = choices[0]
+                params = dict(fingerprint=m["fingerprint"], at=m["at"], node=index, type=kind)
+                nodes = view["data"]["nodes"]
+                check(len(nodes) == m["count"] and nodes[index]["index"] == index
+                      and nodes[index]["type"] == kind and nodes[index]["combat"] is True,
+                      "map_node_mismatch", "FAIL")
+                if previous and previous[0] == params and previous[1] < m["sample_ms"]:
+                    self.report.update(node=index, node_type=kind, from_node=m["at"])
+                    self.dispatch("solo", "map select", selection=params)
+                    self.mark("native_node_entry")
+                    return params
+                previous = params, m["sample_ms"]
+            else:
+                previous = None
+            time.sleep(.1)
+        raise Stop("no_direct_combat_button", "INCONCLUSIVE")
+
+    def first_turn(self):
+        target = self.enter_combat()
+        previous = None
+        until = time.monotonic()+10
+        while time.monotonic() < until:
+            view = self.read("solo")
+            s = view["state"]
+            check(s.get("role") == "solo" and s.get("connected") is False and s.get("switching") is False,
+                  "unexpected_session", "FAIL")
+            b = s["battle"]
+            if s.get("scene") == "Battle" and b.get("observed") is True:
+                e = s["map"].get("last_entry_request", {})
+                check(e.get("index") == target["node"] and e.get("type") == target["type"]
+                      and e.get("fingerprint") == target["fingerprint"], "map_entry_changed", "FAIL")
+                self.report["battles"] = 1
+                check(b.get("lockstep") is False and b.get("battle_id") is None
+                      and b.get("halted") is False and b.get("diverged") is False,
+                      "unexpected_battle_mode", "FAIL")
+                if s.get("scene_controllable") is True and b.get("waiting_input") is True:
+                    p = b["input"]
+                    reason = p.get("end_turn", {}).get("reason")
+                    self.report["end_button"] = reason if reason in BUTTON_EVIDENCE else "unknown"
+                    check(p.get("owner") == "solo" and p.get("local_poll") is True,
+                          "wrong_battle_owner", "FAIL")
+                    fields = dict(ordinal=b["ordinal"], turn=b["turn"], native_applies=b["native_applies"],
+                                  actor=p["actor"], request=p["request"])
+                    check(all(type(v) is int and 0 <= v < 2**32-1 for v in fields.values())
+                          and fields["ordinal"] and fields["request"] and fields["actor"] < 254
+                          and type(p["poll_ms"]) is int, "invalid_battle_input", "FAIL")
+                    self.report["input"] = fields
+                    if (reason == "available" and p["end_turn"].get("ready") is True
+                            and previous and previous[0] == fields and previous[1] < p["poll_ms"]):
+                        self.mark("solo_input_confirmed")
+                        result = self.dispatch("solo", "battle end-turn", selection=fields)
+                        current = result["state"]["battle"]
+                        expected = dict(actor=fields["actor"], owner="solo", turn=fields["turn"],
+                                        kind="endturn", request=fields["request"],
+                                        native_index=fields["native_applies"]+1)
+                        check(current.get("ordinal") == fields["ordinal"] and current.get("lockstep") is False
+                              and current.get("last_player") == expected, "missing_solo_receipt", "INCONCLUSIVE")
+                        self.report["player_receipt"] = expected
+                        self.report["solo_battle_actions"] = 1
+                        self.mark("native_solo_end_turn")
+                        return
+                    previous = (fields, p["poll_ms"]) if reason == "available" else None
+                else:
+                    previous = None
+            else:
+                previous = None
+            time.sleep(.1)
+        raise Stop("no_solo_end_turn", "INCONCLUSIVE")
+
     def home(self):
         picker = self.act("game play")
         check(picker["state"]["scene"] == "SaveSelectionScreen", "picker_unconfirmed", "INCONCLUSIVE")
@@ -627,8 +750,10 @@ class Lab:
                 self.inspect_prep(cats)
             elif self.scenario in CLASS_SCENARIOS:
                 self.classes(cats)
-                if self.scenario == "launch":
+                if self.scenario in ("launch", "turn"):
                     self.depart()
+                    if self.scenario == "turn":
+                        self.first_turn()
         if self.scenario == "listen":
             s = self.act("session host")["state"]
             check(s["role"] == "host" and not s["connected"], "listener_not_idle", "FAIL")

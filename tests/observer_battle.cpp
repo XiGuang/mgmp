@@ -16,6 +16,7 @@ namespace fixture {
 using namespace mgmp;
 using namespace mgmp::inspect;
 void scene(const char*,bool,bool);
+void map_tag(void*,bool);
 extern void (*prep_click_in_fixture)(void*,bool);
 namespace {
 template<size_t N>
@@ -103,9 +104,13 @@ struct Board {
 Board board;
 struct Route {
     Storage<0x180> screen,marker,nodes[3];
+    Storage<0x400> button;
+    Storage<0x20> handler,graphic;
     void* pointers[3]{};
-    bool tick=false;
+    bool tick=false,bound=false,clicked=false;
+    std::string mode;
     void start() {
+        *this={};
         screen.put(kMap_NodeCount,3u);
         screen.put(kMap_NodeData,pointers);
         screen.put(kMap_Marker,marker.data);
@@ -117,6 +122,33 @@ struct Route {
         marker.put(kMarker_AtNode,pointers[0]);
         marker.put(kMarker_Selected,pointers[1]);
         tick=true;
+    }
+    void bind(const std::string& name) {
+        start();
+        bound=true;
+        mode=name;
+        marker.put(kMarker_Selected,static_cast<void*>(nullptr));
+        nodes[0].put(kNode_Map,screen.data);
+        nodes[0].put(kNode_Complete,uint8_t(name!="path-incomplete"));
+        nodes[0].put(kNode_OutData,pointers+1);
+        nodes[0].put(kNode_OutCount,name=="path-overflow"?17u:1u);
+        nodes[1].put(kNode_Map,screen.data);
+        nodes[1].put(kNode_InData,pointers+(name=="path-wrong"?2:0));
+        nodes[1].put(kNode_InCount,1u);
+        nodes[1].put(kNode_Complete,uint8_t(name=="path-complete"));
+        nodes[1].put(kNode_Blocked,uint8_t(name=="path-locked"));
+        nodes[1].put(kNode_Button,button.data);
+        nodes[1].put(kNode_Graphics,graphic.data);
+        map_tag(handler.data,name!="path-tag");
+        handler.put(8,pointers[name=="path-owner"?2:1]);
+        button.put(kBtn_ClickHandler,handler.data);
+        button.put(kBtn_Clip,name=="path-clip"?button.data:graphic.data);
+        button.put(kComp_Enabled,uint8_t(1));
+        button.put(kComp_Active,uint8_t(1));
+        button.put(kComp_Destroyed,uint8_t(name=="path-dead"));
+        button.put(kBtn_State,name=="path-disabled"?4:0);
+        button.put(89,uint8_t(name=="path-press"));
+        if (name=="path-move") marker.put(kMarker_NextNode,pointers[1]);
     }
 };
 Route route;
@@ -149,7 +181,15 @@ void apply_end(bool remote) {
 } // namespace
 
 void poll_battle_fixture() {
-    if (route.tick) map_updated(route.screen.data);
+    if (route.tick) {
+        map_updated(route.screen.data);
+        if (route.bound) {
+            if (route.mode=="path-stale") route.button.put(kBtn_State,4);
+            control::button_updated(route.button.data);
+            control::button_updated(route.button.data);
+            route.button.put(kBtn_State,route.mode=="path-disabled"?4:0);
+        }
+    }
     if (!board.poll) return;
     const uint32_t none=TA_None;
     battle_poll(board.brain.data,&none,board.remote);
@@ -167,6 +207,20 @@ void poll_battle_fixture() {
 
 bool battle_scene(const std::string& name) {
     auto& f=board;
+    if (name.rfind("path-",0)==0) {
+        f.poll=false;
+        route.bind(name);
+        scene("Map",false,false);
+        prep_click_in_fixture=[](void* b,bool press) {
+            if (route.clicked || b!=route.button.data || press!=(route.mode=="path-press")) std::abort();
+            route.clicked=true;
+            if (route.mode=="path-ignore") return;
+            route.tick=false;
+            map_updated(route.screen.data,route.pointers[route.mode=="path-other"?2:1]);
+            battle_scene("solo-end");
+        };
+        return true;
+    }
     if (name=="map" || name=="seed" || name=="wrongmarker" || name=="manynodes" ||
         name=="stationary" || name=="different") {
         f.poll=false;
