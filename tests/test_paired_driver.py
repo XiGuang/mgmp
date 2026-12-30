@@ -1,5 +1,6 @@
 """Negative checks for the paired scenario driver. No game, station, or credentials."""
 from pathlib import Path
+import tempfile
 import sys
 import unittest
 from unittest.mock import Mock
@@ -94,6 +95,19 @@ class DriverChecks(unittest.TestCase):
                 driver.call('host', 'game play')
             self.assertTrue(driver.frozen)
 
+    def test_truncated_or_inconsistent_receipt_stops_even_interactive_writes(self):
+        for broken in [None, {}, dict(ok=True, result='failed', reason='native_start_returned'),
+                       dict(ok=True, result='success', reason='a path or name', dispatched=True)]:
+            endpoint = Mock()
+            endpoint.request.return_value = broken
+            driver = paired.Driver(endpoint, {})
+            with self.assertRaisesRegex(lab.Stop, 'invalid_receipt'):
+                driver.call('guest', 'adventure launch')
+            with self.assertRaisesRegex(lab.Stop, 'writes_frozen'):
+                driver.call('host', 'adventure launch')
+            self.assertNotIn('a path or name', str(driver.events))
+            self.assertEqual(endpoint.request.call_count, 1)
+
     def test_class_selection_preserves_original_job_and_checks_result(self):
         driver = paired.Driver(Mock(), {})
         driver.selected = dict(host=[dict(cat=1, job='Hunter'), dict(cat=2, job='Colorless')])
@@ -118,6 +132,31 @@ class DriverChecks(unittest.TestCase):
         with self.assertRaisesRegex(lab.Stop, 'prep_roster_changed'):
             driver.prep_view('guest', 'ClassChooser')
         driver.call.assert_called_once_with('guest', 'prep inspect')
+
+    def test_report_counts_only_confirmed_player_actions(self):
+        driver = paired.Driver(Mock(), {})
+        driver.events = [
+            dict(side='host', command='game play', result='success', dispatched=True),
+            dict(side='host', command='session steam-host', result='success', dispatched=True),
+            dict(side='guest', command='box ready', result='success', dispatched=True,
+                 confirmation_dispatched=True),
+            dict(side='guest', command='class select', result='timeout', dispatched=True),
+            dict(side='host', command='prep focus', result='refused', dispatched=False),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            run = object.__new__(paired.Run)
+            run.report = dict(uncovered=['map', 'battle'])
+            run.out = Path(tmp)
+            run.save(driver)
+            self.assertEqual(run.report['confirmed_commands'], dict(host=2, guest=1))
+            self.assertEqual(run.report['dispatched_actions'], 4)
+            self.assertEqual(run.report['player_actions'], 3)
+            self.assertEqual(run.report['host_actions'], 1)
+            self.assertEqual(run.report['guest_actions'], 2)
+            self.assertIn('map', run.report['uncovered'])
+            driver.map_summary = dict(count=9, at=1)
+            run.save(driver)
+            self.assertEqual(run.report['uncovered'], ['battle'])
 
     def test_owner_swap_is_a_failure(self):
         chosen = dict(host=cats(1, 2), guest=cats(3, 4))

@@ -346,6 +346,10 @@ if(MGMP_TEST_PYTHON)
             "${CMAKE_CURRENT_SOURCE_DIR}/test_pair_station.py" "$<TARGET_FILE:mgmp_ctl>"
             "$<TARGET_FILE:test_ctl_observer>" "$<TARGET_FILE:test_station_rpc>" Preparation)
         set_tests_properties(test_pair_prep PROPERTIES TIMEOUT 45)
+        add_test(NAME test_pair_map COMMAND "${MGMP_TEST_PYTHON}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_pair_station.py" "$<TARGET_FILE:mgmp_ctl>"
+            "$<TARGET_FILE:test_ctl_observer>" "$<TARGET_FILE:test_station_rpc>" Journey)
+        set_tests_properties(test_pair_map PROPERTIES TIMEOUT 60)
     endif()
     add_test(NAME test_ctl_live COMMAND "${MGMP_TEST_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test_ctl_live.py" "$<TARGET_FILE:mgmp_ctl>" "$<TARGET_FILE:test_ctl_observer>")

@@ -7,6 +7,7 @@
 #include "mgmp_inspect_json.h"
 #include <bcrypt.h>
 #include <set>
+#include <charconv>
 
 namespace lab_rpc {
 namespace {
@@ -21,7 +22,8 @@ constexpr Label commands[]={
     {Kind::Play,"game play"},{Kind::LoadLab,"game load-lab"},{Kind::BoxAdd,"box add"},
     {Kind::BoxRemove,"box remove"},{Kind::Ready,"box ready"},{Kind::Propose,"route propose"},
     {Kind::Accept,"route accept"},{Kind::Prep,"prep inspect"},{Kind::PrepFocus,"prep focus"},
-    {Kind::ClassSelect,"class select"},{Kind::ClassConfirm,"class confirm"}
+    {Kind::ClassSelect,"class select"},{Kind::ClassConfirm,"class confirm"},
+    {Kind::Launch,"adventure launch"},{Kind::Map,"map inspect"}
 };
 Json clean_reason(const Json& r) {
     return label(r,"reason",{"precondition","safety_gate","missing_lab_key","invalid_request",
@@ -44,7 +46,8 @@ Json clean_reason(const Json& r) {
         "prep_button_unavailable","prep_binding_changed","prep_changed","focus_observed",
         "class_observed","storage_observed","prep_detached","prep_focus_pending","prep_roster_pending",
         "prep_roster_invalid","prep_controller_unavailable","prep_entries_unavailable",
-        "prep_tag_unreadable","prep_item_unreadable","prep_buttons_unavailable"});
+        "prep_tag_unreadable","prep_item_unreadable","prep_buttons_unavailable",
+        "multiple_starts","chapter_page_observed","native_start_returned"});
 }
 Json job(const Json& c,const char* field) {
     const auto it=c.find(field);
@@ -83,18 +86,22 @@ Json status(const Json& s) {
 }
 // The same cat may have different save keys on opposite PCs. Compare
 // per-invitation labels without exposing reusable identities or row keys.
-Json tag(const Json& row,const Group& key) {
-    if (!key[0] || !key[1] || !row.contains("identity") ||
-        !row["identity"].is_number_unsigned() || row["identity"]==0) return nullptr;
-    auto id=row["identity"].get<uint64_t>();
+Json label_bytes(const Group& key,void* bytes,ULONG size) {
+    if (!key[0] || !key[1]) return nullptr;
     BYTE digest[32]{};
     auto secret=reinterpret_cast<PUCHAR>(const_cast<uint64_t*>(key.data()));
-    if (BCryptHash(BCRYPT_HMAC_SHA256_ALG_HANDLE,secret,sizeof key,reinterpret_cast<PUCHAR>(&id),
-                   sizeof id,digest,sizeof digest)!=0) return nullptr;
+    if (BCryptHash(BCRYPT_HMAC_SHA256_ALG_HANDLE,secret,sizeof key,static_cast<PUCHAR>(bytes),
+                   size,digest,sizeof digest)!=0) return nullptr;
     std::string v;
     constexpr char digits[]="0123456789abcdef";
     for (int i=0;i<16;++i) {v+=digits[digest[i]>>4];v+=digits[digest[i]&15];}
     return v;
+}
+Json tag(const Json& row,const Group& key) {
+    if (!row.contains("identity") || !row["identity"].is_number_unsigned() || row["identity"]==0)
+        return nullptr;
+    auto id=row["identity"].get<uint64_t>();
+    return label_bytes(key,&id,sizeof id);
 }
 Json party(const Json& rows,const Group& group) {
     if (!rows.is_array() || rows.size()>4) return nullptr;
@@ -281,6 +288,60 @@ Json Station::prep(const Json& s,const Json& d) const {
     return result;
 }
 
+// Same joint-map requirements as live_check.py. Keep the game clock,
+// original run, launch hash and persistent identities on this machine.
+Json Station::shared_map(const Json& s,const Json& d) {
+    const auto& m=s.at("map");
+    if (s.at("scene")!="Map" || s.at("stage")!="adventure" || !flag(s,"connected") ||
+        !flag(s,"scene_controllable") || flag(s,"switching") || !flag(m,"observed") ||
+        !flag(m,"marker_read") || !m.at("selected").is_null() || !m.at("next").is_null() ||
+        !m.at("at").is_number_unsigned() || !m.at("count").is_number_unsigned() ||
+        m["count"]==0 || m["count"]>512 || m["at"]>=m["count"] ||
+        !m.at("sample_ms").is_number_unsigned() || !s.at("tick_ms").is_number_unsigned() ||
+        !d.contains("nodes") || !d.at("nodes").is_array() || d["nodes"].size()!=m.at("count") ||
+        !s.contains("actual") || !s.contains("peer_chapter") || s["actual"]!=s["peer_chapter"] ||
+        !s.contains("last_start") || s.at("start_callbacks")!=1 || !s["last_start"].contains("after_ms") ||
+        s["last_start"].at("sequence")!=1) return nullptr;
+    const auto sample=m["sample_ms"].get<uint64_t>(), now=s["tick_ms"].get<uint64_t>();
+    auto hash=digest(m,"fingerprint");
+    if (!sample || sample>now || now-sample>=250 || sample<map_tick_ || hash.is_null() ||
+        hash=="0000000000000000") return nullptr;
+    auto r=vote(s.at("route"));
+    auto a=r["act"].get<std::string>();
+    if (r["phase"]!="agreed" || a.empty() || a=="unknown" || r["round"].is_null() ||
+        r["preference"]=="unknown" || r["preference"]=="" ||
+        !(s["actual"]==a || s["actual"]==a+".gon" || s["actual"]=="data/maps/"+a ||
+          s["actual"]=="data/maps/"+a+".gon")) return nullptr;
+    Json material=Json::array({"map-v1",s["actual"],r["round"],a,r["preference"],hash,m["at"]});
+    for (auto field:{"run","launch_hash"}) {
+        if (!s.contains(field) || !s[field].is_string()) return nullptr;
+        const auto& raw=s[field].get_ref<const std::string&>();
+        if (raw.empty() || raw.size()>20 || raw[0]=='0') return nullptr;
+        uint64_t value=0;
+        auto n=std::from_chars(raw.data(),raw.data()+raw.size(),value);
+        if (n.ec!=std::errc{} || n.ptr!=raw.data()+raw.size() || !value) return nullptr;
+        material.push_back(raw);
+    }
+    auto group=party(d.at("party"),group_);
+    if (group.is_null() || !flag(group,"four")) return nullptr;
+    for (const auto& c:group["members"])
+        if (c.at("source")!="verified_launch" || c.at("tag").is_null()) return nullptr;
+    for (size_t i=0;i<d.at("nodes").size();++i) {
+        const auto& node=d.at("nodes").at(i);
+        const auto type=lab_digest::count(node,"type");
+        if (lab_digest::count(node,"index")!=i || type.is_null() ||
+            node.at("combat")!=(type>=5 && type<=8)) return nullptr;
+        material.push_back(type);
+    }
+    auto encoded=material.dump();
+    const auto receipt=label_bytes(group_,encoded.data(),ULONG(encoded.size()));
+    if (receipt.is_null()) return nullptr;
+    if (sample!=map_tick_) {map_tick_=sample;++map_sequence_;}
+    return {{"observed",true},{"frame",map_sequence_},{"receipt",receipt},{"party",group},
+            {"act",a},{"round",r["round"]},{"preference",r["preference"]},
+            {"count",m["count"]},{"at",m["at"]},{"fingerprint",hash}};
+}
+
 Json Station::execute(const Call& q,uint64_t deadline) {
     collect();
     if (frozen_ && !read(q.kind)) return failure(q.id,"writes_frozen");
@@ -313,6 +374,10 @@ Json Station::execute(const Call& q,uint64_t deadline) {
             result["cats"]=std::move(cats);
         }
         if (q.kind==Kind::Party) result["party"]=party(d.at("party"),group_);
+        if (q.kind==Kind::Map) {
+            const auto checkpoint=shared_map(s,d);
+            result["map"]=checkpoint.is_null()?Json{{"observed",false}}:checkpoint;
+        }
         if (q.kind==Kind::Prep) {
             auto current=prep(s,d);
             result["prep"]=current.is_null()?Json{{"observed",false}}:std::move(current);

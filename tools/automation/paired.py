@@ -27,11 +27,11 @@ else:
 check = lab.check
 SIDES = duo.SIDES
 READS = frozenset(('game status', 'diagnostic summary', 'party inspect', 'cats list',
-                   'route status', 'battle status', 'prep inspect'))
+                   'route status', 'battle status', 'prep inspect', 'map inspect'))
 WRITES = frozenset(('game play', 'game load-lab', 'box add', 'box remove', 'box ready',
                     'route propose', 'route accept', 'session steam-host', 'session steam-join',
-                    'session steam-approve', 'prep focus', 'class select', 'class confirm'))
-GOALS = ('menu', 'home', 'boxed', 'room', 'prep', 'classes')
+                    'session steam-approve', 'prep focus', 'class select', 'class confirm', 'adventure launch'))
+GOALS = ('menu', 'home', 'boxed', 'room', 'prep', 'classes', 'map')
 JOBS = ('Fighter', 'Medic', 'Hunter', 'Mage', 'Tank', 'Thief', 'Necromancer', 'Psychic',
         'Tinkerer', 'Druid', 'Butcher', 'Monk', 'Jester')
 FIRST_LAUNCHER = '632c97f89f313269860c0db6efd6ba7e7b0f67efaa7fba8a9920f8b182449570'
@@ -85,6 +85,34 @@ def verify_party(replies, selected):
               {c['tag']: c['owner'] for c in p['members']} == expected, 'party_changed', 'FAIL')
 
 
+def map_checkpoint(replies, selected, choice):
+    """Only compare fully loaded, stationary points, never partial transitions."""
+    expected = {cat['tag']: side for side in SIDES for cat in selected[side]}
+    check(len(expected) == 4, 'duplicate_selection', 'FAIL')
+    points, frames = [], []
+    if any(not replies[side]['map']['observed'] for side in SIDES):
+        return None
+    for side in SIDES:
+        s, point = replies[side]['state'], replies[side]['map']
+        check(s['role'] == side and s['connected'] and s['pair']['matched'] and s['stage'] == 'adventure'
+              and s['scene'] == 'Map' and s['controllable'] and not s['switching'] and s['starts'] == 1,
+              'invalid_map_boundary', 'FAIL')
+        check(point['act'] == choice['act'] and point['preference'] == choice['preference']
+              and ('round' not in choice or point['round'] == choice['round']), 'route_mismatch', 'FAIL')
+        p = point['party']
+        check(p['four'] and len(p['members']) == 4 and
+              {c['tag']: c['owner'] for c in p['members'] if c['source'] == 'verified_launch'} == expected,
+              'party_changed', 'FAIL')
+        check(type(point['count']) is int and type(point['at']) is int and 0 <= point['at'] < point['count'] <= 512
+              and type(point['frame']) is int and point['frame'] > 0
+              and type(point['receipt']) is str and TAG.fullmatch(point['receipt'])
+              and type(point['fingerprint']) is str and re.fullmatch('[0-9a-f]{16}', point['fingerprint']), 'invalid_map_observation', 'FAIL')
+        points.append(tuple(point[k] for k in ('count', 'at', 'act', 'round', 'fingerprint', 'receipt')))
+        frames.append(point['frame'])
+    check(points[0] == points[1], 'joint_map_mismatch', 'FAIL')
+    return points[0], frames
+
+
 class Endpoint:
     def __init__(self, cli, pid, key):
         self.cli = cli
@@ -128,6 +156,7 @@ class Driver:
         self.evidence = {}
         self.last = None
         self.selected = None
+        self.map_summary = None
 
     def mark(self, name):
         self.marks.append(name)
@@ -147,9 +176,16 @@ class Driver:
             self.save(self)
         try:
             r = self.endpoint.request(side, request)
+            check(type(r) is dict and r.get('result') in ('success', 'failed', 'timeout', 'refused')
+                  and r.get('ok') is (r['result'] == 'success')
+                  and type(r.get('reason')) is str and re.fullmatch(r'[a-z0-9_]{1,64}', r['reason'])
+                  and ('state' not in r or type(r['state']) is dict)
+                  and not r.get('replayed'), 'invalid_receipt', 'FAIL')
             event['result'] = r['result']
             event['reason'] = r['reason']
             event['dispatched'] = r.get('dispatched')
+            if write:
+                event['confirmation_dispatched'] = r.get('confirmation_dispatched') is True
             if 'state' in r:
                 self.latest[side] = r['state']
             if 'diagnostics' in r:
@@ -164,7 +200,6 @@ class Driver:
                 self.frozen = True
             if not r['ok']:
                 raise lab.Stop('rpc_' + r['reason'], 'FAIL' if r['result'] != 'refused' else 'BLOCKED')
-            check(not r.get('replayed'), 'unexpected_replay', 'FAIL')
             if write:
                 check(r.get('dispatched') is True, 'unconfirmed_dispatch', 'FAIL')
             return r
@@ -307,8 +342,55 @@ class Driver:
         for r in views.values():
             check(expected.items() <= r['route'].items(), 'route_mismatch', 'FAIL')
         self.mark('same_agreed_route')
-        if goal == 'classes':
+        if goal in ('classes', 'map'):
             self.classes()
+        if goal == 'map':
+            self.launch_and_compare(expected)
+
+    def launch_and_compare(self, expected):
+        for side in ('guest', 'host'):
+            # Stop before issuing the next input if the peer has aborted.
+            self.both()
+            r = self.call(side, 'adventure launch')
+            check(r['reason'] != 'chapter_page_observed', 'chapter_selection_required')
+            check(r['reason'] == 'native_start_returned', 'start_unconfirmed', 'INCONCLUSIVE')
+            self.mark(side+'_native_start')
+            if side == 'guest':
+                expected_guest = {c['tag'] for c in self.selected['guest']}
+
+                def guest_verified(views):
+                    # A returned callback precedes the native inventory check.
+                    # Require the host to have received the verified loadout.
+                    for role, row in views.items():
+                        s = row['state']
+                        check(s['role'] == role and s['connected'] and s['pair']['matched']
+                              and s['stage'] == 'prep', 'departure_session_changed', 'FAIL')
+                        if role == 'host':
+                            check(s['scene'] == 'StorageItems' and not s['starts'],
+                                  'host_already_departed', 'FAIL')
+                        guests = [c for c in row['party']['members'] if c['owner'] == 'guest']
+                        check(len(guests) == 2 and {c['tag'] for c in guests} == expected_guest,
+                              'party_changed', 'FAIL')
+                        if any(c['source'] != 'verified_launch' for c in guests):
+                            return False
+                    return True
+
+                self.wait('guest_loadout_received', guest_verified, 'party inspect')
+        previous = None
+        until = time.monotonic()+30
+        while time.monotonic() < until:
+            views = self.both('map inspect')
+            current = map_checkpoint(views, self.selected, expected)
+            if current and previous:
+                key, frames = current
+                check(previous[0] == key, 'map_changed_during_comparison', 'FAIL')
+                if all(a < b for a, b in zip(previous[1], frames, strict=True)):
+                    self.map_summary = dict(count=key[0], at=key[1], act=key[2], samples=2)
+                    self.mark('joint_map_verified')
+                    return
+            previous = current
+            time.sleep(.1)
+        raise lab.Stop('joint_map_unconfirmed', 'INCONCLUSIVE')
 
     def prep_view(self, side, page):
         until = time.monotonic()+5
@@ -479,10 +561,23 @@ class Run:
     def save(self, driver=None):
         if driver:
             self.report.update(checks=driver.marks, commands=driver.events, last_sample=driver.latest,
-                               writes_frozen=driver.frozen, diagnostics=driver.evidence)
+                               writes_frozen=driver.frozen, diagnostics=driver.evidence,
+                               joint_map=driver.map_summary)
             self.report['confirmed_commands'] = {
                 side: sum(e['side'] == side and e.get('dispatched') is True and e['result'] == 'success'
                           for e in driver.events) for side in SIDES}
+            # Keep RPC receipts, native confirmations and gameplay counts
+            # distinct. A failed click may have been dispatched exactly once.
+            actions = [e for e in driver.events if not e['command'].startswith('session ')]
+            for side in SIDES:
+                self.report[side+'_actions'] = sum(
+                    1+int(e.get('confirmation_dispatched') is True) for e in actions
+                    if e['side'] == side and e.get('dispatched') is True and e['result'] == 'success')
+            self.report['player_actions'] = sum(self.report[s+'_actions'] for s in SIDES)
+            self.report['dispatched_actions'] = sum(
+                1+int(e.get('confirmation_dispatched') is True) for e in actions if e.get('dispatched') is True)
+            if driver.map_summary and 'map' in self.report['uncovered']:
+                self.report['uncovered'].remove('map')
         temp = self.out / 'summary.tmp'
         temp.write_text(json.dumps(self.report, ensure_ascii=True, indent=2), encoding='ascii')
         temp.replace(self.out / 'summary.json')

@@ -91,6 +91,7 @@ rpc::Kind request_kind(control::Op op) {
         case Op::PrepFocus:return Kind::PrepFocus;
         case Op::ClassSelect:return Kind::ClassSelect;
         case Op::ClassConfirm:return Kind::ClassConfirm;
+        case Op::Launch:return Kind::Launch;
         case Op::Propose:return Kind::Propose;
         case Op::Accept:return Kind::Accept;
         default:return {};

@@ -8,12 +8,12 @@ enum class Kind : uint32_t {
     Status=1, Cats, Party, Route, Diagnostic, Battle,
     Play, LoadLab, BoxAdd, BoxRemove, Ready, Propose, Accept,
     SteamHost, SteamJoin, SteamApprove,
-    Prep, PrepFocus, ClassSelect, ClassConfirm
+    Prep, PrepFocus, ClassSelect, ClassConfirm, Launch, Map
 };
-inline bool read(Kind k) { return (k>=Kind::Status && k<=Kind::Battle) || k==Kind::Prep; }
+inline bool read(Kind k) { return (k>=Kind::Status && k<=Kind::Battle) || k==Kind::Prep || k==Kind::Map; }
 inline bool box(Kind k) { return k==Kind::BoxAdd || k==Kind::BoxRemove; }
 inline bool has_cat(Kind k) { return box(k) || k==Kind::PrepFocus || k==Kind::ClassSelect; }
-inline bool prep_op(Kind k) { return k==Kind::PrepFocus || k==Kind::ClassSelect || k==Kind::ClassConfirm; }
+inline bool prep_op(Kind k) { return k==Kind::PrepFocus || k==Kind::ClassSelect || k==Kind::ClassConfirm || k==Kind::Launch; }
 inline bool route(Kind k) { return k==Kind::Propose || k==Kind::Accept; }
 constexpr uint32_t max_response=16384;
 constexpr uint64_t max_id=(1ULL<<53)-1;
@@ -29,7 +29,8 @@ struct Call {
         if (has_cat(kind)) return cat>0 && cat<=128 && (kind==Kind::ClassSelect?lab::job_choice(act):!act);
         if (act) return false;
         return !cat && (read(kind) || kind==Kind::Play || kind==Kind::LoadLab || kind==Kind::Ready ||
-            kind==Kind::SteamHost || kind==Kind::SteamJoin || kind==Kind::SteamApprove || kind==Kind::ClassConfirm);
+            kind==Kind::SteamHost || kind==Kind::SteamJoin || kind==Kind::SteamApprove ||
+            kind==Kind::ClassConfirm || kind==Kind::Launch);
     }
     bool operator==(const Call& q) const {
         return id==q.id && kind==q.kind && timeout_ms==q.timeout_ms && cat==q.cat &&

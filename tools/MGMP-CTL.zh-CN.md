@@ -271,6 +271,8 @@ ctest --test-dir build_inspect -C Release -R test_ctl_live --output-on-failure
 
 仅在需要切换焦点时执行第二条，只有两猫均有职业才执行最后一条。确认后重新读取两端的 `StorageItems` 和名单。
 
+`adventure launch` 在两端独立调用。先检查客机原版出发是否返回，并用 `party inspect` 确认两端看到的客机成员来源均为 `verified_launch`。原版回调返回不代表装备验证通过。两端进入共同冒险后，调用 `map inspect`。只有当前帧具备本轮出发和有效静止地图证据时，`map.observed` 才为 true。每端的 `frame` 在读到新地图更新时增加，跨端无需比较帧号。对比本轮专用的 `receipt`、`fingerprint`、`count`、`at`、路线和四猫记录。
+
 ```powershell
 cmake --build build --config Release --target test_station_rpc test_ctl_observer mgmp_ctl
 ctest --test-dir build -C Release -R '^test_(station_rpc|ctl_live)$' --output-on-failure

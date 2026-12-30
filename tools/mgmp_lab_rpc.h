@@ -34,11 +34,13 @@ private:
     struct Cat {uint64_t key,identity;};
     std::vector<Cat> cats_;
     std::string run_;
+    uint64_t map_tick_=0,map_sequence_=0;
     lab_digest::History history_;
     Call last_{};
     Json receipt_,last_action_,latest_;
     Json execute(const Call&,uint64_t deadline);
     Json roster(const Json&,const Json&);
     Json prep(const Json&,const Json&) const;
+    Json shared_map(const Json&,const Json&);
 };
 } // namespace lab_rpc

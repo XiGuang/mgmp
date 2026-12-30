@@ -269,5 +269,29 @@ class Preparation(PairFixture):
             self.assertEqual(self.request(side, 154, 'prep inspect')['prep']['focus'], 2)
 
 
+class Journey(PairFixture):
+    def test_both_departures_and_map(self):
+        self.pair()
+        driver = paired.Driver(paired.Endpoint(live.CLI, self.h.pid, self.hostkey),
+                               dict(act='alley', preference='normal'))
+        driver.probe('map')
+        self.assertIn('joint_map_verified', driver.marks)
+        self.assertEqual(driver.map_summary, dict(count=3, at=0, act='alley', samples=2))
+        for side in paired.SIDES:
+            self.assertEqual(sum(e['command'] == 'adventure launch' and e['side'] == side
+                                 for e in driver.events), 1)
+            r = self.request(side, 150, 'map inspect')
+            self.assertTrue(r['map']['observed'])
+            self.assertNotIn('"sample_ms"', json.dumps(r))
+            self.assertNotIn('"launch_hash"', json.dumps(r))
+            self.assertNotIn('"tick_ms"', json.dumps(r))
+        self.drive(self.g, 'scene wrongmarker')
+        self.assertFalse(self.request('guest', 151, 'map inspect')['map']['observed'])
+        self.drive(self.g, 'scene different')
+        samples = {side: self.request(side, 152, 'map inspect') for side in paired.SIDES}
+        with self.assertRaisesRegex(lab.Stop, 'joint_map_mismatch'):
+            paired.map_checkpoint(samples, driver.selected, driver.choice)
+
+
 if __name__ == '__main__':
     unittest.main()
