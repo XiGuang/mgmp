@@ -19,12 +19,25 @@ int main(int argc,char** argv) {
         mgmp::pair::Access auth{mgmp::steam::room::kIndividual+501,{101,102},{}};
         if (mode!="--host") auth.guest={103,104};
         if (mode=="--wrong") auth.ticket[0]++;
+        Cycle cycle;
+        if (GetEnvironmentVariableA("MGMP_FIXTURE_CYCLE",nullptr,0)) {
+            cycle.started=GetTickCount64();
+            cycle.serial=7;
+            cycle.generation=1;
+            auth.expires=cycle.started+Cycle::max_age;
+            station.attach(cycle);
+        }
         station.sample(ctl::observe(pid,"snapshot"));
         if (!start(pid,auth)) return 3;
         std::cout<<"ready\n"<<std::flush;
         DWORD n=0;
+        bool announced=false;
         while (PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE),nullptr,0,nullptr,&n,nullptr) && !n) {
             if (service(pid,station)==State::Stopped) break;
+            if (cycle.released && !announced) {
+                std::cout<<"confirmed "<<cycle.target<<"\n"<<std::flush;
+                announced=true;
+            }
             Sleep(15);
         }
         return 0;

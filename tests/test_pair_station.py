@@ -114,6 +114,54 @@ class PairFixture(unittest.TestCase):
         return self.run_cli(self.h, self.hostkey, side, dict(id=n, command=command, **params), ok)
 
 
+class Cycles(PairFixture):
+    def test_opt_in_only(self):
+        self.pair()
+        self.assertEqual(self.request('guest', 1, 'station status', False)['reason'], 'continuous_mode_required')
+        self.assertEqual(self.request('host', 1, 'station prepare', False,
+                                      generation=1, serial=7)['reason'], 'continuous_mode_required')
+        self.request('guest', 2, 'station commit', False, generation=1, serial=7)
+        self.assertFalse(self.request('guest', 3, 'game status')['frozen'])
+
+    def test_two_phase_commit(self):
+        self.env['MGMP_FIXTURE_CYCLE'] = '1'
+        self.pair()
+        params = dict(generation=1, serial=8)
+        for side in ('guest', 'host'):
+            station = self.request(side, 1, 'station status')['station']
+            self.assertEqual(station['generation'], 1)
+            self.assertFalse(station['previous_clean'])
+            self.assertGreater(station['remaining_ms'], 0)
+            self.assertLessEqual(station['remaining_ms'], 5400000)
+            self.request(side, 2, 'station commit', False, **params)
+            self.request(side, 3, 'station prepare', False, generation=2, serial=8)
+            self.request(side, 4, 'station prepare', False, generation=1, serial=6)
+            self.request(side, 5, 'station prepare', False, generation=1, serial=8, path='private')
+            self.request(side, 6, 'station prepare', False, generation=1, serial=2**32)
+            r = self.request(side, 7, 'station prepare', **params)
+            self.assertTrue(r['frozen'])
+            self.assertFalse(r['dispatched'])
+            self.assertTrue(self.request(side, 7, 'station prepare', **params)['replayed'])
+            self.request(side, 8, 'station commit', False, generation=1, serial=9)
+            self.assertEqual(self.request(side, 9, 'game play', False)['reason'], 'writes_frozen')
+            self.assertIsNone(self.request(side, 10, 'diagnostic summary')['diagnostics']['last_action'])
+        self.request('guest', 11, 'station commit', **params)
+        self.assertFalse(self.request('host', 11, 'station status')['station']['committed'])
+        self.request('host', 12, 'station commit', **params)
+        # Only the test worker prints this line after the peer pulse exchange.
+        import threading
+        results = []
+        readers = [threading.Thread(target=lambda s=s: results.append(s.stdout.readline()), daemon=True)
+                   for s in (self.hs, self.gs)]
+        for t in readers:
+            t.start()
+        for t in readers:
+            t.join(4)
+        self.assertEqual(results, ['confirmed 8\n', 'confirmed 8\n'])
+        for game in (self.g, self.h):
+            self.assertEqual(self.drive(game, 'status')['plays'], 0)
+
+
 class Paired(PairFixture):
     def test_local_and_remote(self):
         # The host has already bound its deployment. Only the guest should

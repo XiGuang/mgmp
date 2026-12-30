@@ -45,8 +45,13 @@ Reply ask(Link& l,Action action,uint64_t now,Call q={},bool station=false,bool f
 Call play{1,rpc::Kind::Play},inspect{2,rpc::Kind::Status},load{3,rpc::Kind::LoadLab};
 struct Lab {
     Link h,g;
-    Lab() {
-        EXPECT(h.start(issue,host,a) && g.start(redeem,guest,b));
+    explicit Lab(bool cycle=false) {
+        Access hi=issue,gi=redeem;
+        if (cycle) {
+            hi.expires=a+5000; hi.expected_peer=guest;
+            gi.expires=b+5000; gi.expected_peer=host;
+        }
+        EXPECT(h.start(hi,host,a) && g.start(gi,guest,b));
         EXPECT(!h.start(issue,host,a+1));
         EXPECT(ask(g,Action::Remote,b,play).result==Result::Invalid);
         EXPECT(ask(h,Action::Remote,a,play).result==Result::Offline);
@@ -59,6 +64,7 @@ struct Lab {
         hello.accept(h,111,a);
         h.receive(guest,hello.bytes.data(),hello.bytes.size()-1,a);
         EXPECT(!h.peer());
+        if (cycle) {hello.accept(h,third,a+9); EXPECT(!h.peer());}
         hello.accept(h,guest,a+10);
         hello.accept(h,third,a+11);
         EXPECT(h.peer()==guest && !h.ready());
@@ -128,6 +134,76 @@ void commands() {
     EXPECT(l.g.frozen() && ask(l.g,Action::Poll,b+331,{},true).call==inspect);
     EXPECT(ask(l.h,Action::Remote,a+332,play).result==Result::Conflict);
 }
+void cycles() {
+    Lab l(true);
+    EXPECT(ask(l.h,Action::Poll,a+292,{},true).peer==guest);
+    EXPECT(ask(l.h,Action::Poll,a+293).peer==0 && ask(l.h,Action::Status,a+294).peer==0);
+    EXPECT(ask(l.g,Action::Poll,b+294,{},true).peer==host);
+    auto r=ask(l.h,Action::Local,a+295,play);
+    EXPECT(r.result==Result::Pending);
+    EXPECT(ask(l.h,Action::Poll,a+296,{},true).deadline==a+5000);
+    EXPECT(l.h.allows(1,play.kind,a+4999) && !l.h.allows(1,play.kind,a+5000));
+    l.h.advance(a+5000); EXPECT(!l.h.active());
+    auto bad=issue;
+    Link fresh;
+    bad.expires=a+max_age+1; EXPECT(!fresh.start(bad,host,a));
+    bad.expires=a; EXPECT(!fresh.start(bad,host,a));
+    bad.expires=a+10000; bad.expected_peer=host; EXPECT(!fresh.start(bad,host,a));
+    bad.expected_peer=123; EXPECT(!fresh.start(bad,host,a));
+    bad.expected_peer=guest; bad.expires=0; EXPECT(!fresh.start(bad,host,a));
+    Lab initial;
+    auto old=initial.request();
+    auto rotated=redeem;
+    rotated.ticket[0]++;
+    rotated.expected_peer=host;
+    rotated.expires=b+1000;
+    EXPECT(fresh.start(rotated,guest,b));
+    old.accept(fresh,host,b+300);
+    EXPECT(!fresh.ready() && ask(fresh,Action::Poll,b+301,{},true).peer==0);
+    EXPECT(ask(initial.h,Action::Poll,a+303,{},true).peer==0);
+    const Call begin{2,rpc::Kind::StationPrepare,10000,0,1,8};
+    initial.h.freeze();
+    EXPECT(ask(initial.h,Action::Local,a+304,begin).result==Result::Frozen);
+    Lab opt(true);
+    opt.h.freeze();
+    EXPECT(ask(opt.h,Action::Local,a+305,begin).result==Result::Pending);
+    EXPECT(ask(opt.h,Action::Poll,a+306,{},true).call==begin);
+    EXPECT(!opt.h.allows(2,begin.kind,a+307));
+    EXPECT(ask(opt.g,Action::Poll,b+308,{},true).cycle_ack==0);
+}
+void no_unilateral_restart() {
+    auto accept=[](Link& l,const Call& c,uint64_t now) {
+        EXPECT(ask(l,Action::Poll,now,{},true).call==c);
+        Envelope e;
+        e.action=Action::Complete; e.call=c; e.size=2; e.freeze=e.accept_cycle=1;
+        Reply r;
+        l.handle(e,r,now+1,true);
+        EXPECT(r.result==Result::Available);
+    };
+    const Call gc{3,rpc::Kind::StationCommit,10000,0,2,8};
+    const Call hc{7,rpc::Kind::StationCommit,10000,0,2,8};
+    for (int fault=0;fault<4;++fault) {
+        Lab t(true);
+        Call host_commit=hc;
+        if (fault==1) host_commit.act++; // different target
+        if (fault==2) host_commit.round++; // different generation
+        EXPECT(ask(t.h,Action::Remote,a+300,gc).result==Result::Pending);
+        send(t.h,guest,a+301).accept(t.g,host,b+302);
+        accept(t.g,gc,b+303);
+        send(t.g,host,b+305).accept(t.h,guest,a+308);
+        EXPECT(ask(t.h,Action::Remote,a+309,gc).result==Result::Completed);
+        EXPECT(!ask(t.g,Action::Poll,b+310,{},true).cycle_ack);
+        EXPECT(ask(t.h,Action::Local,a+312,host_commit).result==Result::Pending);
+        accept(t.h,host_commit,a+315);
+        if (fault!=3) EXPECT(ask(t.h,Action::Local,a+317,host_commit).result==Result::Completed);
+        send(t.h,guest,a+600).accept(t.g,host,b+602);
+        EXPECT(!ask(t.h,Action::Poll,a+603,{},true).cycle_ack);
+        send(t.g,host,b+605).accept(t.h,guest,a+607);
+        EXPECT(ask(t.h,Action::Poll,a+608,{},true).cycle_ack==(fault?0:hc.id));
+        EXPECT(ask(t.g,Action::Poll,b+608,{},true).cycle_ack==(fault?0:gc.id));
+        EXPECT(!ask(t.h,Action::Status,a+609).cycle_ack);
+    }
+}
 void expiry() {
     Lab l;
     auto late=l.request();
@@ -154,4 +230,4 @@ void expiry() {
     EXPECT(!m.h.active());
 }
 }
-int main() { commands();expiry(); }
+int main() { commands();expiry();cycles();no_unilateral_restart(); }

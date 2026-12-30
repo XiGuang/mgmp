@@ -64,15 +64,25 @@ State service(uint32_t pid,Station& local) {
     if (!exchange(pid,e,r,GetTickCount64()+2500)) return interrupted();
     if (r.frozen) local.stop();
     if (r.result==Result::Waiting) return State::Waiting;
+    if (auto c=local.cycle()) {
+        const auto now=GetTickCount64();
+        if (!c->active(now) || !c->bind(r.peer)) return State::Stopped;
+        if (r.cycle_ack && !c->released) {
+            if (!c->committed || c->commit_id!=r.cycle_ack || now-c->prepared>=30000) return State::Stopped;
+            c->released=now;
+        }
+    }
     if (r.result==Result::Available) return State::Paired;
     if (r.result!=Result::Pending || !r.call.valid()) return State::Stopped;
     if (GetTickCount64()>=r.deadline) {
         local.stop();
         return State::Paired;
     }
-    const auto text=local.invoke(r.call,r.deadline).dump();
+    const auto receipt=local.invoke(r.call,r.deadline);
+    const auto text=receipt.dump();
     if (text.empty() || text.size()>sizeof e.text) return State::Stopped;
     e.action=Action::Complete;
+    e.accept_cycle=r.call.kind==Kind::StationCommit && receipt.at("ok")==true;
     e.call=r.call;
     e.freeze=local.frozen();
     e.size=uint32_t(text.size());

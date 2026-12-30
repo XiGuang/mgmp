@@ -9,13 +9,15 @@
 namespace mgmp::pair {
 using Secret=std::array<uint64_t,2>;
 using rpc::Call;
-constexpr uint32_t version=1;
+constexpr uint32_t version=2;
 enum class Action : uint32_t {Start=1,Poll,Complete,Status,Local,Remote};
 enum class Result : uint32_t {Invalid,Waiting,Available,Pending,Completed,Refused,Conflict,Busy,
                               TimedOut,Offline,Frozen,Stopped};
 struct Access {
     uint64_t host=0;
     Secret ticket{},guest{};
+    // Local monotonic clock only. Zero denotes an ordinary single launch.
+    uint64_t expires=0,expected_peer=0;
     bool hosting() const {return guest==Secret{};}
 };
 struct Envelope {
@@ -26,7 +28,7 @@ struct Envelope {
     uint64_t issued=0;
     Access access{};
     Call call{};
-    uint32_t freeze=0,reserved=0;
+    uint32_t freeze=0,accept_cycle=0;
     char text[rpc::max_response]{};
 };
 struct Reply {
@@ -35,10 +37,12 @@ struct Reply {
     uint32_t size=0,frozen=0;
     Call call{};
     uint64_t deadline=0;
+    uint64_t cycle_ack=0;
+    uint64_t peer=0; // Only for polls by the verified local station. Never copied into JSON.
     char text[rpc::max_response]{};
 };
-static_assert(offsetof(Envelope,text)==136 && offsetof(Reply,text)==56);
+static_assert(offsetof(Envelope,text)==152 && offsetof(Reply,text)==72);
 inline std::wstring endpoint(uint32_t pid) {
-    return LR"(\\.\pipe\mgmp-pair-v1-)"+std::to_wstring(pid);
+    return LR"(\\.\pipe\mgmp-pair-v2-)"+std::to_wstring(pid);
 }
 } // namespace mgmp::pair

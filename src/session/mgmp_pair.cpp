@@ -24,7 +24,7 @@ struct Server {
     }
     void handle(const Envelope& e,Reply& r,uint32_t pid,uint64_t now) {
         if (!pid || e.pid!=GetCurrentProcessId() || e.schema!=version || e.freeze>1 ||
-            e.reserved || e.size>rpc::max_response ||
+            e.accept_cycle>1 || (e.accept_cycle && e.action!=Action::Complete) || e.size>rpc::max_response ||
             std::memcmp(e.key,config().control_key,sizeof e.key)) return;
         const bool trusted=pid==config().pair_station;
         if (e.action==Action::Start) {

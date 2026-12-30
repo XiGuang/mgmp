@@ -1,5 +1,6 @@
 #pragma once
 #include "mgmp_lab_rpc_wire.h"
+#include "mgmp_station_cycle.h"
 #include "mgmp_lab_digest.h"
 #include <array>
 #include <vector>
@@ -25,8 +26,11 @@ public:
     void collect();
     void stop() { frozen_=true; }
     bool frozen() const { return frozen_; }
+    void attach(Cycle& session) {cycle_=&session;}
+    Cycle* cycle() {return cycle_;}
     Json diagnostics() const;
 private:
+    Cycle* cycle_=nullptr;
     lab_trace::Tail* trace_=nullptr;
     uint32_t pid_;
     Group group_{};

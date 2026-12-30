@@ -23,7 +23,9 @@ constexpr Label commands[]={
     {Kind::BoxRemove,"box remove"},{Kind::Ready,"box ready"},{Kind::Propose,"route propose"},
     {Kind::Accept,"route accept"},{Kind::Prep,"prep inspect"},{Kind::PrepFocus,"prep focus"},
     {Kind::ClassSelect,"class select"},{Kind::ClassConfirm,"class confirm"},
-    {Kind::Launch,"adventure launch"},{Kind::Map,"map inspect"}
+    {Kind::Launch,"adventure launch"},{Kind::Map,"map inspect"},
+    {Kind::StationStatus,"station status"},{Kind::StationPrepare,"station prepare"},
+    {Kind::StationCommit,"station commit"}
 };
 Json clean_reason(const Json& r) {
     return label(r,"reason",{"precondition","safety_gate","missing_lab_key","invalid_request",
@@ -159,13 +161,14 @@ bool parse(const std::string& line,Call& out) {
         if (!r.contains("job") || !r["job"].is_string()) return false;
         q.act=mgmp::lab::job_id(r["job"].get_ref<const std::string&>());
     }
+    if (lifecycle(q.kind) && (!number("generation",q.round) || !number("serial",q.act))) return false;
     if (route(q.kind)) {
         if (!number("round",q.round) || !r.contains("act") || !r.contains("preference")) return false;
         for (q.act=1;q.act<=3 && r["act"]!=mgmp::inspect::acts[q.act];++q.act) {}
         while (q.level<4 && r["preference"]!=mgmp::inspect::levels[q.level]) ++q.level;
     }
     if (r.size()!=2u+r.contains("timeout_ms")+has_cat(q.kind)+(q.kind==Kind::ClassSelect)+
-        3u*route(q.kind) || !q.valid()) return false;
+        3u*route(q.kind)+2u*lifecycle(q.kind) || !q.valid()) return false;
     out=q;
     return true;
 }
@@ -344,9 +347,25 @@ Json Station::shared_map(const Json& s,const Json& d) {
 
 Json Station::execute(const Call& q,uint64_t deadline) {
     collect();
-    if (frozen_ && !read(q.kind)) return failure(q.id,"writes_frozen");
     auto result=Json{{"id",q.id},{"ok",true},{"result","success"},{"reason","observed"},
                      {"dispatched",false},{"replayed",false}};
+    if (q.kind==Kind::StationStatus || lifecycle(q.kind)) {
+        auto now=GetTickCount64();
+        if (!cycle_ || !cycle_->active(now) || !cycle_->peer)
+            return failure(q.id,"continuous_mode_required");
+        if (deadline && now>=deadline) return failure(q.id,"deadline","timeout");
+        auto& c=*cycle_;
+        if (lifecycle(q.kind)) {
+            if (const char* reason=c.accept(q,now)) return failure(q.id,reason);
+            stop(); // A cycle can never unfreeze the current deployment.
+            result["reason"]=c.committed?"cycle_accepted":"cycle_prepared";
+        }
+        result["station"]={{"generation",c.generation},{"serial",c.serial},
+            {"remaining_ms",Cycle::max_age-(now-c.started)},{"previous_clean",c.previous_clean},
+            {"prepared",bool(c.prepared)},{"committed",bool(c.committed)},{"target",c.target}};
+        return result;
+    }
+    if (frozen_ && !read(q.kind)) return failure(q.id,"writes_frozen");
     Json frame;
     auto until=GetTickCount64()+q.timeout_ms;
     if (deadline && until>deadline) until=deadline;
@@ -441,7 +460,7 @@ Json Station::invoke(const Call& q,uint64_t deadline) {
     receipt_["frozen"]=frozen_;
     receipt_["command"]=name(q.kind);
     if (receipt_.dump().size()>max_response) receipt_=failure(q.id,"response_too_large");
-    if (!read(q.kind) && receipt_["reason"]!="writes_frozen") {
+    if (!read(q.kind) && !lifecycle(q.kind) && receipt_["reason"]!="writes_frozen") {
         last_action_=receipt_;
         last_action_.erase("diagnostics");
     }

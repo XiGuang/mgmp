@@ -35,7 +35,7 @@ def content(source, commit, pair=False):
             present = any(marker.encode(e) in data for e in ("ascii", "utf-16-le"))
             lab.check(present == (pair and endpoint), "pair_mode_mismatch")
         if pair and endpoint:
-            lab.check("mgmp-pair-v1-".encode("utf-16-le") in data and
+            lab.check("mgmp-pair-v2-".encode("utf-16-le") in data and
                       "mgmp-control-v3-".encode("utf-16-le") in data and b"pair_station" in data,
                       "missing_pair_guard")
         files[name] = data

@@ -8,9 +8,16 @@ enum class Kind : uint32_t {
     Status=1, Cats, Party, Route, Diagnostic, Battle,
     Play, LoadLab, BoxAdd, BoxRemove, Ready, Propose, Accept,
     SteamHost, SteamJoin, SteamApprove,
-    Prep, PrepFocus, ClassSelect, ClassConfirm, Launch, Map
+    Prep, PrepFocus, ClassSelect, ClassConfirm, Launch, Map,
+    StationStatus, StationPrepare, StationCommit
 };
-inline bool read(Kind k) { return (k>=Kind::Status && k<=Kind::Battle) || k==Kind::Prep || k==Kind::Map; }
+inline bool read(Kind k) {
+    return (k>=Kind::Status && k<=Kind::Battle) || k==Kind::Prep || k==Kind::Map || k==Kind::StationStatus;
+}
+// These messages are handled by an opted-in station, never forwarded to
+// the game controller. The two words are a generation and a signed serial.
+// Serial zero requests normal shutdown with no successor.
+inline bool lifecycle(Kind k) {return k==Kind::StationPrepare || k==Kind::StationCommit;}
 inline bool box(Kind k) { return k==Kind::BoxAdd || k==Kind::BoxRemove; }
 inline bool has_cat(Kind k) { return box(k) || k==Kind::PrepFocus || k==Kind::ClassSelect; }
 inline bool prep_op(Kind k) { return k==Kind::PrepFocus || k==Kind::ClassSelect || k==Kind::ClassConfirm || k==Kind::Launch; }
@@ -23,6 +30,7 @@ struct Call {
     uint32_t timeout_ms=10000,cat=0,round=0,act=0,level=0;
     bool valid() const {
         if (!id || id>max_id || timeout_ms<250 || timeout_ms>20000) return false;
+        if (lifecycle(kind)) return round && round<UINT32_MAX && act<=INT32_MAX && !cat && !level;
         if (route(kind)) return !cat && act>=1 && act<=3 && level<4 &&
             round<UINT32_MAX && (kind!=Kind::Accept || round);
         if (round || level) return false;

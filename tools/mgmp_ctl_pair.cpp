@@ -36,7 +36,7 @@ Json fetch(const Reply& r,const Call& q,bool cached) {
         !j["dispatched"].is_boolean() || !j["replayed"].is_boolean() || !j["ok"].is_boolean() ||
         !j["reason"].is_string() || j["ok"]!=(j["result"]=="success") ||
         lab_digest::label(j,"result",{"success","failed","timeout","refused"})=="unknown" ||
-        (mgmp::rpc::read(q.kind) && j["dispatched"]==true))
+        ((mgmp::rpc::read(q.kind) || mgmp::rpc::lifecycle(q.kind)) && j["dispatched"]==true))
         return failure(q.id,"invalid_reply","failed");
     if (cached) j["replayed"]=true;
     j["frozen"]=bool(r.frozen) || lab_digest::flag(j,"frozen");
