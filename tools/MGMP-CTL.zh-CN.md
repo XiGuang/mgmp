@@ -69,6 +69,7 @@ Get-Content -Encoding UTF8 .\queries.jsonl | .\mgmp_ctl.exe --live --json --pid 
 - 角色表记录的是第 `turn` 次边界（从 0 开始），包括场景物件。移除的角色保留槽位，召唤物未纳入起始表。时间与输入轮询的 `poll_ms` 分开。仅在 `membership_read`、`present` 和 `readable` 均为真时使用角色属性。缺少位置或被动时不要填零。
 - 联机 `battle_id`、`rng_hash`、`state_hash` 和 `queue_depth` 直接复用该回合的锁步记录。只比较相同战斗、相同回合的有效测量。单端 `ordinal` 仅在本进程内计数，单机没有共同战斗 ID 或同步哈希。联机 `actions` 与 `agreements` 覆盖整个会话，`native_applies` 记录本场进到原生应用入口的动作，可能包含 AI 和被动，不能当作玩家操作数。
 - `input` 只描述游戏最近一次请求。切换节点、暂停、停止轮询或出现 HALT 时不得据此操作。技能槽来自最近一次新输入请求，`slots_read=false` 表示列表可能不全。`legal_targets=null` 表示尚未取得合法性证据，不能当作没有目标或允许任意目标。初始槽位不代表永久猫身份，`cat_id` 只在当前角色可读时提供。
+- `input.preview_status=observed` 时，`preview` 给出当前本端原版输入的 `skill` 槽、`target` 和 `direction`。同一 `request` 内悬停位置可以变化。切换到对方轮询、取消选择、归属指针不匹配或无法识别槽位时清空预览。预览不提供目标合法性、命中结果或玩家行动回执。工作站仅保留槽位和整数坐标，不传送名称或身份。
 - `last_apply` 的 `ability` 同时保留原始 `target` 和 `direction`。近战可使用自身格加方向，不能仅凭目标格推断实际命中对象。结束回合不附坐标。
 - `player_base` 记录首回合边界的累计玩家应用数，未亲历首回合时缺失。`last_player` 只在本端观察到玩家决策、网络计数和原生应用三者对应时提供。它包含本端输入请求号、归属、回合、角色和应用序号。技能还包含槽位、格子和方向。连锁或 AI 可能覆盖 `last_apply`，不会覆盖已核实的玩家回执。缺失时不要按猫的归属反推。
 - 双人战斗等待输入时，`input.end_turn` 给出原版按钮是否可用及原因。非本端轮询、未看到本轮按钮更新、角色不符、菜单歧义、按钮禁用或冷却均不可用。即使快照可用，实际操作仍须现场复核。只读查询不会点击按钮。

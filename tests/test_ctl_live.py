@@ -526,6 +526,31 @@ class LiveReader(unittest.TestCase):
         self.assertNotIn('hp', rows[0])
         self.assertTrue(rows[1]['present'])
 
+    def test_preview_changes_inside_one_request_and_never_becomes_a_decision(self):
+        p, _ = self.server('solo')
+        self.drive(p, 'scene battle')
+        first = self.query(p, 'battle actions')['data']
+        self.assertEqual(first['preview_status'], 'none')
+        self.assertIsNone(first['preview'])
+        for kind, index, y in [('attack', 0, 4), ('move', 0, 5), ('spell', 1, 4)]:
+            self.drive(p, 'scene preview-'+kind)
+            r = self.query(p, 'battle actions')
+            preview = r['data']
+            self.assertEqual(preview['request'], first['request'])
+            self.assertEqual(preview['preview_status'], 'observed')
+            self.assertEqual(preview['preview'], dict(skill=dict(kind=kind, index=index),
+                                                     target=[3, y], direction=[-1, 0]))
+            self.assertIsNone(preview['legal_targets'])
+            self.assertEqual(r['state']['battle']['native_applies'], 0)
+            self.assertNotIn('last_player', r['state']['battle'])
+        for mode, why in [('clear', 'none'), ('foreign', 'unverified_slot'), ('caster', 'unverified_slot'),
+                          ('stale', 'unreadable'), ('remote', 'not_local')]:
+            self.drive(p, 'scene preview-'+mode)
+            v = self.query(p, 'battle actions')['data']
+            self.assertIsNone(v['preview'])
+            self.assertEqual(v['preview_status'], why)
+            self.assertIsNone(v['legal_targets'])
+
     def test_battle_poll_lifetime(self):
         p, _ = self.server('solo')
         for event in ('frozen', 'stale', 'reused', 'start', 'invalid'):

@@ -166,6 +166,27 @@ class StationRPC(unittest.TestCase):
         self.assertFalse(b['roster_read'])
         self.assertIsNone(b['roster_tag'])
 
+    def test_station_strips_preview_names_and_ignores_intercepted_cursor(self):
+        p, _ = self.server('solo')
+        call = self.station(p)
+        self.drive(p, 'scene battle')
+        for i, mode in enumerate(('move', 'attack', 'spell', 'remote', 'caster', 'clear'), 1):
+            self.drive(p, 'scene preview-'+mode)
+            reply = call(i, 'battle actions')
+            self.assertFalse(reply['dispatched'])
+            b = reply['state']['battle']
+            self.assertEqual(b['native_applies'], 0)
+            view = b['input']
+            self.assertIsNone(view['legal_targets'])
+            if i <= 3:
+                self.assertEqual(view['preview_status'], 'observed')
+                self.assertEqual(view['preview'], dict(skill=dict(kind=mode, index=int(i == 3)),
+                                                       target=[3, 5 if i == 1 else 4], direction=[-1, 0]))
+            else:
+                self.assertIsNone(view['preview'])
+            self.assertNotIn('name', json.dumps(view))
+            self.assertNotIn('cat_id', view)
+
     def test_battle_end_button_is_observed_only_in_a_live_bar(self):
         p, _ = self.server('solo')
         call = self.station(p)

@@ -30,7 +30,8 @@ struct Storage {
     }
 };
 struct Board {
-    Storage<0x100> tc,component,sub,list,brain,tile,ability,definition;
+    Storage<0x100> tc,component,sub,list,tile,ability,definition,sword,spell;
+    Storage<0x400> brain;
     Storage<0x2000> holder,cat;
     Storage<0x500> actor,other;
     Storage<0x180> menu;
@@ -90,11 +91,14 @@ struct Board {
         tile.put(kTObj_Tile,3);
         tile.put(kTObj_Tile+4,4);
         actor.put(kCharAbilMove,ability.data);
-        actor.put(kCharAbilAttack,ability.data);
-        spells[1]=ability.data;
+        actor.put(kCharAbilAttack,sword.data);
+        spells[1]=spell.data;
         actor.put(kCharSpellData,spells);
         actor.put(kCharSpellCount,2u);
-        ability.put(kAbilData,definition.data);
+        for (auto* a:{&ability,&sword,&spell}) {
+            a->put(kAbilData,definition.data);
+            a->put(kAbility_Character,actor.data);
+        }
         std::memcpy(definition.data+kAbilDataName,"test",4);
         definition.put(kAbilDataName+16,uint64_t(4));
         definition.put(kAbilDataName+24,uint64_t(15));
@@ -359,6 +363,20 @@ bool battle_scene(const std::string& name) {
         a.target_x=9;
         a.target_y=1;
         battle_apply(f.tc.data,&a);
+    } else if (name.rfind("preview-",0)==0) {
+        f.remote=name=="preview-remote";
+        void* selected=f.sword.data;
+        if (name=="preview-spell") selected=f.spell.data;
+        if (name=="preview-move") selected=f.ability.data;
+        if (name=="preview-clear") selected=nullptr;
+        if (name=="preview-foreign") selected=f.other.data;
+        f.sword.put(kAbility_Character,name=="preview-caster"?f.other.data:f.actor.data);
+        f.actor.put(kChar_Brain,name=="preview-stale"?f.other.data:f.brain.data);
+        f.brain.put(kPBrain_Ability,selected);
+        f.brain.put(kPBrain_Target,3);
+        f.brain.put(kPBrain_Target+4,name=="preview-move"?5:4);
+        f.brain.put(kPBrain_Dir,-1);
+        f.brain.put(kPBrain_Dir+4,0);
     } else if (name=="nextinput") {
         ++f.link.next_turn;
         ++f.boundary.turn;

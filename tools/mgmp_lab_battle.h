@@ -111,6 +111,22 @@ inline Json input(const Json& b) {
         if (slot.is_null()) return nullptr;
         slots.push_back(slot);
     }
+    auto status=label(p,"preview_status",{"none","not_local","unreadable","unverified_slot","observed"});
+    Json preview=nullptr;
+    if (status=="observed") {
+        status="unverified_slot";
+        if (flag(p,"local_poll") && flag(p,"slots_read") && p.contains("preview") &&
+            p["preview"].contains("skill")) {
+            const auto& raw=p.at("preview");
+            auto slot=skill(raw.at("skill")),target=vector(raw,"target"),direction=vector(raw,"direction");
+            unsigned found=0;
+            for (const auto& known:slots) if (known==slot) ++found;
+            if (found==1 && !target.is_null() && !direction.is_null()) {
+                status="observed";
+                preview={{"skill",slot},{"target",target},{"direction",direction}};
+            }
+        }
+    }
     const auto bar=p.find("end_turn");
     Json end=nullptr;
     if (bar!=p.end()) {
@@ -121,7 +137,7 @@ inline Json input(const Json& b) {
     }
     return {{"actor",actor},{"owner",label(p,"owner",{"host","guest","solo"})},{"end_turn",end},
             {"local_poll",flag(p,"local_poll")},{"request",request},{"slots_read",flag(p,"slots_read")},
-            {"slots",slots},{"legal_targets",nullptr}};
+            {"slots",slots},{"preview_status",status},{"preview",preview},{"legal_targets",nullptr}};
 }
 // A paired click must refer to the owner's own, still-current player poll.
 // The wire has no free-form battle identifier. Supply it from both reads

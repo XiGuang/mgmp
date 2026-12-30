@@ -20,6 +20,11 @@ struct Skill {
     uint8_t kind=0,index=0;
     char name[96]{};
 };
+struct Preview {
+    const char* reason="unreadable";
+    AbilitySlot slot{};
+    int target[2]{},direction[2]{};
+};
 struct Poll {
     int slot=-1;
     bool waiting=false,intercepted=false,complete=false;
@@ -29,6 +34,7 @@ struct Poll {
     const char* button_blocked=nullptr;
     uint32_t count=0;
     Skill skills[3+spell_limit]{};
+    Preview preview{};
 };
 struct Apply {
     int slot=-1;
@@ -153,6 +159,28 @@ void skills(Poll& p,const void* actor) noexcept {
     if (spells && !read(actor,kCharSpellData,data)) return;
     for (uint8_t i=0;i<spells;++i) if (!add(SLOT_SPELL,i,data,i*sizeof(void*))) return;
     p.complete=true;
+}
+
+// A local preview is a cursor observation, not a legality check. Never
+// call the game's range/AOE code here: it may apply statuses or draw RNG.
+Preview preview(const Poll& p,const void* brain,const void* actor) noexcept {
+    if (p.intercepted) return {"not_local"};
+    const void *subject=nullptr,*ability=nullptr,*caster=nullptr;
+    if (!read(actor,kChar_Brain,subject) || subject!=brain ||
+        !read(brain,kPBrain_Ability,ability)) return {};
+    if (!ability) return {"none"};
+    if (!p.complete || !read(ability,kAbility_Character,caster) || caster!=actor)
+        return {"unverified_slot"};
+    const auto slot=ability_slot_of(actor,ability);
+    if (slot.kind<SLOT_MOVE || slot.kind>SLOT_SPELL || ability_from_slot(actor,slot)!=ability)
+        return {"unverified_slot"};
+    for (unsigned i=0;i<p.count;++i) {
+        if (p.skills[i].kind!=slot.kind || p.skills[i].index!=slot.index) continue;
+        Preview result{"observed",slot};
+        if (!read(brain,kPBrain_Target,result.target) || !read(brain,kPBrain_Dir,result.direction)) return {};
+        return result;
+    }
+    return {"unverified_slot"};
 }
 
 Json hex64(uint64_t v) {
@@ -289,6 +317,8 @@ void battle_poll(const void* brain,const void* result,bool intercepted) noexcept
         p.intercepted=intercepted;
         skills(p,actor);
     }
+    // The selected ability or hovered tile can change without a new request.
+    p.preview=preview(p,brain,actor);
     p.tick=now;
     if (!sample.online) sample.boundary.actors[slot].owner=Control::Solo;
 }
@@ -437,6 +467,14 @@ Json battle_snapshot(bool in_battle,bool can_play,uint64_t now) {
                 (!p.button_tick || now<p.button_tick || now-p.button_tick>max_poll_age)?"unobserved":
                 p.button_blocked;
             input["end_turn"]={{"ready",!reason},{"reason",reason?reason:"available"}};
+        }
+        const auto& cursor=p.preview;
+        input["preview_status"]=cursor.reason;
+        input["preview"]=nullptr;
+        if (cursor.slot.kind>=SLOT_MOVE && cursor.slot.kind<=SLOT_SPELL) {
+            input["preview"]={{"skill",{{"kind",labels[cursor.slot.kind]},{"index",cursor.slot.index}}},
+                              {"target",{cursor.target[0],cursor.target[1]}},
+                              {"direction",{cursor.direction[0],cursor.direction[1]}}};
         }
         if (p.uid>0) input["cat_id"]=std::to_string(p.uid);
         for (unsigned i=0;i<p.count;++i) {
