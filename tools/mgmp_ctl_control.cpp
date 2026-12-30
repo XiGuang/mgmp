@@ -13,6 +13,7 @@ constexpr const char* help=
     "One JSON object per line: positive increasing id, command, optional timeout_ms (250..20000).\n"
     "game play | game load-lab | session host | session join | session disconnect\n"
     "box add | box remove   (requires a positive integer cat from the local lab home)\n"
+    "adventure prepare (solo) | box ready (connected)\n"
     "Requires an explicitly enabled local control build and MGMP_LAB_KEY from this lab run.\n";
 
 struct Pipe {
@@ -31,6 +32,8 @@ Op parse(const std::string& name) {
     if (name=="session disconnect") return Op::Disconnect;
     if (name=="box add") return Op::BoxAdd;
     if (name=="box remove") return Op::BoxRemove;
+    if (name=="adventure prepare") return Op::Prepare;
+    if (name=="box ready") return Op::Ready;
     return {};
 }
 

@@ -30,14 +30,16 @@ BINARIES = ("mgmp_loader.exe", "mgmp_preflight.exe", "mgmp_ctl.exe", "mgmp.dll")
 BUILD = "P57-R1"
 STEAM_BUILD = "25143593"
 BOOT_NAMES = ("MainMenu", "SaveSelectionScreen", "House", "Map", "Battle", "Tutorial",
-              "Cutscene", "PauseMenu")
-CONTROL_SCENARIOS = ("home", "listen", "box")
+              "Cutscene", "PauseMenu", "YesNoPrompt", "ClassChooser", "StorageItems", "ActSelection")
+CONTROL_SCENARIOS = ("home", "listen", "box", "prep")
 OUTCOMES = ("picker_observed", "lab_home_observed", "loopback_listener", "connected",
             "box_add_observed", "box_remove_observed", "box_mismatch", "native_placement_rejected",
             "drag_in_progress", "home_unavailable", "ineligible_cat", "placement_unavailable",
             "unreadable_actor", "ambiguous_actor", "actor_unavailable", "box_unavailable",
             "unreadable_box", "box_limit", "inconsistent_location", "already_boxed",
             "room_unavailable", "not_boxed", "unknown_origin", "invalid_cat",
+            "prompt_owner", "prompt_missing", "unexpected_prompt", "prompt_roster",
+            "prep_observed", "ready_observed", "roster_or_session_changed",
             "disconnected", "deadline", "precondition", "scene_or_profile_changed", "safety_gate",
             "button_unavailable", "connection_unavailable", "control_error", "reader_left",
             "invalid_request", "stale_or_conflicting_id", "busy", "control_unavailable",
@@ -399,12 +401,18 @@ class Lab:
         result = control(folder, self.clients["solo"]["pid"], self.key, self.sequence, command, timeout_ms, cat=cat)
         record = dict(id=self.sequence, operation=command, result=result["result"],
                       reason=result.get("reason") if result.get("reason") in OUTCOMES else "unknown",
-                      dispatched=result.get("dispatched") is True)
+                      dispatched=result.get("dispatched") is True,
+                      confirmation_dispatched=result.get("confirmation_dispatched") is True)
         self.report.setdefault("operations", []).append(record)
+        if command.startswith(("game ", "box ", "adventure ")):
+            self.report["dispatched_actions"] = (self.report.get("dispatched_actions", 0)
+                                                 + int(record["dispatched"])
+                                                 + int(record["confirmation_dispatched"]))
         if not result["ok"]:
             try:
                 s = self.read("solo")["state"]
                 record["last_scene"] = s["scene"] if s["scene"] in BOOT_NAMES else "other"
+                record["attached"] = [row["name"] for row in s["scenes"] if row["name"] in BOOT_NAMES]
                 record["available"] = [row["name"] for row in s["scenes"] if row.get("controllable")
                                        and row["name"] in BOOT_NAMES]
             except (Stop, KeyError, OSError, ValueError, subprocess.SubprocessError):
@@ -412,8 +420,8 @@ class Lab:
         check(result["ok"], "command_" + result["result"],
               {"timeout": "INCONCLUSIVE", "refused": "BLOCKED"}.get(result["result"], "FAIL"))
         check(record["dispatched"] and result["replayed"] is False, "invalid_receipt", "FAIL")
-        if command.startswith(("game ", "box ")):
-            self.report["player_actions"] += 1
+        if command.startswith(("game ", "box ", "adventure ")):
+            self.report["player_actions"] += 1 + int(record["confirmation_dispatched"])
             self.report["solo_actions"] = self.report["player_actions"]
         return self.read("solo")
 
@@ -423,8 +431,10 @@ class Lab:
               and len(set(keys)) == len(keys), "need_two_eligible_residents")
         check(not home["state"].get("local", {}).get("ids"), "box_already_in_use")
         first, second = sorted(keys)[:2]
-        for action, key, expected in (("add", first, [first]), ("add", second, [first, second]),
-                                      ("remove", first, [second]), ("add", first, [first, second])):
+        moves = [("add", first, [first]), ("add", second, [first, second])]
+        if self.scenario == "box":
+            moves.extend([("remove", first, [second]), ("add", first, [first, second])])
+        for action, key, expected in moves:
             view = self.act("box " + action, cat=key)
             state = view["state"]
             check(state["scene"] == "House" and state["role"] == "solo" and
@@ -439,7 +449,7 @@ class Lab:
                        not c.get("unavailable")} == set(expected), "box_roster_mismatch", "FAIL")
             self.report.setdefault("box_counts", []).append(len(observed))
         self.report["box_observed"] = True
-        self.mark("native_box_roundtrip")
+        self.mark("native_box_roundtrip" if self.scenario == "box" else "native_box_pair")
 
     def home(self):
         picker = self.act("game play")
@@ -452,8 +462,15 @@ class Lab:
         self.report["eligible_cats"] = len(r["data"]["cats"])
         self.report["box_observed"] = "ids" in s.get("local", {})
         self.mark("verified_lab_home")
-        if self.scenario == "box":
+        if self.scenario in ("box", "prep"):
             self.box(r)
+        if self.scenario == "prep":
+            s = self.act("adventure prepare")["state"]
+            check(s["scene"] in ("ClassChooser", "StorageItems", "ActSelection")
+                  and s["scene_controllable"] and s["role"] == "solo" and not s["connected"]
+                  and not s["switching"], "prep_unconfirmed", "INCONCLUSIVE")
+            self.report["prep_scene"] = s["scene"]
+            self.mark("native_prep_page")
         if self.scenario == "listen":
             s = self.act("session host")["state"]
             check(s["role"] == "host" and not s["connected"], "listener_not_idle", "FAIL")

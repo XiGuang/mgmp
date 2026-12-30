@@ -124,6 +124,28 @@ class LabTests(unittest.TestCase):
             for hidden in ("92845", "63274", run.key):
                 self.assertNotIn(hidden, json.dumps(run.report))
 
+    def test_prep_stops_on_missing_or_blocked_page(self):
+        run = object.__new__(lab.Lab)
+        run.scenario = "prep"
+        run.report = dict(checks=[])
+        house = dict(scene="House", role="solo", connected=False, switching=False,
+                     home_source="last_lab_save", scene_controllable=True)
+        def frame(*ids):
+            return dict(state=dict(house, local=dict(ids=list(ids))),
+                        data=dict(cats=[dict(id=i) for i in (1, 2)],
+                                  party=[dict(id=i, owner="solo") for i in ids]))
+        for scene, enabled in (("House", True), ("ClassChooser", False), ("ClassChooser", True)):
+            frames = [dict(state=dict(scene="SaveSelectionScreen")), frame(), frame(1), frame(1, 2),
+                      dict(state=dict(house, scene=scene, scene_controllable=enabled))]
+            with patch.object(run, "act", side_effect=frames) as act:
+                if scene == "ClassChooser" and enabled:
+                    run.home()
+                    self.assertEqual(run.report["prep_scene"], "ClassChooser")
+                else:
+                    with self.assertRaisesRegex(lab.Stop, "prep_unconfirmed"):
+                        run.home()
+                self.assertEqual(act.call_count, 5)
+
     def test_positive_preflight_only(self):
         good = b"LAB     12345678\nVERIFIED   4 files"
         lab.verify_preflight(0, good)

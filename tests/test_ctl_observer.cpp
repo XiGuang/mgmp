@@ -3,6 +3,7 @@
 #include "mgmp_house_internal.h"
 #include "mgmp_control.h"
 #include "mgmp_resolve.h"
+#include "mgmp_leave.h"
 #include <cstring>
 namespace fixture {
 using namespace mgmp;
@@ -18,6 +19,23 @@ void* boxes[]={box_data};
 void* rooms[]={&room};
 void* slots[4]{};
 void* cats[]={actors[0],actors[1]};
+uint8_t prompt[0x98]{},callback[0x20]{};
+uint8_t handler[16]{};
+uint8_t panel[kPanel_Renderer+8]{},renderer[kRenderer_Graphics+8]{},clip[10]{};
+uint64_t selected[]={1,2};
+// Construct just the MSVC x64 RTTI records consumed by rtti_class_name.
+struct Tag {
+    uint32_t pad=0,locator[6]={1,0,0,28,0,4};
+    uint8_t prefix[16]{};
+    char raw[256]{};
+    const void* address=locator;
+    const void* vt=nullptr;
+    void attach(void* obj,const char* name) {
+        strcpy_s(raw,name);
+        const auto ptr=&vt;
+        std::memcpy(obj,&ptr,sizeof(ptr));
+    }
+} prompt_tag,callback_tag,handler_tag;
 template<class T>
 void put(void* where,size_t offset,T value) {
     std::memcpy(static_cast<uint8_t*>(where)+offset,&value,sizeof(value));
@@ -55,6 +73,34 @@ void init_box_fixture(const std::string& profile) {
 void tick_box_fixture() {
     control::house_click_updated(manager);
     control::house_click_updated(manager);
+}
+bool prompt_playing() {return (clip[9]&2)!=0;}
+void prompt_button(void* button,const std::string& profile) {
+    const void* scene=nullptr;
+    leave_find_scene("YesNoPrompt",&scene,nullptr);
+    put(button,kComp_Scene,scene);
+    handler_tag.attach(handler,profile=="control-prompt-no"?
+        ".?AV?$_Func_impl_no_alloc@V<lambda_2>@?1??init@YesNoPrompt@glaiel@@XX":
+        ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?1??init@YesNoPrompt@glaiel@@XX");
+    put(button,240,handler);
+    put(handler,8,prompt);
+    put(prompt,0x40,panel);
+    put(panel,kPanel_Renderer,renderer);
+    put(renderer,kRenderer_Graphics,clip);
+    clip[9]=profile=="control-prompt-playing"?2:0;
+    if (profile=="control-prompt-intro") {
+        static unsigned frames=0;
+        clip[9]=++frames<6?2:0;
+    }
+    if (profile=="control-prompt-delay") put(button,96,3.0);
+    put(prompt,kComp_Scene,scene);
+    prompt_tag.attach(prompt,".?AVYesNoPrompt@glaiel@@");
+    callback_tag.attach(callback,profile=="control-prompt-wrong"?".?AVNotDeparture@glaiel@@":
+        ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?1??depart@ButchBox@glaiel@@QEAA_NXZ@X$$V@std@@");
+    put(prompt,0x90,callback);
+    put(callback,0x14,2u);
+    if (profile=="control-prompt-roster") selected[1]=3;
+    put(callback,0x18,selected);
 }
 } // namespace fixture
 namespace mgmp {

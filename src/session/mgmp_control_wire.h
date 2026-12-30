@@ -5,10 +5,11 @@
 #include <string>
 
 namespace mgmp::control {
-enum class Op : uint32_t { Play=1, LoadLab, Host, Join, Disconnect, BoxAdd, BoxRemove };
+enum class Op : uint32_t { Play=1, LoadLab, Host, Join, Disconnect, BoxAdd, BoxRemove, Prepare, Ready };
 inline bool box_op(Op op) { return op==Op::BoxAdd || op==Op::BoxRemove; }
+inline bool depart_op(Op op) { return op==Op::Prepare || op==Op::Ready; }
 inline bool allowed(Op op,uint64_t cat) {
-    return op>=Op::Play && op<=Op::BoxRemove && (box_op(op)?cat>0 && cat<=INT64_MAX:cat==0);
+    return op>=Op::Play && op<=Op::Ready && (box_op(op)?cat>0 && cat<=INT64_MAX:cat==0);
 }
 inline std::wstring endpoint(uint32_t pid) {
     return LR"(\\.\pipe\mgmp-control-v2-)"+std::to_wstring(pid);

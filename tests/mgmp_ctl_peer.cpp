@@ -35,6 +35,9 @@ bool battle_scene(const std::string&);
 void poll_battle_fixture();
 void init_box_fixture(const std::string&);
 void tick_box_fixture();
+void prompt_button(void*,const std::string&);
+bool prompt_playing();
+void show_scene(const char*,bool,bool,const char*,bool);
 extern const char* expected_button;
 void title_overlay(bool,bool);
 #endif
@@ -84,8 +87,9 @@ struct Sim {
     bool started=false;
     std::string actual;
 #ifdef MGMP_OBSERVER_FIXTURE
-    enum class UI { None, Menu, Picker, House } page=UI::None;
-    bool disabled_play=false;
+    enum class UI { None, Menu, Picker, House, Prompt, Classes } page=UI::None;
+    std::string popup;
+    bool disabled_play=false,disabled_depart=false;
     inline static unsigned plays=0,loads=0;
     void control_tick() {
         control::tick();
@@ -114,6 +118,49 @@ struct Sim {
             });
         } else if (page==UI::House) {
             tick_box_fixture();
+            uint64_t ids[4]{};
+            size_t count=0;
+            CHECK(inspect_solo_box(ids,count));
+            if (session_ready() && trip().stage()==Stage::Local && !box().together() && count)
+                CHECK(local_box(ids,count));
+            uint8_t button[kBtn_State+sizeof(int)]{};
+            const std::string label="Depart_Sign";
+            std::memcpy(button+kBtn_Name,&label,sizeof(label));
+            if (disabled_depart) std::memcpy(button+kBtn_State,&kBtnState_Disabled,sizeof(int));
+            expected_button="Depart_Sign";
+            control::button_updated(button);
+            control::button_updated(button);
+            if (!expected_button) {
+                CHECK(count==2);
+                if (session_ready()) {
+                    HousePrepMsg pm{};
+                    pm.count=2;
+                    for (size_t i=0;i<count;++i) pm.cats[i].cat_id=ids[i];
+                    CHECK(native_depart(pm));
+                } else if (!popup.empty()) {
+                    page=UI::Prompt;
+                    show_scene("House",true,false,"YesNoPrompt",false);
+                } else in_classes=true;
+            }
+            expected_button=nullptr;
+            if (in_classes) {
+                page=UI::Classes;
+                scene("ClassChooser",false,false);
+            }
+        } else if (page==UI::Prompt) {
+            uint8_t button[768]{};
+            prompt_button(button,popup);
+            const std::string label=popup=="control-prompt-no"?"yes":"unnamed";
+            std::memcpy(button+kBtn_Name,&label,sizeof(label));
+            expected_button=label.c_str();
+            control::button_updated(button);
+            control::button_updated(button);
+            CHECK(expected_button || !prompt_playing());
+            if (!expected_button) {
+                page=UI::Classes;
+                scene("ClassChooser",false,false);
+            }
+            expected_button=nullptr;
         }
     }
 #endif
@@ -147,6 +194,8 @@ struct Sim {
             debug["control_key"]=key;
             debug["desync_halt"]=profile!="control-nohalt";
             disabled_play=profile=="control-disabled";
+            disabled_depart=profile=="control-no-depart";
+            if (profile.rfind("control-prompt",0)==0) popup=profile;
         }
         std::ofstream(root/"mgmp.json")<<cfg.dump();
 #else

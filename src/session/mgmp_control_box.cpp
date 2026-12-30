@@ -7,7 +7,9 @@
 #include "mgmp_leave.h"
 #include "mgmp_mem.h"
 #include "mgmp_resolve.h"
+#include "mgmp_rtti.h"
 #include <algorithm>
+#include <cstring>
 
 namespace mgmp::control {
 namespace {
@@ -146,5 +148,54 @@ bool observed_placement(Op op,uint64_t cat,uint64_t other) {
         return false;
     return (op!=Op::BoxAdd || std::count(ids,ids+count,cat)==1) &&
            (!other || std::count(ids,ids+count,other)==1);
+}
+
+// The clip registered as "yes" need not set Button::name. The first
+// YesNoPrompt::init callback belongs to that clip, the second to "no".
+// Button::Click reads the std::function target at +240. Wait for the same
+// enabled state / cooldown that the original non-forced click tests.
+bool prompt_yes_button(void* button) {
+    const void *handler=nullptr,*prompt=nullptr,*panel=nullptr,*renderer=nullptr,*clip=nullptr;
+    char type[256]{};
+    uint8_t blocked=1,flags=0;
+    int mode=1;
+    double wait=0,elapsed=0;
+    constexpr char yes[]=".?AV?$_Func_impl_no_alloc@V<lambda_1>@?1??init@YesNoPrompt@glaiel@@";
+    return read(button,240,handler) && handler &&
+        !strncmp(rtti_class_name(handler,type,sizeof(type)),yes,sizeof(yes)-1) &&
+        read(handler,8,prompt) && read(prompt,0x40,panel) && read(panel,kPanel_Renderer,renderer) &&
+        read(renderer,kRenderer_Graphics,clip) && read(clip,9,flags) && !(flags&2) &&
+        // The prompt discards input while its root MovieClip is playing.
+        // Wait for the game to stop it. Do not send a speculative second click.
+        read(button,90,blocked) && !blocked &&
+        read(button,89,blocked) && !blocked && read(button,764,mode) && mode!=1 &&
+        read(button,96,wait) && read(button,104,elapsed) && wait<=elapsed;
+}
+
+// 1.1.21239 YesNoPrompt.
+// The prompt owns the original yes callback at +0x58. Its MSVC std::function
+// target must be the particular ButchBox::depart closure and carry exactly
+// the participating residents. Never invoke the closure or a generic yes.
+const char* departure_prompt(void* button,uint64_t a,uint64_t b) {
+    const void *scene=nullptr,*owner=nullptr,*handler=nullptr,*prompt=nullptr;
+    bool suspended=true;
+    if (!leave_find_scene("YesNoPrompt",&scene,&suspended) || !scene || suspended ||
+        !read(button,kComp_Scene,owner) || owner!=scene) return "prompt_owner";
+    if (!prompt_yes_button(button) || !read(button,240,handler) ||
+        !read(handler,8,prompt) || !prompt) return "prompt_missing";
+    char type[192]{};
+    const void* callback=nullptr;
+    if (strcmp(rtti_class_name(prompt,type,sizeof(type)),"glaiel::YesNoPrompt") ||
+        !read(prompt,kComp_Scene,owner) || owner!=scene ||
+        !read(prompt,0x58+0x38,callback) || !callback ||
+        strcmp(rtti_class_name(callback,type,sizeof(type)),
+               ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?1??depart@ButchBox@glaiel@@QEAA_NXZ@X$$V@std@@"))
+        return "unexpected_prompt";
+    const void* data=nullptr;
+    uint64_t ids[2]{};
+    uint32_t n=0;
+    if (!read(callback,0x14,n) || n!=2 || !read(callback,0x18,data) || !read(data,0,ids) ||
+        !((ids[0]==a && ids[1]==b) || (ids[0]==b && ids[1]==a))) return "prompt_roster";
+    return nullptr;
 }
 } // namespace mgmp::control

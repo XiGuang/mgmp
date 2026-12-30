@@ -141,14 +141,14 @@ Json snapshot() {
     out["scenes"]=visible(attached);
     bool house=false,battle=false;
     for (const auto& a:attached) if (a.name=="Battle") battle=true;
-    for (const char* name:{"Inventory","ActSelection","StorageItems","ClassChooser","WorldEvent",
+    for (const char* name:{"YesNoPrompt","Inventory","ActSelection","StorageItems","ClassChooser","WorldEvent",
                            "Shop","NPCOffice","Battle","Map","House","SaveSelectionScreen","MainMenu"}) {
         if (std::any_of(attached.begin(),attached.end(),[=](const Scene& s){
             return s.controllable && s.name==name;
         })) {out["scene"]=name;break;}
     }
     out["scene_controllable"]=out["scene"]!="unknown";
-    for (const char* name:{"PauseMenu","Inventory","ActSelection","StorageItems","ClassChooser",
+    for (const char* name:{"YesNoPrompt","PauseMenu","Inventory","ActSelection","StorageItems","ClassChooser",
                            "WorldEvent","Shop","NPCOffice","Battle","Map","House","Cutscene","Tutorial",
                            "SaveSelectionScreen","MainMenu"}) {
         if (std::none_of(attached.begin(),attached.end(),[=](const Scene& s){

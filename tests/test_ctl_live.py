@@ -240,6 +240,77 @@ class LiveReader(unittest.TestCase):
                 self.assertEqual(result['reason'], reason)
                 self.assertEqual(result['dispatched'], dispatched)
 
+    def pack(self, p):
+        self.control(p, 1, 'game play')
+        self.control(p, 2, 'game load-lab')
+        self.control(p, 3, 'box add', cat=1)
+        self.control(p, 4, 'box add', cat=2)
+
+    def test_control_adventure_preparation(self):
+        p, _ = self.server('control')
+        self.control(p, 1, 'game play')
+        self.control(p, 2, 'game load-lab')
+        self.control(p, 3, 'box add', cat=1)
+        self.control(p, 4, 'adventure prepare', 'refused')
+        self.control(p, 5, 'box add', cat=2)
+        self.control(p, 6, 'box ready', 'refused')
+        self.assertEqual(self.control(p, 7, 'adventure prepare')['reason'], 'prep_observed')
+        self.assertTrue(self.control(p, 7, 'adventure prepare')['replayed'])
+        self.assertEqual(self.query(p, 'status')['state']['scene'], 'ClassChooser')
+        self.control(p, 8, 'adventure prepare', 'refused')
+        self.control(p, 9, 'box remove', 'refused', cat=2)
+        blocked, _ = self.server('control-no-depart')
+        self.pack(blocked)
+        r = self.control(blocked, 5, 'adventure prepare', 'timeout', timeout_ms=300)
+        self.assertFalse(r['dispatched'])
+        self.assertEqual(self.query(blocked, 'status')['state']['scene'], 'House')
+
+    def test_control_departure_confirms_only_matching_roster_and_callback(self):
+        for profile, expected in [('control-prompt', 'prep_observed'),
+                                  ('control-prompt-intro', 'prep_observed'),
+                                  ('control-prompt-wrong', 'unexpected_prompt'),
+                                  ('control-prompt-roster', 'prompt_roster')]:
+            with self.subTest(profile=profile):
+                p, _ = self.server(profile)
+                self.pack(p)
+                ok = expected == 'prep_observed'
+                r = self.control(p, 5, 'adventure prepare', 'success' if ok else 'failed', timeout_ms=1500)
+                self.assertEqual(r['reason'], expected)
+                self.assertTrue(r['dispatched'])
+                self.assertEqual(r['confirmation_dispatched'], ok)
+                self.assertEqual(self.query(p, 'status')['state']['scene'],
+                                 'ClassChooser' if ok else 'YesNoPrompt')
+
+        for profile in ('control-prompt-no', 'control-prompt-delay', 'control-prompt-playing'):
+            p, _ = self.server(profile)
+            self.pack(p)
+            r = self.control(p, 5, 'adventure prepare', 'timeout', timeout_ms=400)
+            self.assertFalse(r['confirmation_dispatched'])
+
+    def control_ready_pair(self):
+        h, port = self.server('control')
+        g, _ = self.server('control', port)
+        for p in (h, g):
+            self.pack(p)
+        self.control(h, 5, 'session host')
+        self.control(h, 6, 'box ready', 'refused')
+        self.control(g, 5, 'session join')
+        for p in (h, g):
+            self.wait(p, lambda s: s['stage'] == 'home' and len(s['remote']['ids']) == 2)
+        self.control(g, 6, 'adventure prepare', 'refused')
+        self.assertEqual(self.control(h, 7, 'box ready')['reason'], 'ready_observed')
+        self.wait(g, lambda s: s['remote']['ready'])
+        self.control(h, 8, 'box ready', 'refused')
+        self.assertEqual(self.control(g, 7, 'box ready')['reason'], 'ready_observed')
+        return h, g
+
+    def test_control_box_ready_over_loopback(self):
+        for p in self.control_ready_pair():
+            self.wait(p, lambda s: s['stage'] == 'route' and s['route']['phase'] == 'editing')
+            s = self.query(p, 'snapshot')['state']
+            self.assertTrue(s['connected'] and s['remote']['ready'] and s['local']['ready'])
+            self.assertEqual(len(self.query(p, 'party inspect')['data']), 4)
+
     def test_control_real_loopback_fixture(self):
         h, port = self.server('control')
         g, _ = self.server('control', port)

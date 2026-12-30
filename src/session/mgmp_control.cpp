@@ -10,6 +10,8 @@
 #include "mgmp_inspect.h"
 #include "mgmp_mem.h"
 #include "mgmp_hooks.h"
+#include "mgmp_house.h"
+#include "mgmp_leave.h"
 #include "mgmp_resolve.h"
 #include "mgmp_session.h"
 #include "mgmp_continuity.h"
@@ -31,7 +33,7 @@ bool enabled() noexcept {
         c.net_port>=1024 && !strcmp(c.net_addr,"127.0.0.1");
 }
 
-enum class Page { Other, Menu, Picker, Home };
+enum class Page { Other, Menu, Picker, Home, Prep, Prompt };
 Page page() {
     if (savefile_switching() || continuity::blocks_input() || continuity::block_gameplay() ||
         lockstep_halted() || steam::active()) return Page::Other;
@@ -39,11 +41,11 @@ Page page() {
     for (const auto& s:inspect::scenes()) {
         if (!s.controllable) continue;
         const auto& n=s.name;
-        if (n=="Inventory" || n=="ActSelection" || n=="ClassChooser" ||
-            n=="StorageItems" || n=="Map" || n=="Battle" || n=="Shop" || n=="WorldEvent" ||
+        if (n=="Inventory" || n=="Map" || n=="Battle" || n=="Shop" || n=="WorldEvent" ||
             n=="NPCOffice") return Page::Other;
-        Page found=n=="MainMenu"?Page::Menu:n=="SaveSelectionScreen"?Page::Picker:
-                   n=="House"?Page::Home:Page::Other;
+        Page found=n=="YesNoPrompt"?Page::Prompt:n=="MainMenu"?Page::Menu:n=="SaveSelectionScreen"?Page::Picker:
+                   n=="House"?Page::Home:(n=="ClassChooser" || n=="StorageItems" ||
+                   n=="ActSelection")?Page::Prep:Page::Other;
         if (found==Page::Other) continue;
         if (p!=Page::Other) return Page::Other;
         p=found;
@@ -59,11 +61,34 @@ bool redirect_ready() {
     return hooks_is_live(T_SaveSlotClick) && hooks_is_live(T_SaveSelUpdate) &&
            hooks_is_live(T_MewDirectorInit);
 }
+struct Departure {
+    uint64_t a=0,b=0,run=0,roster=0;
+    bool operator==(const Departure& d) const {
+        return a==d.a && b==d.b && run==d.run && roster==d.roster;
+    }
+};
+bool departure(Op op,Departure& out,bool prompt=false) {
+    uint64_t keys[4]{};
+    size_t n=0;
+    if (!hooks_is_live(T_GoOnAdventure) || !hooks_is_live(T_ButtonUpdate) ||
+        (!prompt && !house_box_home()) || !inspect_solo_box(keys,n) || n!=2 ||
+        !keys[0] || !keys[1] || keys[0]==keys[1]) return false;
+    out={keys[0],keys[1]};
+    if (op==Op::Prepare) return solo() && (prompt || savefile_local_ready()) && inspect_solo_home();
+    if (op!=Op::Ready || !session_native_box() || !session_ready() || net_peer_count()!=2 ||
+        expedition::trip().stage()!=expedition::Stage::Local) return false;
+    const auto& box=expedition::box();
+    out.run=expedition::trip().id();
+    out.roster=box.fingerprint();
+    return out.run && out.roster && !box.local().ready && !box.together() &&
+           box.local().cats[0].key==keys[0] && box.local().cats[1].key==keys[1];
+}
 bool permitted(Op op) {
     if (!enabled() || !redirect_ready() || session_request_pending()) return false;
     if (op==Op::Play || op==Op::LoadLab)
         return solo() && !savefile_local_selected() && page()==(op==Op::Play?Page::Menu:Page::Picker);
     if (page()!=Page::Home) return false;
+    if (depart_op(op)) return !leave_scene_attached("YesNoPrompt");
     if (box_op(op))
         return solo() && savefile_local_ready() && inspect_solo_home() &&
                hooks_is_live(T_HouseCatClickUpd) && hooks_is_live(T_ButchBoxPlace) &&
@@ -78,13 +103,15 @@ struct Result {
     uint64_t id=0,deadline=0;
     Op op{};
     uint64_t cat=0,other=0;
-    bool dispatched=false;
+    Departure departure{};
+    bool dispatched=false,confirmed=false;
     const char* status=nullptr;
     const char* reason=nullptr;
     void finish(const char* value,const char* why) noexcept {status=value;reason=why;}
 };
 Result latest;
 std::atomic<Op> armed{};
+std::atomic<bool> pending_prompt{};
 SRWLOCK mutex=SRWLOCK_INIT;
 struct Lock {
     Lock() { AcquireSRWLockExclusive(&mutex); }
@@ -95,6 +122,7 @@ void finish(const char* status,const char* reason) noexcept {
     Lock lock;
     if (!latest.id || latest.status) return;
     armed.store(Op{});
+    pending_prompt.store(false);
     latest.finish(status,reason);
 }
 
@@ -102,22 +130,44 @@ void finish(const char* status,const char* reason) noexcept {
 bool claim(Op op,uint64_t id=0,uint64_t other=0) noexcept {
     if (armed.load()!=op) return false;
     bool valid=false;
-    try { valid=permitted(op); } catch (...) {}
+    Departure d;
+    try { valid=permitted(op) && (!depart_op(op) || departure(op,d)); } catch (...) {}
     Lock lock;
     if (armed.load()!=op || latest.status || latest.dispatched || (id && latest.id!=id)) return false;
     armed.store(Op{});
     if (GetTickCount64()>=latest.deadline) latest.finish("timeout","deadline");
-    else if (!valid) latest.finish("refused","scene_or_profile_changed");
+    else if (!valid || (depart_op(op) && !(d==latest.departure)))
+        latest.finish("refused","scene_or_profile_changed");
     else {latest.dispatched=true;latest.other=other;}
     return latest.dispatched;
 }
 
+void confirm_departure(void* button,void(*click)(void*,bool)) {
+    Result r;
+    {Lock lock;r=latest;}
+    if (r.status || !r.dispatched || !depart_op(r.op) || r.confirmed || page()!=Page::Prompt) return;
+    Departure current;
+    if (!enabled() || !redirect_ready() || session_request_pending() ||
+        !departure(r.op,current,true) || !(current==r.departure))
+        return finish("failed","roster_or_session_changed");
+    if (auto why=departure_prompt(button,current.a,current.b)) return finish("failed",why);
+    {
+        Lock lock;
+        if (latest.id!=r.id || latest.status || !pending_prompt.exchange(false)) return;
+        if (GetTickCount64()>=r.deadline) return latest.finish("timeout","deadline");
+        latest.confirmed=true;
+    }
+    click(button,false);
+}
+
 void start(Op op) {
-    if (!permitted(op)) return finish("refused","precondition");
+    Departure d;
+    if (!permitted(op) || (depart_op(op) && !departure(op,d))) return finish("refused","precondition");
     {
         Lock lock;
         if (GetTickCount64()>=latest.deadline) return latest.finish("timeout","deadline");
-        if (op==Op::Play || op==Op::LoadLab || box_op(op)) {
+        if (op==Op::Play || op==Op::LoadLab || box_op(op) || depart_op(op)) {
+            latest.departure=d;
             armed.store(op);
             return;
         }
@@ -137,6 +187,17 @@ void advance() {
         return finish("failed","safety_gate");
     if (!r.dispatched) return;
     switch (r.op) {
+        case Op::Prepare:
+            if (!solo()) finish("failed","scene_or_profile_changed");
+            else if (page()==Page::Prep) finish("success","prep_observed");
+            break;
+        case Op::Ready:
+            if (!session_ready() || !session_native_box() ||
+                expedition::trip().id()!=r.departure.run ||
+                expedition::box().fingerprint()!=r.departure.roster)
+                finish("failed","roster_or_session_changed");
+            else if (expedition::box().local().ready) finish("success","ready_observed");
+            break;
         case Op::BoxAdd:
         case Op::BoxRemove:
             if (!permitted(r.op)) finish("failed","scene_or_profile_changed");
@@ -177,6 +238,8 @@ struct Server {
             if (!latest.dispatched && !latest.status) {
                 armed.store(Op{});
                 latest.finish("refused","reader_left");
+            } else if (!latest.status && pending_prompt.exchange(false)) {
+                latest.finish("failed","reader_left");
             }
         }
         if (pipe!=INVALID_HANDLE_VALUE) DisconnectNamedPipe(pipe);
@@ -186,9 +249,9 @@ struct Server {
     void reply(const Result& r) {
         char data[max_reply]{};
         int n=std::snprintf(data,sizeof(data),
-            R"({"id":%llu,"ok":%s,"result":"%s","reason":"%s","dispatched":%s,"replayed":%s})",
+            R"({"id":%llu,"ok":%s,"result":"%s","reason":"%s","dispatched":%s,"replayed":%s,"confirmation_dispatched":%s})",
             static_cast<unsigned long long>(r.id),!strcmp(r.status,"success")?"true":"false",
-            r.status,r.reason,r.dispatched?"true":"false",replayed?"true":"false");
+            r.status,r.reason,r.dispatched?"true":"false",replayed?"true":"false",r.confirmed?"true":"false");
         DWORD sent=0;
         if (n<=0 || n>=int(sizeof(data)) || !WriteFile(pipe,data,DWORD(n),&sent,nullptr) || sent!=DWORD(n))
             return close();
@@ -261,15 +324,26 @@ void tick() noexcept {
 }
 
 void button_updated(void* button) {
-    if (!button || armed.load()!=Op::Play) return;
+    const auto op=armed.load();
+    const bool prompt=pending_prompt.load();
+    if (!button || (!prompt && op!=Op::Play && !depart_op(op))) return;
+    const char* target=op==Op::Play?kBtnName_MainMenuPlay:"Depart_Sign";
     auto* b=static_cast<const uint8_t*>(button);
     char name[64]{};
     int state=0;
-    if (!mem_read_std_string(b+kBtn_Name,name,sizeof(name)) || strcmp(name,kBtnName_MainMenuPlay) ||
-        !mem_read(b+kBtn_State,&state,sizeof(state)) || state==kBtnState_Disabled) return;
+    if (!mem_read(b+kBtn_State,&state,sizeof(state)) || state==kBtnState_Disabled) return;
+    if (prompt) {
+        if (!prompt_yes_button(button)) return;
+    } else if (!mem_read_std_string(b+kBtn_Name,name,sizeof(name)) || strcmp(name,target)) return;
     const auto click=reinterpret_cast<void(*)(void*,bool)>(addr_of_call(C_ButtonClick));
     if (!click) return finish("refused","button_unavailable");
-    if (claim(Op::Play)) click(button,false);
+    if (prompt) {
+        try {confirm_departure(button,click);}
+        catch (...) {finish("failed","control_error");}
+    } else if (claim(op)) {
+        click(button,false);
+        if (depart_op(op)) pending_prompt.store(true);
+    }
 }
 void selector_updated(void* selector,Click click) {
     if (!selector || !click || armed.load()!=Op::LoadLab) return;

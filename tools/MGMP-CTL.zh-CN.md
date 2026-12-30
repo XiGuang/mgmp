@@ -112,11 +112,15 @@ python tools/live_check.py pair build/host.json build/guest.json
 | `game load-lab` | 原版选档页，镜像重定向钩子有效 | 住宅已加载，实际打开了对应测试镜像 |
 | `box add` | 联机前的测试住宅，`cat` 为本地可出发且处于普通放置区的猫，箱中不足两只，没有拖拽 | 原版接受放置，下一帧箱内精确包含请求的猫和原有成员 |
 | `box remove` | 同一住宅中通过此接口装入的猫，原放置区仍在 | 原版接受回原区域，下一帧箱中其余猫不变 |
+| `adventure prepare` | 测试住宅尚未联机，箱中两只已核实的猫 | 原版职业、物品或选章页已可操作 |
+| `box ready` | 两端已联机，双方名单组成有效四猫指纹，当前一侧还未准备 | 同一会话、同一名单的本端准备标志生效 |
 | `session host` | 允许联机的独立测试住宅 | 回环房主已启动，脚本另查系统监听表 |
 | `session join` | 同上，使用本端预配置端口 | 回环握手完成，会话就绪 |
 | `session disconnect` | 仅有房主的空闲监听 | 本端网络关闭 |
 
-使用本机 `--live --json --pid N cats list` 返回的 `id` 作为正整数参数，例如 `{"id":3,"command":"box add","cat":1}`。猫编号只在本端有效。操作在原版住宅点击管理器更新后执行，使用原生 `CatPlacementArea::place_cat`，不直接写位置或名单。执行后可用 `snapshot` 核对 `state.local.ids` 和 `data.party`。操作管道已经升级到 v2，请同时构建 DLL 与命令行工具。只读协议仍为 v1。
+使用本机 `--live --json --pid N cats list` 返回的 `id` 作为正整数参数，例如 `{"id":3,"command":"box add","cat":1}`。猫编号只在本端有效。操作在原版住宅点击管理器更新后执行，使用原生 `CatPlacementArea::place_cat`，不直接写位置或名单。执行后可用 `snapshot` 核对 `state.local.ids` 和 `data.party`。出发或准备时通过 `Depart_Sign` 请求原版操作。游戏可能提示队伍不足四只。只处理本次点击后出现的原生 `YesNoPrompt`，并核对按钮所属场景、出发回调类型和捕获的两只猫。没有通用确认命令。回执的 `confirmation_dispatched` 表明是否实际尝试过额外确认，最终成功仍需原版场景或会话状态证明。
+
+操作管道已经升级到 v2，请同时构建 DLL 与命令行工具。只读协议仍为 v1。
 
 控制脚本在独立配置中开启 `debug.test_copy`、`debug.live_inspect`、`debug.live_control` 和 `net.loopback_only`。每次使用新生成的 32 位十六进制 `debug.control_key`，只向命令行子进程传递同值的 `MGMP_LAB_KEY`。不打印密钥、配置或原始快照。服务端使用另一条仅限本机当前登录会话的命名管道，核对 PID 和密钥。管道没有通用按钮、路径、内存或脚本接口。网络地址和端口不可通过命令改变。
 
