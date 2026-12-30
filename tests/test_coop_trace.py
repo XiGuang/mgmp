@@ -43,6 +43,30 @@ class TraceTests(unittest.TestCase):
                 self.assertIn("departure_gear_rejected", s["issues"])
                 self.assertNotIn("private", json.dumps(s))
 
+    def test_departure_wear_evidence(self):
+        line = ("BOX gear reject cause=condition dest=0 slot=0 sources=4 remaining=1 "
+                "diff=128 also=0 grants=0 used=0 fresh=0")
+        complete = line + " wear_from=255 wear_to=0 same_slot=1"
+        old, = parse(line)
+        self.assertNotIn("wear_from", old["gear_rejection"])
+        current, = parse(complete)
+        self.assertEqual(current["gear_rejection"],
+                         dict(old["gear_rejection"], wear_from=255, wear_to=0, same_slot=True))
+        with redirect_stdout(io.StringIO()) as stream:
+            report(dict(version="test", entries=1, sessions=[current]))
+        self.assertIn("condition 255 -> 0 same_slot=True", stream.getvalue())
+        bag, = parse(complete.replace("dest=0", "dest=2").replace("same_slot=1", "same_slot=0"))
+        self.assertIs(bag["gear_rejection"]["same_slot"], False)
+        for invalid in (complete + " name=private", complete.split(" same_slot")[0],
+                        complete.replace("dest=0", "dest=2"), complete.replace("sources=4", "sources=2"),
+                        complete.replace("remaining=1", "remaining=2"), complete.replace("255", "256"),
+                        complete.replace("to=0", "to=255"), complete.replace("slot=1", "slot=2"),
+                        complete.replace("condition", "fields"), complete.replace("128", "4")):
+            with self.subTest(invalid=invalid):
+                result, = parse(invalid)
+                self.assertIsNone(result["gear_rejection"])
+                self.assertIn("departure_gear_rejected", result["issues"])
+
     def test_suspension_and_retry(self):
         a, b = parse(
             "SESSION handshake complete -- host",

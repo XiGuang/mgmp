@@ -40,6 +40,19 @@ inline Json gear_fault(const Json& g) {
     if (r["dest"]>2 || r["slot"]>(r["dest"]==2?31:4) || r["sources"]>15 ||
         r["diff"]>255 || r["also"]>255 || r["grants"]>56 || r["used"]>r["grants"])
         return nullptr;
+    if (g.contains("wear_from") || g.contains("wear_to") || g.contains("same_slot")) {
+        const auto before=count(g,"wear_from"),after=count(g,"wear_to");
+        const auto mask=r["sources"].get<uint32_t>();
+        if (r["cause"]!="condition" || r["remaining"]!=1 || !mask || (mask&(mask-1)) ||
+            (r["diff"]!=128 && r["diff"]!=160) || r["also"]!=0 ||
+            before.is_null() || after.is_null() || before>255 || after>255 || before==after ||
+            !g.contains("same_slot") || !g["same_slot"].is_boolean() ||
+            (flag(g,"same_slot") && (r["dest"]==2 || mask!=(4u<<r["dest"].get<unsigned>()))))
+            return nullptr;
+        r["wear_from"]=before;
+        r["wear_to"]=after;
+        r["same_slot"]=flag(g,"same_slot");
+    }
     return r;
 }
 inline Json point(const Json& s) {

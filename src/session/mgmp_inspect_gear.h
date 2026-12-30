@@ -23,6 +23,10 @@ struct Fault {
     unsigned destination=0,slot=0,sources=0,remaining=0,differences=0,also=0;
     unsigned grants=0,used=0;
     bool fresh=false;
+    // Only expose byte values for a unique candidate with no other
+    // substantive differences. An inventory index is never recorded.
+    unsigned wear_from=0,wear_to=0;
+    bool transition=false,same_slot=false;
 };
 // The verifier and the observer run on FrameBegin. Do not retain a single
 // item, name, inventory index or pointer after comparison.
@@ -86,11 +90,21 @@ inline void rejected(const Loadout& kit,const std::vector<Party::Carried>& entri
             f.differences=mask;
             f.sources=f.also=0;
         }
+        if (quality==3 && (mask&Wear) && f.remaining==1) {
+            f.wear_from=d.before.bytes.back();
+            f.wear_to=item.bytes.back();
+            f.same_slot=target.cat>=0 && d.bucket==2+target.cat && d.index==size_t(target.slot);
+            f.transition=true;
+        }
         f.sources|=1u<<d.bucket;
         f.differences&=mask;
         f.also|=mask;
     }
     f.also&=~f.differences;
+    if (f.remaining!=1) {
+        f.transition=f.same_slot=false;
+        f.wear_from=f.wear_to=0;
+    }
     last=f;
 }
 } // namespace mgmp::inspect::gear

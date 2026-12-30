@@ -188,6 +188,33 @@ void diagnostics() {
     kit.bag={gear("Tea",3,1)};
     reject(kit,Cause::Condition,2,0);
     CHECK(last.sources==1 && last.differences==Wear);
+    CHECK(last.transition && !last.same_slot && last.wear_from==2 && last.wear_to==1);
+    {
+        auto wearable=kit;
+        wearable.bag.clear();
+        auto& record=wearable.cats[0].record;
+        Outfit slots;
+        Details info;
+        Bytes changed;
+        CHECK(describe(record,info,&slots));
+        slots[2].bytes.back()=7;
+        CHECK(return_cat(record,record,slots,changed));
+        record=changed;
+        reject(wearable,Cause::Condition,0,2);
+        CHECK(last.transition && last.same_slot && last.sources==4 &&
+              last.wear_from==0 && last.wear_to==7 && last.differences==Wear);
+        std::swap(slots[2],slots[0]);
+        CHECK(return_cat(record,record,slots,changed));
+        record=changed;
+        reject(wearable,Cause::Condition,0,0);
+        CHECK(last.transition && !last.same_slot && last.sources==4);
+
+        DB ambiguous(image);
+        ambiguous.file("inventory_storage",bucket({gear("Tea",3,2),gear("Tea",3,4)}));
+        CHECK(verify_private_loadout(ambiguous.bytes(),mine,kit));
+        CHECK(last.cause==Cause::Condition && last.remaining==2 && !last.transition &&
+              !last.wear_from && !last.wear_to && !last.same_slot);
+    }
     kit.bag={gear("Tea",3,2)};
     auto& bytes=kit.bag.front().bytes;
     bytes[bytes.size()-6]=1;

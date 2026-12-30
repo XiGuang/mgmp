@@ -22,7 +22,9 @@ GEAR = re.compile(
     r"gear reject cause=(?P<cause>missing|spent|variant|fields|condition) "
     r"dest=(?P<dest>[0-2]) slot=(?P<slot>[0-9]{1,2}) sources=(?P<sources>[0-9]{1,2}) "
     r"remaining=(?P<remaining>[0-9]{1,10}) diff=(?P<diff>[0-9]{1,3}) also=(?P<also>[0-9]{1,3}) "
-    r"grants=(?P<grants>[0-9]{1,2}) used=(?P<used>[0-9]{1,2}) fresh=(?P<fresh>[01])")
+    r"grants=(?P<grants>[0-9]{1,2}) used=(?P<used>[0-9]{1,2}) fresh=(?P<fresh>[01])"
+    r"(?: wear_from=(?P<wear_from>[0-9]{1,3}) wear_to=(?P<wear_to>[0-9]{1,3}) same_slot=(?P<same_slot>[01]))?")
+
 CHAPTERS = ("alley", "desert", "lab")
 ROUTE = re.compile(r"(agreed|preview|before-start|after-start|verified) run=([0-9a-f]{16}) "
                    r"side=(host|guest) tick=[0-9]{1,10} (.*)")
@@ -37,6 +39,15 @@ ROUTE_FIELDS = {
     "verified": re.compile(r"callbacks=(?P<count>[0-9]{1,10}) last=" + STAGE +
                            r" act_seen=(?P<act>observed|unobserved) route=(?P<route>[A-Za-z0-9_./-]{1,96})"),
 }
+
+
+def wear_valid(g):
+    if "wear_from" not in g:
+        return True
+    return (g["cause"] == "condition" and g["remaining"] == 1 and g["sources"] in (1, 2, 4, 8)
+            and g["diff"] in (128, 160) and not g["also"]
+            and max(g["wear_from"], g["wear_to"]) <= 255 and g["wear_from"] != g["wear_to"]
+            and (not g["same_slot"] or (g["dest"] < 2 and g["sources"] == 4 << g["dest"])))
 
 
 @dataclass
@@ -201,10 +212,12 @@ class Session:
             if msg.startswith("gear reject "):
                 self.notice("departure_gear_rejected", seq)
                 if self.gear_rejection is None and (match := GEAR.fullmatch(msg)):
-                    g = {k: v if k == "cause" else int(v) for k, v in match.groupdict().items()}
+                    g = {k: v if k == "cause" else int(v) for k, v in match.groupdict().items() if v is not None}
                     if (g["slot"] <= (31 if g["dest"] == 2 else 4) and g["sources"] <= 15
                             and g["remaining"] <= 0xffffffff and max(g["diff"], g["also"]) <= 255
-                            and g["used"] <= g["grants"] <= 56):
+                            and g["used"] <= g["grants"] <= 56 and wear_valid(g)):
+                        if "same_slot" in g:
+                            g["same_slot"] = bool(g["same_slot"])
                         g["fresh"] = bool(g["fresh"])
                         self.gear_rejection = g
             if msg.startswith("local gear check failed before publication:"):
@@ -397,6 +410,8 @@ def report(data):
             print(f"     gear rejected ({g['cause']}) dest={g['dest']} slot={g['slot']}"
                   f" sources={g['sources']} remaining={g['remaining']} diff={g['diff']} also={g['also']}"
                   f" grants={g['grants']} used={g['used']} fresh={g['fresh']}")
+            if "wear_from" in g:
+                print(f"     condition {g['wear_from']} -> {g['wear_to']} same_slot={g['same_slot']}")
         if s["issues"]:
             print("     review: " + ", ".join(f"{k} @{v}" for k, v in s["issues"].items()))
 

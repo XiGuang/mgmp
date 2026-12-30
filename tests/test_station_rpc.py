@@ -136,6 +136,23 @@ class StationRPC(unittest.TestCase):
         self.addCleanup(path.unlink)
         return path
 
+    def test_departure_wear(self):
+        p, _ = self.server('control')
+        gear = (b'BOX gear reject cause=condition dest=0 slot=0 sources=4 remaining=1 '
+                b'diff=128 also=0 grants=0 used=0 fresh=0 wear_from=3 wear_to=7 same_slot=1')
+        path = self.sample_log(b'000001 0000 ' + gear.replace(b'from=3', b'from=257') + b'\n'
+                               b'000002 0000 ' + gear.replace(b'sources=4', b'sources=1') + b'\n')
+        call = self.station(p)
+        t = call(1, 'diagnostic summary')['diagnostics']['trace']
+        self.assertIsNone(t['gear_rejection'])
+        with path.open('ab') as f:
+            f.write(b'000003 0000 ' + gear + b'\r\n')
+        t = call(2, 'diagnostic summary')['diagnostics']['trace']
+        self.assertEqual(t['gear_rejection'], dict(cause='condition', dest=0, slot=0, sources=4,
+            remaining=1, diff=128, also=0, grants=0, used=0, fresh=False, wear_from=3, wear_to=7,
+            same_slot=True))
+        self.assertEqual(t['first_fault']['seq'], 1)
+
     def test_private_tail_and_stop(self):
         p, _ = self.server('control')
         path = self.sample_log(

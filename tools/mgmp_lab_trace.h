@@ -33,6 +33,15 @@ inline Json gear(View body) {
         if (!take(body," ") || !take(body,key) || !take(body,"=") || !number(body,n)) return nullptr;
         g[key]=n;
     }
+    if (!body.empty()) {
+        uint32_t from=0,to=0,same=0;
+        if (!take(body," wear_from=") || !number(body,from) ||
+            !take(body," wear_to=") || !number(body,to) ||
+            !take(body," same_slot=") || !number(body,same) || same>1) return nullptr;
+        g["wear_from"]=from;
+        g["wear_to"]=to;
+        g["same_slot"]=same==1;
+    }
     if (!body.empty() || g["fresh"]>1) return nullptr;
     g["fresh"]=g["fresh"]==1;
     return lab_digest::gear_fault(g);

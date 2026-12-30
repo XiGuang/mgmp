@@ -211,6 +211,12 @@ Json snapshot() {
         out["gear_rejection"]={{"cause",gear::name(g.cause)},{"dest",g.destination},{"slot",g.slot},
             {"sources",g.sources},{"remaining",g.remaining},{"diff",g.differences},{"also",g.also},
             {"grants",g.grants},{"used",g.used},{"fresh",g.fresh}};
+        if (g.transition) {
+            auto& evidence=out["gear_rejection"];
+            evidence["wear_from"]=g.wear_from;
+            evidence["wear_to"]=g.wear_to;
+            evidence["same_slot"]=g.same_slot;
+        }
     }
 #endif
     if (t.id()) out["run"]=std::to_string(t.id());

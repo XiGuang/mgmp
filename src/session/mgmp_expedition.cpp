@@ -1,6 +1,7 @@
 #include "mgmp_expedition.h"
 #ifdef MGMP_GEAR_EVIDENCE
 #include "mgmp_inspect_gear.h"
+#include <cstdio>
 #endif
 #if defined(MGMP_LIVE_INSPECT) || defined(MGMP_SESSION_TEST)
 #include "mgmp_inspect.h"
@@ -736,11 +737,16 @@ void pump_private() {
             if (auto e=verify_private_loadout(current.baseline(),current.selected(),kit)) {
 #ifdef MGMP_GEAR_EVIDENCE
                 const auto& fault=inspect::gear::last;
-                if (config().test_copy && config().live_inspect && fault.cause!=inspect::gear::Cause::None)
+                if (config().test_copy && config().live_inspect && fault.cause!=inspect::gear::Cause::None) {
+                    char change[64]{};
+                    if (fault.transition)
+                        std::snprintf(change,sizeof change," wear_from=%u wear_to=%u same_slot=%u",
+                                      fault.wear_from,fault.wear_to,unsigned(fault.same_slot));
                     log_line("BOX","gear reject cause=%s dest=%u slot=%u sources=%u remaining=%u "
-                             "diff=%u also=%u grants=%u used=%u fresh=%u",inspect::gear::name(fault.cause),
+                             "diff=%u also=%u grants=%u used=%u fresh=%u%s",inspect::gear::name(fault.cause),
                              fault.destination,fault.slot,fault.sources,fault.remaining,fault.differences,
-                             fault.also,fault.grants,fault.used,unsigned(fault.fresh));
+                             fault.also,fault.grants,fault.used,unsigned(fault.fresh),change);
+                }
 #endif
                 log_line("BOX","local gear check failed before publication: %s",e);
                 interrupt(e);return;
