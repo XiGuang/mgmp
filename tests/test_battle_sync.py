@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from automation import battle_sync as sync, paired, lab
@@ -38,6 +38,150 @@ def change(views, path, value):
         target = target[k]
     target[parts[-1]] = value
     return views
+
+
+def ready(frame=1):
+    pair = samples(frame)
+    for side, v in pair.items():
+        owner = side == 'guest'
+        v['battle'].update(player_base=8, last_player=None)
+        v['battle']['input']['end_turn'] = dict(ready=owner, reason='available' if owner else 'not_local')
+    return pair
+
+
+def settled(frame=5):
+    pair = ready(frame)
+    for side, v in pair.items():
+        v.update(turn=9)
+        v['actions']['applied'] += 1
+        v['actions']['sent'] += int(side == 'guest')
+        p = v['battle']['input']
+        v['battle'].update(agreements=10, native_applies=27,
+                           last_apply=dict(actor=13, turn=8, kind='endturn'),
+                           last_player=dict(kind='endturn', turn=5, applied=9, actor=22, owner='guest',
+                                            request=p['request']))
+        p['request'] += 1
+    return pair
+
+
+class Turns(unittest.TestCase):
+    def test_end_requires_new_schema_and_both_sides(self):
+        self.assertIsNone(sync.end_request(samples()))
+        self.assertEqual(sync.end_request(ready()), dict(actor=22, turn=5, request=19, applied=8))
+        for side in sync.SIDES:
+            for patch in (None, {}, dict(ready=False, reason='disabled'), dict(ready=1, reason='available')):
+                views = ready()
+                views[side]['battle']['input']['end_turn'] = patch
+                self.assertIsNone(sync.end_request(views))
+        self.assertEqual(sync.end_confirmed(ready(), settled())['status'], 'PASS')
+        self.assertEqual(sync.end_confirmed(ready(), ready(5))['status'], 'INCONCLUSIVE')
+        self.assertEqual(sync.end_confirmed(ready(), change(settled(), 'turn', 8))['status'], 'INCONCLUSIVE')
+
+    def test_confirmation_requires_exact_decision_not_just_counts(self):
+        for field, value, reason in [
+            ('battle.last_player.request', 11, 'unexpected_player_request'),
+            ('battle.last_player.actor', 2, 'unexpected_player_action'),
+            ('battle.last_player.owner', 'host', 'unexpected_player_action'),
+            ('battle.last_player.turn', 6, 'unexpected_player_action'),
+            ('battle.native_applies', 15, 'unexpected_action_count'),
+            ('battle.player_base', 7, 'unexpected_action_count')]:
+            with self.subTest(field=field):
+                pair = change(settled(), field, value)
+                if field != 'battle.last_player.request':
+                    change(dict(guest=pair['host']), field, value)
+                result = sync.end_confirmed(ready(), pair)
+                self.assertEqual((result['status'], result['reason']), ('FAIL', reason))
+        pair = settled()
+        pair['host']['actions']['sent'] += 1
+        pair['guest']['actions']['sent'] -= 1
+        self.assertEqual(sync.end_confirmed(ready(), pair)['reason'], 'unexpected_sender')
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.report = object.__new__(paired.Run)
+        self.report.out = Path(self.tmp.name)
+        self.report.report = dict(status='PASS', uncovered=['battle'])
+        self.endpoint = Mock()
+        self.driver = paired.Driver(self.endpoint, {}, self.report.save)
+        self.driver.marks = ['joint_map_verified']
+        self.reads = [ready(n) for n in range(1, 5)]
+        self.writes = []
+        self.states = [settled(), settled(6)]
+        self.busy = 0
+
+        def request(side, item):
+            cmd = item['command']
+            if cmd == 'battle end-turn':
+                self.writes.append((side, item))
+                return dict(ok=True, result='success', reason='end_turn_observed', dispatched=True)
+            reply = dict(ok=True, result='success', reason='observed', dispatched=False)
+            if cmd == 'diagnostic summary':
+                return dict(reply, diagnostics=dict(frozen=True))
+            if cmd == 'game status':
+                row = settled()[side]
+                if self.busy:
+                    row.update(turn=6 if side == 'guest' else 7, waiting_input=False, state_hash=side[0]*16)
+                    self.busy -= 1
+                return dict(reply, state=row)
+            self.assertEqual(cmd, 'battle status')
+            rows = self.states if self.writes else self.reads
+            row = rows[0][side]
+            if side == 'guest':
+                rows.pop(0)
+            return dict(reply, state=row)
+
+        self.endpoint.request.side_effect = request
+        self.point = self.driver.sync_check()['end_point']
+
+    def test_driver_waits_for_ai_and_counts_only_verified_receipts(self):
+        self.busy = 2
+        v = self.driver.end_turn(self.point)
+        self.assertEqual(v['status'], 'PASS')
+        self.assertEqual((v['turn'], v['applied']), (9, 9))
+        self.assertEqual(len(self.writes), 1)
+        self.assertEqual(self.writes[0][0], 'guest')
+        self.assertEqual(self.writes[0][1]['request'], 19)
+        self.assertEqual(self.report.report['synchronized_battle_actions'], dict(host=0, guest=1))
+        self.assertEqual(self.report.report['compared_turns'], 2)
+        self.assertIn('battle', self.report.report['uncovered'])
+        with self.assertRaisesRegex(lab.Stop, 'stable_battle_point_required'):
+            self.driver.end_turn(self.point)
+        self.assertEqual(len(self.writes), 1)
+
+    def test_no_unbound_write_or_stale_action(self):
+        with self.assertRaisesRegex(lab.Stop, 'stable_battle_point_required'):
+            self.driver.call('guest', 'battle end-turn', **sync.end_request(ready()))
+        for read in self.reads:
+            change(read, 'battle.input.request', 20)
+        with self.assertRaisesRegex(lab.Stop, 'battle_point_changed'):
+            self.driver.end_turn(self.point)
+        self.assertFalse(self.writes)
+
+    def test_misattributed_receipt_stops_and_preserves_previous_agreement(self):
+        for read in self.states:
+            change(read, 'battle.last_player.request', 88)
+        with self.assertRaisesRegex(lab.Stop, 'unexpected_player_request'):
+            self.driver.end_turn(self.point)
+        self.assertTrue(self.driver.frozen)
+        report = self.report.report
+        self.assertEqual(report['status'], 'FAIL')
+        self.assertEqual(report['last_agreed']['event']['turn'], 5)
+        self.assertEqual(report['first_divergence']['event']['turn'], 9)
+        self.assertEqual(report['action_error']['event']['parameters']['actor'], 22)
+        self.assertEqual(report['synchronized_battle_actions']['guest'], 0)
+        self.assertEqual(set(report['diagnostics']), set(sync.SIDES))
+        self.assertEqual(len(self.writes), 1)
+
+    def test_timeout_is_inconclusive_and_never_replays(self):
+        with patch.object(paired.time, 'monotonic', side_effect=[0, 11]):
+            with self.assertRaisesRegex(lab.Stop, 'end_turn_sync_timeout'):
+                self.driver.end_turn(self.point)
+        self.assertTrue(self.driver.frozen)
+        self.assertEqual(self.report.report['status'], 'INCONCLUSIVE')
+        self.assertNotIn('first_divergence', self.report.report)
+        self.assertEqual(self.report.report['synchronized_battle_actions']['guest'], 0)
+        self.assertEqual(len(self.writes), 1)
 
 
 class Checks(unittest.TestCase):

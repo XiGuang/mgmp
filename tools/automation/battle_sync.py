@@ -170,6 +170,59 @@ def stable(first, second):
     return dict(check, reason='stable_point_agreed')
 
 
+def end_request(states):
+    """Return only the parameters accepted by the current owner's paired station."""
+    point = compare(states)
+    if point['status'] != 'PASS' or 'player_base' not in point:
+        return None
+    owner = point['owner']
+    for side in SIDES:
+        poll = states[side]['battle']['input']
+        expected = dict(ready=True, reason='available') if side == owner else dict(ready=False, reason='not_local')
+        bar = poll.get('end_turn')
+        if (type(bar) is not dict or bar.get('ready') is not expected['ready']
+                or bar.get('reason') != expected['reason']):
+            return None
+    request = states[owner]['battle']['input']['request']
+    if max(point['turn'], point['applied'], request) >= 2**32-1:
+        return None
+    return dict(actor=point['actor'], turn=point['turn'], request=request, applied=point['applied'])
+
+
+def end_confirmed(before, after):
+    """Compare a pair of settled checkpoints. The last native action can already be AI."""
+    first, last = compare(before), compare(after)
+    if first['status'] != 'PASS' or last['status'] != 'PASS':
+        return first if first['status'] != 'PASS' else last
+
+    def stop(why, status='FAIL'):
+        return dict(last, status=status, reason=why, compared_turns=0)
+
+    if not end_request(before) or 'player_base' not in last:
+        return stop('missing_player_receipt', 'INCONCLUSIVE')
+    if last['battle_id'] != first['battle_id']:
+        return stop('battle_changed', 'INCONCLUSIVE')
+    if last['applied'] == first['applied']:
+        return stop('end_turn_not_applied', 'INCONCLUSIVE')
+    if (last['applied'] != first['applied']+1 or last['player_base'] != first['player_base']
+            or last['native_applies'] <= first['native_applies']):
+        return stop('unexpected_action_count')
+    expected = dict(owner=first['owner'], actor=first['actor'], turn=first['turn'],
+                    applied=first['applied']+1, kind='endturn')
+    if last['last_player'] != expected:
+        return stop('unexpected_player_action')
+    for side in SIDES:
+        if last[side+'_sent'] != first[side+'_sent'] + int(first['owner'] == side):
+            return stop('unexpected_sender')
+        prior = before[side]['battle']['input']['request']
+        current = after[side]['battle']
+        if current['last_player']['request'] != prior:
+            return stop('unexpected_player_request')
+        if current['input']['request'] <= prior or last['turn'] <= first['turn']:
+            return stop('no_new_player_turn', 'INCONCLUSIVE')
+    return dict(last, reason='end_turn_synchronized')
+
+
 def unique(pairs):
     if len(pairs) != len(dict(pairs)):
         raise ValueError

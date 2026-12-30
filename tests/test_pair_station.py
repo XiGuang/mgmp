@@ -374,34 +374,50 @@ class Combat(PairFixture):
         driver.probe('map')
         for game in (self.h, self.g):
             self.drive(game, 'scene owner-host')
+        endpoint = driver.endpoint.request
+        forwarded = []
+
+        def request(side, packet):
+            result = endpoint(side, packet)
+            if packet['command'] == 'battle end-turn' and result['ok']:
+                self.assertTrue(result['dispatched'])
+                self.assertEqual(result['reason'], 'end_turn_observed')
+                self.assertTrue(endpoint(side, packet)['replayed'])
+                forwarded.append(side)
+                self.drive(self.g if side == 'host' else self.h, 'scene receive-end')
+            return result
+
+        driver.endpoint.request = request
+        checkpoint = driver.sync_check()
         for i, owner in enumerate(paired.SIDES):
             other = paired.SIDES[1-i]
-            checkpoint = driver.sync_check()
             self.assertEqual(checkpoint['status'], 'PASS', (checkpoint, driver.latest))
             self.assertEqual(checkpoint['owner'], owner)
             poll = driver.latest[owner]['battle']['input']
             self.assertTrue(poll['end_turn']['ready'])
             self.assertFalse(driver.latest[other]['battle']['input']['end_turn']['ready'])
             params = dict(actor=0, turn=i, request=poll['request'], applied=i)
-            def send(side, ok, **fields):
+
+            def refuse(side, **fields):
                 driver.sequence[side] += 1
-                return self.request(side, driver.sequence[side], 'battle end-turn', ok, **fields)
-            self.assertEqual(send(other, False, **params)['reason'], 'stale_battle_input')
-            self.assertEqual(send(owner, False, **dict(params, actor=1))['reason'], 'stale_battle_input')
-            self.assertEqual(send(owner, False, **params)['reason'], 'stale_battle_input')
-            self.assertEqual(driver.sync_check()['status'], 'PASS')
-            result = send(owner, True, **params)
-            self.assertTrue(result['dispatched'])
-            self.assertEqual(result['reason'], 'end_turn_observed')
-            repeat = self.request(owner, driver.sequence[owner], 'battle end-turn', **params)
-            self.assertTrue(repeat['replayed'])
-            self.drive(self.g if i == 0 else self.h, 'scene receive-end')
-            final = driver.sync_check()
-            self.assertEqual(final['status'], 'PASS', (final, driver.latest))
-            self.assertEqual(final['applied'], i+1)
-            self.assertEqual(final['last_player'], dict(kind='endturn', owner=owner, actor=0,
-                                                       applied=i+1, turn=i))
-            self.assertFalse(send(owner, False, **params)['dispatched'])
+                response = self.request(side, driver.sequence[side], 'battle end-turn', False, **fields)
+                self.assertEqual(response['reason'], 'stale_battle_input')
+                self.assertFalse(response['dispatched'])
+
+            refuse(other, **params)
+            refuse(owner, **dict(params, actor=1))
+            refuse(owner, **params)  # station already consumed the observation
+            point = checkpoint['end_point']
+            checkpoint = driver.end_turn(point)
+            self.assertEqual(checkpoint['reason'], 'end_turn_synchronized')
+            self.assertEqual(checkpoint['applied'], i+1)
+            self.assertEqual(checkpoint['last_player'], dict(kind='endturn', owner=owner, actor=0,
+                                                            applied=i+1, turn=i))
+            refuse(owner, **params)
+            with self.assertRaisesRegex(lab.Stop, 'stable_battle_point_required'):
+                driver.end_turn(point)
+        self.assertEqual(forwarded, ['host', 'guest'])
+        self.assertEqual([e['side'] for e in driver.events if e.get('synchronized')], forwarded)
 
 
 class Journey(PairFixture):

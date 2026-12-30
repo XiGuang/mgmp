@@ -32,7 +32,8 @@ READS = frozenset(('game status', 'diagnostic summary', 'party inspect', 'cats l
                    'route status', 'battle status', 'battle actors', 'battle actions', 'prep inspect', 'map inspect'))
 WRITES = frozenset(('game play', 'game load-lab', 'box add', 'box remove', 'box ready',
                     'route propose', 'route accept', 'session steam-host', 'session steam-join',
-                    'session steam-approve', 'prep focus', 'class select', 'class confirm', 'adventure launch'))
+                    'session steam-approve', 'prep focus', 'class select', 'class confirm', 'adventure launch',
+                    'battle end-turn'))
 GOALS = ('menu', 'home', 'boxed', 'room', 'prep', 'classes', 'map')
 JOBS = ('Fighter', 'Medic', 'Hunter', 'Mage', 'Tank', 'Thief', 'Necromancer', 'Psychic',
         'Tinkerer', 'Druid', 'Butcher', 'Monk', 'Jester')
@@ -160,6 +161,8 @@ class Driver:
         self.selected = None
         self.map_summary = None
         self.battle_checks = []
+        self._end = None
+        self.action_error = None
         self.last_agreed = self.first_combat_error = None
 
     def mark(self, name):
@@ -170,12 +173,18 @@ class Driver:
         check(side in SIDES and command in READS | WRITES, 'unsupported_command')
         write = command in WRITES
         check(not write or not self.frozen, 'writes_frozen', 'FAIL')
+        if command == 'battle end-turn':
+            grant, self._end = self._end, None
+            check(grant == (side, params), 'stable_battle_point_required')
         self.sequence[side] += 1
         request = dict(id=self.sequence[side], command=command, **params)
         event = dict(utc=lab.utc(), side=side, id=request['id'], command=command, result='unknown')
         if write:
             if command == 'class select' and params.get('job') in JOBS:
                 event['job'] = params['job']
+            if command == 'battle end-turn':
+                event.update(parameters=dict(params), selection='explicit_end_turn',
+                             battle_id=self.last_agreed['event']['battle_id'], synchronized=False)
             self.events.append(event)
             self.save(self)
         try:
@@ -226,7 +235,7 @@ class Driver:
                   not s['pair']['frozen'], 'pair_identity_changed', 'FAIL')
         return rows
 
-    def sync_check(self):
+    def sync_check(self, *, end_from=None):
         """Read both sides twice without changing either game's input."""
         def sample():
             values = {}
@@ -244,6 +253,8 @@ class Driver:
             if not self.frozen and result['status'] == 'PASS':
                 readings.append(sample())
                 result = battle_sync.stable(*readings)
+                if result['status'] == 'PASS' and end_from is not None:
+                    result = battle_sync.end_confirmed(end_from, readings[-1])
             if self.frozen and result['status'] != 'FAIL':
                 result = dict(scope='battle_input', status='INCONCLUSIVE', reason='station_frozen', compared_turns=0)
         except lab.Stop as e:
@@ -251,6 +262,9 @@ class Driver:
             result = dict(scope='battle_input', status='FAIL' if e.status == 'FAIL' else 'INCONCLUSIVE',
                           reason=str(e), compared_turns=0)
         event = dict(result, utc=lab.utc())
+        if result['status'] == 'PASS' and battle_sync.end_request(readings[-1]):
+            # Local, single-use observation handle. Never interpreted by a game or a peer.
+            event['end_point'] = secrets.token_hex(8)
         self.battle_checks.append(event)
         if result['status'] == 'FAIL':
             self.frozen = True
@@ -262,6 +276,71 @@ class Driver:
             self.last_agreed = dict(event=event, readings=readings)
         self.save(self)
         return event
+
+    def end_turn(self, point):
+        """One explicit action for a verified point. No implicit retry after dispatch."""
+        check(not self.frozen, 'writes_frozen', 'FAIL')
+        check('joint_map_verified' in self.marks, 'joint_map_required')
+        prior = self.last_agreed
+        check(type(point) is str and prior and prior['event'].get('end_point') == point
+              and self.battle_checks[-1] is prior['event'], 'stable_battle_point_required')
+        seen = self.sync_check()
+        check(seen['status'] == 'PASS', seen['reason'], seen['status'])
+        before = self.last_agreed['readings'][-1]
+        check(battle_sync.stable(prior['readings'][-1], before)['status'] == 'PASS',
+              'battle_point_changed')
+        params = battle_sync.end_request(before)
+        check(params is not None, 'end_button_unavailable')
+        owner = seen['owner']
+        self._end = (owner, params)
+        try:
+            result = self.call(owner, 'battle end-turn', **params)
+            check(result['reason'] == 'end_turn_observed' and not self.frozen, 'unconfirmed_end_turn', 'FAIL')
+            event = self.events[-1]
+            until = time.monotonic()+10
+            while time.monotonic() < until:
+                # AI can run for several turns. Never compare raw states
+                # while the two games are at different action numbers.
+                current = {side: r['state'] for side, r in self.both().items()}
+                for side, s in current.items():
+                    check(s.get('role') == side and s.get('connected') is True
+                          and s['pair'].get('matched') is True and s.get('stage') == 'adventure',
+                          'battle_session_changed', 'FAIL')
+                    check(s.get('halted') is False and s.get('diverged') is False, 'battle_fault', 'FAIL')
+                    if s.get('scene') == 'Battle' and s.get('battle_id'):
+                        check(s['battle_id'] == seen['battle_id'], 'battle_changed', 'INCONCLUSIVE')
+                        a = s.get('actions', {})
+                        check(battle_sync.number(a.get('sent')) and battle_sync.number(a.get('applied')),
+                              'missing_actions', 'INCONCLUSIVE')
+                        check(seen['applied'] <= a['applied'] <= seen['applied']+1 and
+                              seen[side+'_sent'] <= a['sent'] <= seen[side+'_sent']+int(side == owner),
+                              'unexpected_action_count', 'FAIL')
+                if all(s.get('scene') == 'Map' for s in current.values()):
+                    raise lab.Stop('missing_final_player_receipt', 'INCONCLUSIVE')
+                if all(s.get('scene') == 'Battle' and s.get('waiting_input') is True and
+                       s.get('battle_id') == seen['battle_id'] and
+                       s['actions']['applied'] == seen['applied']+1 and not s['actions']['pending'] and
+                       s['actions']['outstanding'] is False for s in current.values()):
+                    receipt = self.sync_check(end_from=before)
+                    if receipt['status'] == 'PASS':
+                        event.update(synchronized=True, next_turn=receipt['turn'], receipt=receipt['last_player'])
+                        self.save(self)
+                        return receipt
+                    if receipt['status'] == 'FAIL' or self.frozen:
+                        raise lab.Stop(receipt['reason'], receipt['status'])
+                time.sleep(.08)
+            raise lab.Stop('end_turn_sync_timeout', 'INCONCLUSIVE')
+        except (KeyError, TypeError, ValueError, AttributeError, lab.Stop) as exc:
+            self.frozen = True
+            fault = exc if isinstance(exc, lab.Stop) else lab.Stop('invalid_action_receipt', 'FAIL')
+            self.action_error = dict(utc=lab.utc(), reason=str(fault), status=fault.status,
+                                     event=self.events[-1], readings=dict(self.latest))
+            self.save(self)
+            if not self.first_combat_error:
+                self.diagnostics()
+            raise fault
+        finally:
+            self._end = None
 
     def wait(self, goal, ready, command='game status'):
         until = time.monotonic()+10
@@ -674,8 +753,13 @@ def interactive(driver, station, on_goal, on_cycle=None):
                     raise CycleStop('invalid_round_evidence', 'FAIL') from exc
                 continue
             if 'battle' in item:
-                check(item == {'battle': 'sync-check'}, 'invalid_battle_request')
-                emit(dict(event='battle', **driver.sync_check(), frozen=driver.frozen))
+                if item == {'battle': 'sync-check'}:
+                    result = driver.sync_check()
+                else:
+                    check(set(item) == {'battle', 'point'} and item['battle'] == 'end-turn',
+                          'invalid_battle_request')
+                    result = driver.end_turn(item['point'])
+                emit(dict(event='battle', **result, frozen=driver.frozen))
                 continue
             if 'goal' in item:
                 goal = item.pop('goal')
@@ -760,6 +844,13 @@ class Run:
                 if driver.first_combat_error and not self.report.get('first_divergence'):
                     self.report['first_divergence'] = driver.first_combat_error
                     self.record_failure('FAIL', driver.first_combat_error['event']['reason'])
+            if driver.action_error and not self.report.get('action_error'):
+                fault = self.report['action_error'] = driver.action_error
+                if not driver.first_combat_error:
+                    self.record_failure(fault['status'], fault['reason'])
+            self.report['synchronized_battle_actions'] = {
+                side: sum(e['side'] == side and e.get('synchronized') is True for e in driver.events)
+                for side in SIDES}
             self.report['confirmed_commands'] = {
                 side: sum(e['side'] == side and e.get('dispatched') is True and e['result'] == 'success'
                           for e in driver.events) for side in SIDES}
