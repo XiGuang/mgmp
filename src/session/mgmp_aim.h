@@ -90,7 +90,7 @@ void aim_on_update_decision(void* brain);
 // on the game's own thread, so there is no window for it to leak.
 bool aim_highlight_suppressed();
 
-// Called once, after hooks_install has decided what is actually live.
+// Called after startup and again after a late hook install from the panel.
 //
 // The ability highlight may only be called while T_HighlightRefresh is running
 // to swallow its apply_status half. If that hook did not install, the tiles are

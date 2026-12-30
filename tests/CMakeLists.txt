@@ -257,6 +257,18 @@ add_executable(test_battleid test_battleid.cpp)
 target_include_directories(test_battleid PRIVATE ${CMAKE_SOURCE_DIR}/src/session)
 add_test(NAME test_battleid COMMAND test_battleid)
 
+add_executable(test_aim_lifecycle test_aim_lifecycle.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/mgmp_mem.cpp
+    ${CMAKE_SOURCE_DIR}/src/determinism/mgmp_ability.cpp)
+target_include_directories(test_aim_lifecycle PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/core ${CMAKE_SOURCE_DIR}/src/net
+    ${CMAKE_SOURCE_DIR}/src/session ${CMAKE_SOURCE_DIR}/src/determinism
+    ${CMAKE_SOURCE_DIR}/third_party)
+target_compile_definitions(test_aim_lifecycle PRIVATE
+    WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS NOMINMAX)
+target_compile_options(test_aim_lifecycle PRIVATE /utf-8 /W3)
+add_test(NAME test_aim_lifecycle COMMAND test_aim_lifecycle)
+
 # The one test that compiles a piece of the mod rather than a header: the config
 # reader is a .cpp because it owns the Config singleton, and it is worth covering
 # because it is the only parser in the project whose input a human types.

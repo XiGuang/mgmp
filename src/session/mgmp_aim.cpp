@@ -93,6 +93,7 @@ struct State {
     uintptr_t base = 0;
     bool      resolved = false;
     fn_draw_aoe   draw       = nullptr;
+    fn_highlight  resolved_highlight = nullptr; // signature only, never called directly
     fn_highlight  highlight  = nullptr;   // null = tiles off, the aim still draws
     fn_move       move       = nullptr;   // null = no attack range under a Move
     fn_recompute  recompute  = nullptr;   // both or neither -- see aim_set_base
@@ -438,6 +439,7 @@ void draw_held(void* brain, uint32_t cat) {
 void aim_set_base(uintptr_t base) {
     g.base = base;
     g.resolved = false;
+    g.highlight = g.resolved_highlight = nullptr;
     const uintptr_t addr = addr_of_call(C_DrawAbilityAOE);
     if (!addr) {
         log_line("AIM", "!! %s did not resolve by signature -- the "
@@ -457,7 +459,7 @@ void aim_set_base(uintptr_t base) {
                  kCalls[C_AbilityHighlight].name);
         return;
     }
-    g.highlight = (fn_highlight)hi;
+    g.resolved_highlight = (fn_highlight)hi;
 
     // Softer again, and BOTH OR NEITHER: half of a displacement is a cat left
     // standing somewhere it never walked to.
@@ -561,8 +563,15 @@ bool aim_active_slot_for(const void* character, uint8_t* out_kind, uint8_t* out_
 bool aim_highlight_suppressed() { return g.suppress; }
 
 void aim_on_hooks_installed() {
-    if (!g.highlight) return;
-    if (hooks_is_live(T_HighlightRefresh)) return;
+    // Offline startup can omit the suppressor. The late install pass after
+    // connecting from the panel must re-evaluate the same verified candidate.
+    if (!g.resolved_highlight) return;
+    if (hooks_is_live(T_HighlightRefresh)) {
+        if (!g.highlight)
+            log_line_lvl(LogLevel::Trace, "AIM", "highlight suppressor live, reachable tiles armed");
+        g.highlight = g.resolved_highlight;
+        return;
+    }
 
     g.highlight = nullptr;
     log_line_lvl(LogLevel::Warn, "AIM",
