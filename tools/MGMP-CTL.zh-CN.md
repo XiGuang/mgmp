@@ -131,6 +131,8 @@ python tools/live_check.py pair build/host.json build/guest.json
 
 `act` 只能取当前 `available` 中的 `alley`、`desert` 或 `lab`。`preference` 可取 `normal`、`hard`、`crazy` 或 `impossible`，`normal_only=true` 时仅可选 `normal`。难度是路线协议的偏好，不能证明原版实际应用该难度。请求走面板使用的同一条路线意图队列。接受后需要分别核对两端的会话、轮次、章节、偏好和 `agreed`，不能只看单端回执。
 
+正常派发的 `session join` 遇到会话拒绝时返回 `failed`。固定的 `reason` 区分 `build_incompatible`、`resources_incompatible`、`handshake_refused` 和普通的 `connection_unavailable`。对端消息、名称和版本哈希不会出现在控制回执中。单条拒绝回执不能证明由哪一端发起，定位时另查双方握手记录。
+
 操作管道已经升级到 v3，请同时构建 DLL 与命令行工具。只读协议仍为 v1。
 
 控制脚本在独立配置中开启 `debug.test_copy`、`debug.live_inspect`、`debug.live_control` 和 `net.loopback_only`。每次使用新生成的 32 位十六进制 `debug.control_key`，只向命令行子进程传递同值的 `MGMP_LAB_KEY`。不打印密钥、配置或原始快照。服务端使用另一条仅限本机当前登录会话的命名管道，核对 PID 和密钥。管道没有通用按钮、路径、内存或脚本接口。网络地址和端口不可通过命令改变。

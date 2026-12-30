@@ -55,6 +55,14 @@ python tools/automation/duo.py --mode fixture --direct
 - `python tools/automation/duo.py --mode real` 只使用原版启动入口，两份受控配置均先离线启动。只有本轮两个经过验证的真实进程都到主菜单后才会选择测试副本。已知本机同路径二次启动受 LAB-001 限制，失败将保留 BLOCKED，在没有新的启动条件时无需重试。脚本不会混用或改用模拟端。
 - 每轮写独立的 `build/test-results/lab-*/report.json` 并输出 JSON。退出码 0、1、2、3、4 分别表示 PASS、FAIL、BLOCKED、INCONCLUSIVE、NOT_RUN。玩家操作按执行侧计数，建房和加入单独记录。报告不含进程号、账号、密钥、猫名、身份值或会话编号。通过仅覆盖至职业页，仍无实战、职业应用、装备或地图证据。
 
+## 混合端版本拒绝
+
+```powershell
+python tools/automation/mixed.py reject-build
+```
+
+此命令需要实机测试授权和 `build_control`。启动一份经过预检的真实房主和一个使用合成住宅的本机模拟客机。保持原有 HELLO、版本和资源校验。客机尝试加入一次。只有客机明确报告构建不兼容、房主自己也记录对应拒绝、没有接纳或握手完成记录、原监听仍在、正常断开和退出并通过正式存档比对才算通过。CLI 中的加入操作预期为 `failed`。运行模式为 `mixed`，PASS 仅说明这一负向用例通过。单纯断网、无法解释的超时或只收到对端拒绝均不能通过。
+
 ## 双端战斗日志严格判定
 
 ```powershell

@@ -354,6 +354,21 @@ class LiveReader(unittest.TestCase):
                              {k: final[k] for k in ('act', 'preference', 'round')})
         self.control(g, 13, 'route accept', 'refused', **final)
 
+    def test_control_refusal_is_classified_and_private(self):
+        h, port = self.server('control')
+        g, _ = self.server('control-resources', port)
+        for p in (h, g):
+            self.control(p, 1, 'game play')
+            self.control(p, 2, 'game load-lab')
+        self.control(h, 3, 'session host')
+        refusal = self.control(g, 3, 'session join', 'failed')
+        self.assertEqual(refusal['reason'], 'resources_incompatible')
+        self.assertTrue(refusal['dispatched'])
+        self.assertNotRegex(json.dumps(refusal), r'[0-9a-f]{16}|resources\.gpak')
+        self.assertFalse(self.query(g, 'snapshot')['state']['connected'])
+        self.assertEqual(self.query(h, 'snapshot')['state']['role'], 'host')
+        self.control(h, 4, 'session disconnect')
+
     def test_control_real_loopback_fixture(self):
         h, port = self.server('control')
         g, _ = self.server('control', port)

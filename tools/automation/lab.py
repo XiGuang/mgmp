@@ -41,7 +41,9 @@ OUTCOMES = ("picker_observed", "lab_home_observed", "loopback_listener", "connec
             "prompt_owner", "prompt_missing", "unexpected_prompt", "prompt_roster",
             "prep_observed", "ready_observed", "roster_or_session_changed",
             "proposal_observed", "route_agreed", "route_changed", "stale_route", "wrong_role",
-            "route_not_editable", "route_unavailable", "disconnected", "deadline", "precondition", "scene_or_profile_changed", "safety_gate",
+            "route_not_editable", "route_unavailable", "disconnected", "deadline", "precondition",
+            "build_incompatible", "resources_incompatible", "handshake_refused", "scene_or_profile_changed",
+            "safety_gate",
             "button_unavailable", "connection_unavailable", "control_error", "reader_left",
             "invalid_request", "stale_or_conflicting_id", "busy", "control_unavailable",
             "pid_mismatch", "missing_lab_key", "reply_timeout", "reply_lost", "pipe_busy")

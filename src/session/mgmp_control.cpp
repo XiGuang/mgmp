@@ -22,6 +22,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <string_view>
 
 namespace mgmp::control {
 namespace {
@@ -199,6 +200,20 @@ void start(Op op,const Arguments& args) {
     if (route_op(op)) expedition::request_route(uint8_t(args.act),uint8_t(args.level));
 }
 
+// The banner can contain remote strings, names and identity hashes. Only
+// expose a fixed classification after an actual Join attempt has ended.
+const char* join_failure() {
+    std::string_view status=session_status();
+    for (std::string_view prefix:{"peer refused: ","refused: "}) {
+        if (status.substr(0,prefix.size())!=prefix) continue;
+        status.remove_prefix(prefix.size());
+        if (status.find("different Mewgenics build (")==0) return "build_incompatible";
+        if (status.find("different resources.gpak (")==0) return "resources_incompatible";
+        return "handshake_refused";
+    }
+    return "connection_unavailable";
+}
+
 void advance() {
     Result r;
     {Lock lock;r=latest;}
@@ -252,7 +267,7 @@ void advance() {
         case Op::Host:
         case Op::Join:
             if (session_request_pending()) break;
-            if (!net_active()) finish("failed","connection_unavailable");
+            if (!net_active()) finish("failed",r.op==Op::Join?join_failure():"connection_unavailable");
             else if (r.op==Op::Host && net_role()==NetRole::Host)
                 finish("success","loopback_listener");
             else if (r.op==Op::Join && net_role()==NetRole::Client && session_ready())

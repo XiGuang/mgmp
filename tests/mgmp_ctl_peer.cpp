@@ -183,6 +183,7 @@ struct Sim {
         Json cfg={{"net",{{"own_cats",true},{"native_box",true},{"loopback_only",true}}},
                   {"debug",{{"live_inspect",profile!="disabled"},{"test_copy",profile!="ordinary"}}}};
         if (profile.rfind("control",0)==0) {
+            if (profile=="control-resources") std::ofstream(root/"resources.gpak")<<"different test index";
             init_box_fixture(profile);
             page=UI::Menu;
             port=port?port:available_port();

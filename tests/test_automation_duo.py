@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch, Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from automation import duo, lab
+from automation import duo, lab, mixed
 
 BIN = PEER = None
 if __name__ == "__main__" and len(sys.argv) == 3:
@@ -116,6 +116,23 @@ class DuoTests(unittest.TestCase):
             self.assertEqual(result["status"], "FAIL" if failed_close else "BLOCKED")
             a.close.assert_called_once()
             b.close.assert_called_once()
+
+    def test_mixed_requires_both_refusals_and_no_acceptance(self):
+        local = "1 0000 SESSION   !! refusing peer 1: different Mewgenics build (0123456789abcdef vs 0123456789abcdee)"
+        peer = local.replace("refusing peer 1:", "peer 1 refused us:") + " (dropping peer, host stays up)"
+        mixed.refusal_evidence([local, peer])
+        for lines in ([peer], [local, local], [local.replace("abcdee", "abcdef")], [],
+                      [local, "3 0000 SESSION  handshake complete -- host"],
+                      [local, "4 0000 SESSION peer 1 'private' accepted (proto 7)"],
+                      [local, "4 0000 EXCEPTION test"], [local, "5 0000 LOCKSTEP !! HALT"]):
+            with self.assertRaises(lab.Stop):
+                mixed.refusal_evidence(lines)
+        reply = dict(ok=False, result="failed", reason="build_incompatible", dispatched=True, replayed=False)
+        mixed.refused(reply)
+        for bad in (dict(ok=True), dict(reason="resources_incompatible"), dict(result="timeout"),
+                    dict(replayed=True), dict(dispatched=False)):
+            with self.assertRaises(lab.Stop):
+                mixed.refused(dict(reply, **bad))
 
     @unittest.skipUnless(BIN, "provide both fixture binaries")
     def test_cli_only_loopback(self):
