@@ -1,0 +1,185 @@
+{
+  "date_utc": "2026-12-30",
+  "mode": "two_real_steam",
+  "mod": "P57-R1",
+  "game_version": "1.1.21239",
+  "steam_build": 25143593,
+  "driver_commit": "452baa02cdc285cc875a5b9c1c59c2c2bffd8547",
+  "versions": [
+    {
+      "serial": 6,
+      "source": "9e5d3015412402e3df5fc56d30910a46cfd51533",
+      "archive": "c663e34d2084a283658eed1c7b40c273e8cae731",
+      "channel": "452baa02cdc285cc875a5b9c1c59c2c2bffd8547"
+    },
+    {
+      "serial": 7,
+      "source": "8f3c8a81a7e40134165130058259742c00ba2706",
+      "archive": "1f290a38a66002c4e2bfd76ce52fd6a7c4983d84",
+      "channel": "3f3b5529e897576ac93bc42f310692e1203df447"
+    }
+  ],
+  "started": "2026-12-30T13:32:19Z",
+  "ended": "2026-12-30T14:08:55Z",
+  "paired_station": {
+    "status": "PASS",
+    "initial_pairings": 1,
+    "repeated_invitations": 0,
+    "transitions": [
+      {
+        "action": "restart",
+        "from": 6,
+        "to": 6,
+        "start_utc": "13:42:17",
+        "ready_by_utc": "13:43:29",
+        "status": "PASS"
+      },
+      {
+        "action": "update",
+        "from": 6,
+        "to": 7,
+        "start_utc": "14:02:43",
+        "ready_by_utc": "14:04:50",
+        "status": "PASS"
+      }
+    ],
+    "normal_stop": "negotiated",
+    "local_campaign_bytes_unchanged": true,
+    "guest_exit_report_received": false
+  },
+  "map": {
+    "status": "PASS",
+    "mode": "paired_cli",
+    "player_actions": 63,
+    "host_actions": 33,
+    "guest_actions": 30,
+    "rounds": [
+      {
+        "generation": 1,
+        "serial": 6,
+        "start_utc": "13:32:19",
+        "end_utc": "13:36:18",
+        "host_actions": 11,
+        "guest_actions": 11
+      },
+      {
+        "generation": 2,
+        "serial": 6,
+        "start_utc": "13:44:05",
+        "end_utc": "13:45:01",
+        "host_actions": 11,
+        "guest_actions": 8
+      },
+      {
+        "generation": 3,
+        "serial": 7,
+        "start_utc": "14:05:02",
+        "end_utc": "14:05:45",
+        "host_actions": 11,
+        "guest_actions": 11
+      }
+    ],
+    "chapter": "alley",
+    "nodes": 22,
+    "position": 19,
+    "stable_samples_per_side": 2
+  },
+  "node_selection": {
+    "mode": "native_ui",
+    "host_actions": 2,
+    "guest_actions": 0,
+    "status": "PASS"
+  },
+  "combat": {
+    "status": "INCONCLUSIVE",
+    "mode": "native_ui_paired_observation",
+    "battles_started": 2,
+    "battles_finished": 0,
+    "player_actions": 11,
+    "host_actions": 6,
+    "guest_actions": 5,
+    "log_agreements": 11,
+    "first_divergence": null,
+    "reason": "stopped_before_battle_end",
+    "strict_dual_log_check": "NOT_RUN",
+    "rounds": [
+      {
+        "generation": 1,
+        "start_utc": "13:36:36",
+        "end_utc": "13:42:22",
+        "host_actions": 3,
+        "guest_actions": 5,
+        "agreed_turns": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5
+        ],
+        "inputs_observed_on_turns": [
+          0,
+          3,
+          5
+        ],
+        "reason": "guest_window_lost_focus_no_new_action"
+      },
+      {
+        "generation": 3,
+        "start_utc": "14:06:05",
+        "end_utc": "14:08:55",
+        "host_actions": 3,
+        "guest_actions": 0,
+        "agreed_turns": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "stable_inputs": [
+          {
+            "turn": 0,
+            "owner": "host",
+            "applied": 0,
+            "native": 0
+          },
+          {
+            "turn": 0,
+            "owner": "host",
+            "applied": 1,
+            "native": 1
+          },
+          {
+            "turn": 0,
+            "owner": "host",
+            "applied": 2,
+            "native": 3
+          },
+          {
+            "turn": 4,
+            "owner": "guest",
+            "applied": 3,
+            "native": 12
+          }
+        ],
+        "checks": "PASS",
+        "intermediate_ai_sample": "INCONCLUSIVE",
+        "reason": "no_guest_combat_command"
+      }
+    ]
+  },
+  "fixes": [
+    "LAB-007",
+    "LAB-010",
+    "LAB-011"
+  ],
+  "not_covered": [
+    "SDK_timeout_recovery_in_game",
+    "battle_command_dispatch",
+    "combat_completion",
+    "reward_and_map_return",
+    "strict_comparison_of_both_raw_logs",
+    "long_run"
+  ]
+}
