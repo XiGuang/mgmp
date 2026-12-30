@@ -27,11 +27,13 @@ else:
 check = lab.check
 SIDES = duo.SIDES
 READS = frozenset(('game status', 'diagnostic summary', 'party inspect', 'cats list',
-                   'route status', 'battle status'))
+                   'route status', 'battle status', 'prep inspect'))
 WRITES = frozenset(('game play', 'game load-lab', 'box add', 'box remove', 'box ready',
                     'route propose', 'route accept', 'session steam-host', 'session steam-join',
-                    'session steam-approve'))
-GOALS = ('menu', 'home', 'boxed', 'room', 'prep')
+                    'session steam-approve', 'prep focus', 'class select', 'class confirm'))
+GOALS = ('menu', 'home', 'boxed', 'room', 'prep', 'classes')
+JOBS = ('Fighter', 'Medic', 'Hunter', 'Mage', 'Tank', 'Thief', 'Necromancer', 'Psychic',
+        'Tinkerer', 'Druid', 'Butcher', 'Monk', 'Jester')
 FIRST_LAUNCHER = '632c97f89f313269860c0db6efd6ba7e7b0f67efaa7fba8a9920f8b182449570'
 TAG = re.compile(r'[0-9a-f]{32}')
 CLI = lab.ROOT / 'build_pair' / 'Release' / 'mgmp_ctl.exe'
@@ -139,6 +141,8 @@ class Driver:
         request = dict(id=self.sequence[side], command=command, **params)
         event = dict(utc=lab.utc(), side=side, id=request['id'], command=command, result='unknown')
         if write:
+            if command == 'class select' and params.get('job') in JOBS:
+                event['job'] = params['job']
             self.events.append(event)
             self.save(self)
         try:
@@ -303,6 +307,66 @@ class Driver:
         for r in views.values():
             check(expected.items() <= r['route'].items(), 'route_mismatch', 'FAIL')
         self.mark('same_agreed_route')
+        if goal == 'classes':
+            self.classes()
+
+    def prep_view(self, side, page):
+        until = time.monotonic()+5
+        previous = None
+        while time.monotonic() < until:
+            r = self.call(side, 'prep inspect')
+            s = r['state']
+            check(not self.frozen and s['role'] == side and s['connected'] and s['pair']['matched']
+                  and s['pair']['ready'] and not s['pair']['frozen'] and s['stage'] == 'prep',
+                  'prep_session_changed', 'FAIL')
+            p = r['prep']
+            if p['observed'] and s['scene'] == page and s['controllable'] and not s['switching']:
+                check(p['handles'] == sorted(c['cat'] for c in self.selected[side])
+                      and p['focus'] in p['handles'], 'prep_roster_changed', 'FAIL')
+                if previous == p:
+                    return p
+                previous = p
+            else:
+                previous = None
+            time.sleep(.08)
+        raise lab.Stop('prep_unconfirmed', 'INCONCLUSIVE')
+
+    def classes(self):
+        for side in SIDES:
+            view = self.prep_view(side, 'ClassChooser')
+            original = {c['cat']: c['job'] for c in self.selected[side]}
+            check(all(job in JOBS or job == 'Colorless' for job in original.values()), 'unknown_job')
+            expected = {h: j for h, j in original.items() if j in JOBS}
+
+            def verified(p):
+                actual = {e['assigned_to']: e['job'] for e in p['jobs'] if e['assigned_to'] is not None}
+                check(all(expected.get(h) == j for h, j in actual.items()) and
+                      all(actual.get(h) == j for h, j in expected.items() if original[h] == 'Colorless'),
+                      'class_assignment_mismatch', 'FAIL')
+
+            verified(view)
+            for handle, current in original.items():
+                if current != 'Colorless':
+                    continue  # Preserve an existing job, even when its tag is hidden.
+                if view['focus'] != handle:
+                    self.call(side, 'prep focus', cat=handle)
+                    view = self.prep_view(side, 'ClassChooser')
+                    verified(view)
+                check(view['focus'] == handle, 'prep_focus_changed', 'FAIL')
+                available = [e['job'] for e in view['jobs'] if e['selectable'] and e['assigned_to'] is None]
+                choice = next((j for j in JOBS if available.count(j) == 1 and j not in expected.values()), None)
+                check(choice is not None, 'class_unavailable')
+                self.call(side, 'class select', cat=handle, job=choice)
+                expected[handle] = choice
+                view = self.prep_view(side, 'ClassChooser')
+                verified(view)
+            self.mark(side+'_classes_confirmed')
+            self.call(side, 'class confirm')
+            self.prep_view(side, 'StorageItems')
+        self.wait('both_storage_pages', lambda v: all(
+            r['state']['connected'] and r['state']['stage'] == 'prep'
+            and r['state']['scene'] == 'StorageItems' and r['state']['pair']['matched']
+            and r['prep']['observed'] for r in v.values()), 'prep inspect')
 
 
 def inspect_kit(root):
@@ -387,7 +451,7 @@ def interactive(driver, station, on_goal):
             side = item.pop('side', None)
             command = item.pop('command', None)
             check(type(command) is str and type(side) is str and
-                  not (set(item)-{'cat', 'act', 'round', 'preference', 'timeout_ms'}), 'invalid_request')
+                  not (set(item)-{'cat', 'act', 'round', 'preference', 'job', 'timeout_ms'}), 'invalid_request')
             emit(driver.call(side, command, **item))
         except lab.Stop as e:
             result = dict(event='stopped', reason=str(e), frozen=driver.frozen)

@@ -1,15 +1,19 @@
 #pragma once
 // Paired station messages are independent of the game wire and the local
 // control pipe. No strings, Steam identities, save keys, paths or ports.
+#include "mgmp_lab_jobs.h"
 #include <cstdint>
 namespace mgmp::rpc {
 enum class Kind : uint32_t {
     Status=1, Cats, Party, Route, Diagnostic, Battle,
     Play, LoadLab, BoxAdd, BoxRemove, Ready, Propose, Accept,
-    SteamHost, SteamJoin, SteamApprove
+    SteamHost, SteamJoin, SteamApprove,
+    Prep, PrepFocus, ClassSelect, ClassConfirm
 };
-inline bool read(Kind k) { return k>=Kind::Status && k<=Kind::Battle; }
+inline bool read(Kind k) { return (k>=Kind::Status && k<=Kind::Battle) || k==Kind::Prep; }
 inline bool box(Kind k) { return k==Kind::BoxAdd || k==Kind::BoxRemove; }
+inline bool has_cat(Kind k) { return box(k) || k==Kind::PrepFocus || k==Kind::ClassSelect; }
+inline bool prep_op(Kind k) { return k==Kind::PrepFocus || k==Kind::ClassSelect || k==Kind::ClassConfirm; }
 inline bool route(Kind k) { return k==Kind::Propose || k==Kind::Accept; }
 constexpr uint32_t max_response=16384;
 constexpr uint64_t max_id=(1ULL<<53)-1;
@@ -21,10 +25,11 @@ struct Call {
         if (!id || id>max_id || timeout_ms<250 || timeout_ms>20000) return false;
         if (route(kind)) return !cat && act>=1 && act<=3 && level<4 &&
             round<UINT32_MAX && (kind!=Kind::Accept || round);
-        if (round || act || level) return false;
-        if (box(kind)) return cat>0 && cat<=128;
+        if (round || level) return false;
+        if (has_cat(kind)) return cat>0 && cat<=128 && (kind==Kind::ClassSelect?lab::job_choice(act):!act);
+        if (act) return false;
         return !cat && (read(kind) || kind==Kind::Play || kind==Kind::LoadLab || kind==Kind::Ready ||
-            kind==Kind::SteamHost || kind==Kind::SteamJoin || kind==Kind::SteamApprove);
+            kind==Kind::SteamHost || kind==Kind::SteamJoin || kind==Kind::SteamApprove || kind==Kind::ClassConfirm);
     }
     bool operator==(const Call& q) const {
         return id==q.id && kind==q.kind && timeout_ms==q.timeout_ms && cat==q.cat &&

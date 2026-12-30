@@ -21,7 +21,7 @@ if __name__ == '__main__':
 
 
 @unittest.skipUnless(RPC and os.name == 'nt', 'requires station fixture')
-class Paired(unittest.TestCase):
+class PairFixture(unittest.TestCase):
     drive = live.LiveReader.drive
     wait = live.LiveReader.wait
     query = live.LiveReader.query
@@ -113,6 +113,8 @@ class Paired(unittest.TestCase):
     def request(self, side, n, command, ok=True, **params):
         return self.run_cli(self.h, self.hostkey, side, dict(id=n, command=command, **params), ok)
 
+
+class Paired(PairFixture):
     def test_local_and_remote(self):
         # The host has already bound its deployment. Only the guest should
         # ever report this fixture, even when both cwd values are identical.
@@ -243,6 +245,28 @@ class Paired(unittest.TestCase):
         d = self.request('guest', 3, 'diagnostic summary')['diagnostics']
         self.assertTrue(d['frozen'])
         self.assertEqual(self.drive(self.g, 'status')['plays'], 0)
+
+
+class Preparation(PairFixture):
+    def test_prep_on_both_stations(self):
+        self.pair()
+        driver = paired.Driver(paired.Endpoint(live.CLI, self.h.pid, self.hostkey),
+                               dict(act='alley', preference='normal'))
+        driver.probe('classes', dict(host=[1, 2], guest=[2, 1]))
+        self.assertIn('both_storage_pages', driver.marks)
+        for side in paired.SIDES:
+            self.assertEqual([e['command'] for e in driver.events if e['side'] == side
+                              and e['command'].startswith('class ')],
+                             ['class select', 'class select', 'class confirm'])
+            view = self.request(side, 150, 'prep inspect')
+            self.assertEqual(view['state']['scene'], 'StorageItems')
+            self.assertEqual(view['prep'], dict(observed=True, handles=[1, 2], focus=1, jobs=[], items=1))
+            self.assertNotIn('9007199254740993', json.dumps(view))
+            self.request(side, 151, 'class confirm', False)
+            self.request(side, 152, 'prep focus', False, cat=3)
+            self.request(side, 153, 'prep focus', cat=2)
+            self.assertTrue(self.request(side, 153, 'prep focus', cat=2)['replayed'])
+            self.assertEqual(self.request(side, 154, 'prep inspect')['prep']['focus'], 2)
 
 
 if __name__ == '__main__':

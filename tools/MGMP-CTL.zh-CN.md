@@ -256,6 +256,17 @@ ctest --test-dir build_inspect -C Release -R test_ctl_live --output-on-failure
 
 测试中先执行 `game play` 和 `game load-lab`，再用 `cats list` 获取本机临时编号。请求 `box add` 和 `box remove` 使用该编号，每次都重新核对名单与身份。`route propose` 和 `route accept` 使用本机最近一次 `route status` 观察到的冒险，调用方还必须提供准确的 round、act 和 preference。诊断数据不包含猫名、账号、存档键、原始日志或本机密钥。
 
+配对工作站的整备命令要求两端都包含对应实现。先用 `prep inspect` 获取 `prep.observed`。读数可靠时，`handles` 是本端两只猫的临时编号，`focus` 为当前焦点，`jobs` 列出职业、分配编号及按钮是否可供选择，`items` 为物品格数量。房主和客机可能使用相同的临时编号，必须同时指定目标端。工作站会在本地比对该端的队伍、身份和所属玩家。缺少任一证据时返回 `observed=false`，不允许据此选职业。原始物品编号和存档键不会传出。
+
+```jsonl
+{"id":30,"command":"prep inspect"}
+{"id":31,"command":"prep focus","cat":2}
+{"id":32,"command":"class select","cat":2,"job":"Medic"}
+{"id":33,"command":"class confirm"}
+```
+
+仅在需要切换焦点时执行第二条，只有两猫均有职业才执行最后一条。确认后重新读取两端的 `StorageItems` 和名单。
+
 ```powershell
 cmake --build build --config Release --target test_station_rpc test_ctl_observer mgmp_ctl
 ctest --test-dir build -C Release -R '^test_(station_rpc|ctl_live)$' --output-on-failure

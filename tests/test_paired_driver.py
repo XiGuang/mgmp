@@ -94,6 +94,31 @@ class DriverChecks(unittest.TestCase):
                 driver.call('host', 'game play')
             self.assertTrue(driver.frozen)
 
+    def test_class_selection_preserves_original_job_and_checks_result(self):
+        driver = paired.Driver(Mock(), {})
+        driver.selected = dict(host=[dict(cat=1, job='Hunter'), dict(cat=2, job='Colorless')])
+        driver.call = Mock()
+        driver.prep_view = Mock(return_value=dict(focus=2, jobs=[
+            dict(job='Fighter', assigned_to=None, selectable=True)]))
+        with self.assertRaisesRegex(lab.Stop, 'class_assignment_mismatch'):
+            driver.classes()
+        driver.call.assert_called_once_with('host', 'class select', cat=2, job='Fighter')
+        driver.call.reset_mock()
+        driver.prep_view.return_value['jobs'][0]['assigned_to'] = 1
+        with self.assertRaisesRegex(lab.Stop, 'class_assignment_mismatch'):
+            driver.classes()
+        driver.call.assert_not_called()
+
+    def test_refuse_wrong_prep_roster(self):
+        driver = paired.Driver(Mock(), {})
+        driver.selected = dict(guest=cats(7, 8))
+        state = dict(role='guest', stage='prep', scene='ClassChooser', controllable=True,
+                     switching=False, connected=True, pair=dict(ready=True, matched=True, frozen=False))
+        driver.call = Mock(return_value=dict(state=state, prep=dict(observed=True, handles=[2, 3], focus=2)))
+        with self.assertRaisesRegex(lab.Stop, 'prep_roster_changed'):
+            driver.prep_view('guest', 'ClassChooser')
+        driver.call.assert_called_once_with('guest', 'prep inspect')
+
     def test_owner_swap_is_a_failure(self):
         chosen = dict(host=cats(1, 2), guest=cats(3, 4))
         views = {}

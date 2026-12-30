@@ -69,12 +69,19 @@ class StationRPC(unittest.TestCase):
                           ('box remove', dict(cat=2**32+1)), ('game play', dict(timeout_ms=249)),
                           ('game play', dict(timeout_ms=20001)), ('game play', dict(cat=1)),
                           ('diagnostic summary', dict(path='x')), ('game status', dict(data={})),
+                          ('prep focus', dict(cat=0)), ('class confirm', dict(cat=2)),
+                          ('class select', dict(cat=1)), ('class select', dict(cat=1, job='Cleric')),
+                          ('class select', dict(cat=1, job='Fighter', force=True)),
+                          ('class select', dict(cat=True, job='Medic')),
                           ('route accept', dict(round=0, act='alley', preference='normal'))]:
             self.assertEqual(call(1, cmd, 'refused', **args)['reason'], 'invalid_request')
         for n in (0, -1, True, 2**53, 2**64):
             call(n, 'game play', 'refused')
         self.assertEqual(self.drive(p, 'status')['plays'], 0)
         self.assertEqual(call(1, 'game status')['state']['scene'], 'MainMenu')
+        self.assertEqual(call(2, 'prep inspect')['prep'], dict(observed=False))
+        self.assertEqual(call(3, 'class select', 'refused', cat=1, job='Medic')['reason'],
+                         'prep_unavailable')
 
     def test_pid_bound_actions_and_receipts(self):
         p, _ = self.server('control')

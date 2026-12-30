@@ -79,7 +79,9 @@ python tools/automation/station_channel.py --pair --serial $nextSerial
 python -B tools/automation/paired.py --kit "$kit" --goal prep --interactive
 ```
 
-`--goal` 还可选 `menu`、`home`、`boxed`、`room`。从 `home` 开始时，可在交互会话中分别输入 `{"side":"guest","command":"cats list"}` 和 `{"side":"host","command":"cats list"}`，再用 `{"goal":"prep","guest":[1,2],"host":[1,2]}` 选择本轮名单。也可在启动时传 `--guest-cats 1 2 --host-cats 1 2`。省略编号时按名单顺序选择两端不重复的四只猫。每次装箱后和联机后重新核验。用于跨机比对的临时身份标记以本次邀请为密钥，只保留在本轮交互中。
+`--goal` 还可选 `menu`、`home`、`boxed`、`room`、`classes`。从 `home` 开始时，可在交互会话中分别输入 `{"side":"guest","command":"cats list"}` 和 `{"side":"host","command":"cats list"}`，再用 `{"goal":"prep","guest":[1,2],"host":[1,2]}` 选择本轮名单。也可在启动时传 `--guest-cats 1 2 --host-cats 1 2`。省略编号时按名单顺序选择两端不重复的四只猫。每次装箱后和联机后重新核验。用于跨机比对的临时身份标记以本次邀请为密钥，只保留在本轮交互中。
+
+开发构建的 `--goal classes` 从相同的双机流程继续，分别复核本端焦点和名单，保留已有职业。对无职业猫优先按战士、医师、猎人、法师等固定顺序选择原版当前可用的职业。两端都到达仓库并取得稳定读数后才算通过。第 2 版只支持到 `prep`，使用新目标前两端均须升级到含整备命令的版本。
 
 交互会话自行维护每端请求序号。输入 `{"side":"guest","command":"diagnostic summary"}` 读取客机诊断，输入 `quit` 结束驱动。游戏窗口仍由测试员正常关闭，若传入 `--close-host`，则在结束前请求已核对的本地房主正常退出。驱动不操作来历不明的窗口。测试员须确认两端的退出和正式存档核对结果。
 

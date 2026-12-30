@@ -39,5 +39,6 @@ private:
     Json receipt_,last_action_,latest_;
     Json execute(const Call&,uint64_t deadline);
     Json roster(const Json&,const Json&);
+    Json prep(const Json&,const Json&) const;
 };
 } // namespace lab_rpc

@@ -20,7 +20,8 @@ constexpr Label commands[]={
     {Kind::SteamApprove,"session steam-approve"},
     {Kind::Play,"game play"},{Kind::LoadLab,"game load-lab"},{Kind::BoxAdd,"box add"},
     {Kind::BoxRemove,"box remove"},{Kind::Ready,"box ready"},{Kind::Propose,"route propose"},
-    {Kind::Accept,"route accept"}
+    {Kind::Accept,"route accept"},{Kind::Prep,"prep inspect"},{Kind::PrepFocus,"prep focus"},
+    {Kind::ClassSelect,"class select"},{Kind::ClassConfirm,"class confirm"}
 };
 Json clean_reason(const Json& r) {
     return label(r,"reason",{"precondition","safety_gate","missing_lab_key","invalid_request",
@@ -36,11 +37,22 @@ Json clean_reason(const Json& r) {
         "unreadable_actor","ambiguous_actor","actor_unavailable","box_unavailable","unreadable_box",
         "box_limit","inconsistent_location","already_boxed","room_unavailable","not_boxed",
         "unknown_origin","native_placement_rejected","box_mismatch","prompt_owner",
-        "prompt_missing","unexpected_prompt","prompt_roster"});
+        "prompt_missing","unexpected_prompt","prompt_roster",
+        "prep_unavailable","prep_party_changed","prep_assignment_invalid","not_local_cat",
+        "already_focused","prep_index_limit","wrong_prep_page","unassigned_class","wrong_focus",
+        "class_already_set","class_unavailable","ambiguous_class","ambiguous_prep_button",
+        "prep_button_unavailable","prep_binding_changed","prep_changed","focus_observed",
+        "class_observed","storage_observed","prep_detached","prep_focus_pending","prep_roster_pending",
+        "prep_roster_invalid","prep_controller_unavailable","prep_entries_unavailable",
+        "prep_tag_unreadable","prep_item_unreadable","prep_buttons_unavailable"});
 }
 Json job(const Json& c,const char* field) {
-    return label(c,field,{"","Colorless","Fighter","Mage","Hunter","Cleric","Thief","Tank",
-        "Necromancer","Druid","Tinkerer","Monk","Butcher","Jester","Psychic"});
+    const auto it=c.find(field);
+    if (it!=c.end() && it->is_string()) {
+        const auto& value=it->get_ref<const std::string&>();
+        if (value.empty() || value=="Colorless" || mgmp::lab::job_id(value)) return value;
+    }
+    return "unknown";
 }
 Json owner(const Json& c) {return label(c,"owner",{"host","guest","solo","ai"});}
 Json side_status(const Json& s,const char* key) {
@@ -135,13 +147,18 @@ bool parse(const std::string& line,Call& out) {
         return true;
     };
     if (r.contains("timeout_ms") && !number("timeout_ms",q.timeout_ms)) return false;
-    if (box(q.kind) && !number("cat",q.cat)) return false;
+    if (has_cat(q.kind) && !number("cat",q.cat)) return false;
+    if (q.kind==Kind::ClassSelect) {
+        if (!r.contains("job") || !r["job"].is_string()) return false;
+        q.act=mgmp::lab::job_id(r["job"].get_ref<const std::string&>());
+    }
     if (route(q.kind)) {
         if (!number("round",q.round) || !r.contains("act") || !r.contains("preference")) return false;
         for (q.act=1;q.act<=3 && r["act"]!=mgmp::inspect::acts[q.act];++q.act) {}
         while (q.level<4 && r["preference"]!=mgmp::inspect::levels[q.level]) ++q.level;
     }
-    if (r.size()!=2u+r.contains("timeout_ms")+box(q.kind)+3u*route(q.kind) || !q.valid()) return false;
+    if (r.size()!=2u+r.contains("timeout_ms")+has_cat(q.kind)+(q.kind==Kind::ClassSelect)+
+        3u*route(q.kind) || !q.valid()) return false;
     out=q;
     return true;
 }
@@ -208,6 +225,62 @@ Json Station::roster(const Json& s,const Json& d) {
     return rows;
 }
 
+// Only a pair of known local residents can acquire handles on the prep
+// screen. Slot keys may collide across computers, so check owner AND identity.
+Json Station::prep(const Json& s,const Json& d) const {
+    const auto& p=s.at("prep");
+    if (!flag(s,"connected") || flag(s,"switching") || !flag(s,"scene_controllable") ||
+        s.at("stage")!="prep" || s.at("route").at("phase")!="agreed" ||
+        !flag(p,"observed") || !flag(p,"focus_matches") || !d.contains("prep") ||
+        p.at("page")!=s.at("scene") || p.at("count")!=2 || p.at("ids").size()!=2 ||
+        s.at("local").at("ids").size()!=2 || d.at("party").size()!=4) return nullptr;
+    const bool classes=s.at("scene")=="ClassChooser";
+    if (!classes && s.at("scene")!="StorageItems") return nullptr;
+    auto handle=[&](const Json& id) -> unsigned {
+        if (!id.is_number_unsigned()) return 0;
+        for (size_t i=0;i<cats_.size();++i) if (id==cats_[i].key) return unsigned(i+1);
+        return 0;
+    };
+    std::set<unsigned> handles;
+    for (const auto& id:p["ids"]) {
+        const auto h=handle(id);
+        if (!h || !handles.insert(h).second) return nullptr;
+        unsigned boxed=0,resident=0;
+        for (const auto& actual:s["local"]["ids"]) if (id==actual) ++boxed;
+        for (const auto& c:d["party"]) if (c.at("owner")==s.at("role") &&
+            c.at("id")==id && c.contains("identity") && c.at("identity")==cats_[h-1].identity) ++resident;
+        if (boxed!=1 || resident!=1) return nullptr;
+    }
+    const auto focus=handle(p.at("cat"));
+    if (!handles.count(focus)) return nullptr;
+    const auto& entries=d.at("prep").at("entries");
+    const auto& buttons=d.at("prep").at("buttons");
+    if (!entries.is_array() || !buttons.is_array() || entries.size()>(classes?32u:512u)) return nullptr;
+    Json result={{"observed",true},{"handles",handles},{"focus",focus},{"jobs",Json::array()},
+                 {"items",classes?0u:entries.size()}};
+    std::set<unsigned> assigned;
+    if (classes) for (size_t i=0;i<entries.size();++i) {
+        const auto& entry=entries.at(i);
+        auto choice=job(entry,"job");
+        Json target=nullptr;
+        if (!entry.at("assigned_to").is_null()) {
+            auto h=handle(entry.at("assigned_to"));
+            if (!handles.count(h) || !assigned.insert(h).second) return nullptr;
+            target=h;
+        }
+        unsigned found=0;
+        bool ready=false;
+        for (const auto& b:buttons) if (b.at("kind")=="class_tag" && b.at("entry")==i) {
+            ++found;
+            ready=flag(b,"ready") && b.at("trigger")=="press" && b.at("on_press")==false;
+        }
+        const bool known=mgmp::lab::job_id(choice.get_ref<const std::string&>())!=0;
+        result["jobs"].push_back({{"job",choice},{"assigned_to",target},
+            {"selectable",known && target.is_null() && found==1 && ready}});
+    }
+    return result;
+}
+
 Json Station::execute(const Call& q,uint64_t deadline) {
     collect();
     if (frozen_ && !read(q.kind)) return failure(q.id,"writes_frozen");
@@ -240,6 +313,10 @@ Json Station::execute(const Call& q,uint64_t deadline) {
             result["cats"]=std::move(cats);
         }
         if (q.kind==Kind::Party) result["party"]=party(d.at("party"),group_);
+        if (q.kind==Kind::Prep) {
+            auto current=prep(s,d);
+            result["prep"]=current.is_null()?Json{{"observed",false}}:std::move(current);
+        }
         if (q.kind==Kind::Route) {
             result["route"]=vote(s.at("route"));
             if (s.contains("run") && s["run"].is_string()) run_=s.at("run").get<std::string>();
@@ -248,9 +325,19 @@ Json Station::execute(const Call& q,uint64_t deadline) {
     }
     if (frozen_) return failure(q.id,"writes_frozen");
     Json local={{"id",q.id},{"command",name(q.kind)}};
-    if (box(q.kind)) {
+    if (prep_op(q.kind)) {
+        const auto current=prep(s,d);
+        if (current.is_null()) return failure(q.id,"prep_unavailable");
+        if (has_cat(q.kind)) {
+            bool found=false;
+            for (const auto& h:current.at("handles")) if (h==q.cat) found=true;
+            if (!found) return failure(q.id,"not_local_cat");
+        }
+        if (q.kind==Kind::ClassSelect) local["job"]=mgmp::lab::jobs[q.act];
+    }
+    if (has_cat(q.kind)) {
         if (q.cat>cats_.size()) return failure(q.id,"unknown_cat_handle");
-        if (roster(s,d).is_null()) return failure(q.id,"stale_roster");
+        if (box(q.kind) && roster(s,d).is_null()) return failure(q.id,"stale_roster");
         local["cat"]=cats_.at(q.cat-1).key;
     }
     if (route(q.kind)) {
