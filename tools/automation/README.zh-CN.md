@@ -102,11 +102,16 @@ python -B tools/automation/progression.py plan $templates[0] map desert
 python -B tools/automation/progression.py choose boss queenhippo
 python -B tools/automation/progression.py choose class Medic --exact
 python -B tools/automation/progression.py choose class Medic --other map alley --act alley --exact
+python -B tools/automation/progression.py choose map alley --other map alley --different progress --different gear --guest-food 5 --exact
 ```
 
 - `recorded` 表示起点、解锁标记或授予名单已提供直接证据，`pending` 表示存在待办剧情或次日目标，`needs_play` 列出建议推进的步骤，`unresolved` 表示还有未读取或不能直接证实的条件。`in_game` 保持 `NOT_RUN`。即使规则显示职业默认授予，也不替缺失的解锁表作证。
 - 默认优先直接证据，再按缺口数量、步骤估计和本机编号排序。多个触发顺序保留为候选，步骤数量是启发式估计。未承诺最短路线或必然触发。Boss 次数读取专用计数器，不拿其他通关总数补齐。每个 `confirm` 都需要后续检查。
 - `--exact` 要求指定的每个目标都有直接记录。`--gold` 和 `--food` 指定主模板的资源下限，重复 `--carry` 可以要求多份同名物品，只统计已选猫穿戴及背包。双端用 `--other 类型 名称` 指定客机目标，并可选 `--act` 及 `--preference`，默认 `alley normal`。没有可证明的匹配时返回 `INCONCLUSIVE` 和退出码 2。
+- 客机可独立使用 `--guest-gold`、`--guest-food` 与重复的 `--guest-carry`。多次 `--different` 表示每项都必须有可核实的差异。比如上例在两端都能选择小巷时，要求进度和所选猫的穿戴均不同，且客机至少有 5 份食物。筛选后再次核对两份镜像与选猫组合。
+- `save_templates.py pair` 的 `differences` 与选择结果 `agreement.differences` 使用同一判定。值为 `true` 表示观察到不同，`false` 表示在已解析范围内相同，`null` 表示证据不足。后两者都不能满足差异条件。
+- `progress` 要求起始路线 `routes`、解锁职业 `classes`、解锁首领 `bosses`、到访及普通通关 `journal`、已识别的职业待办及 NPC 目标 `tasks`、允许的进度标记及计数 `flags` 中至少一项不同。各项可单独筛选。未解码的任务不推定已经完成。
+- `day`、住宅金币及食物 `resources`、所选猫穿戴 `gear`、背包 `backpack`、仓库 `storage` 分别判断，均不单独证明任务进度有别。使用同次双住宅解析的精确物品记录和重数，穿戴还核对各槽组合。忽略选猫顺序和库存排列。物品字节有差异不代表原版战斗效果一定不同。
 - 规划的 PASS 表示得到了计划或通过筛选的模板。仍需逐步进行实机验证。切勿以覆盖正式存档的方式试用。
 
 ## 两台电脑的 Steam 观察包

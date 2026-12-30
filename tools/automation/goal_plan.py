@@ -176,15 +176,20 @@ def evaluate(catalog, source, kind, name):
 
 
 def choose(catalog, target, *, other=None, act='alley', preference='normal',
-           exact=False, gold=0, food=0, carry=()):
+           exact=False, gold=0, food=0, carry=(), different=(),
+           guest_gold=0, guest_food=0, guest_carry=()):
     """Prefer direct evidence, then fewer unknowns, then fewer suggested steps."""
     catalog.explain(*target)
     if other:
         catalog.explain(*other)
-    lab.check(all(type(n) is int and 0 <= n <= 10**9 for n in (gold, food)), 'invalid_resource_limit')
-    lab.check(all(re.fullmatch(r'[A-Za-z0-9_]{1,96}', name) and name != 'unknown' for name in carry),
-              'invalid_item_filter')
-    host, guest = [], []
+    lab.check(other or not (different or guest_gold or guest_food or guest_carry), 'guest_goal_required')
+    lab.check(len(different) == len(set(different)) and set(different) <= set(templates.DIFFERENCES),
+              'invalid_difference_filter')
+    lab.check(all(type(n) is int and 0 <= n <= 10**9 for n in (gold, food, guest_gold, guest_food)),
+              'invalid_resource_limit')
+    lab.check(all(type(name) is str and re.fullmatch(r'[A-Za-z0-9_]{1,96}', name) and name != 'unknown'
+                  for name in (*carry, *guest_carry)), 'invalid_item_filter')
+    host, guest, pins = [], [], {}
     skipped = 0
     for name in templates.packages():
         try:
@@ -196,15 +201,18 @@ def choose(catalog, target, *, other=None, act='alley', preference='normal',
             skipped += 1
             continue
         planner = Planner(catalog, view, recipe['pair'])
-        if other:
-            if act not in view['routes']:
-                continue
-            second = planner.plan(*other)
-            if not exact or second['evidence'] == 'recorded':
-                guest.append((rank(second), name, second))
+        if other and act not in view['routes']:
+            continue
         on_hand = Counter(v['item'] for v in view['inventory']['backpack'])
         on_hand.update(v['item'] for cat in view['cats'] if cat['cat'] in recipe['pair']
                        for v in cat['worn'] if v)
+        if other:
+            pins[name] = templates.selection_key(image, recipe)
+            if (view['gold'] >= guest_gold and view['food'] >= guest_food
+                    and not Counter(guest_carry) - on_hand):
+                second = planner.plan(*other)
+                if not exact or second['evidence'] == 'recorded':
+                    guest.append((rank(second), name, second))
         if view['gold'] < gold or view['food'] < food or Counter(carry) - on_hand:
             continue
         first = planner.plan(*target)
@@ -225,13 +233,15 @@ def choose(catalog, target, *, other=None, act='alley', preference='normal',
     # One ordered stream per primary keeps memory linear in library size.
     for _, h, g, first, second in heapq.merge(*(combinations(*row) for row in host)):
         try:
-            proof = templates.pair(h, g, act, preference)
+            proof = templates.pair(h, g, act, preference, pins=(pins[h], pins[g]))
+            if not all(proof['differences'][k] is True for k in different):
+                continue
         except lab.Stop as exc:
             if str(exc) not in ('overlapping_cats', 'combined_backpack_limit', 'route_unavailable'):
                 raise
             continue
         return dict(host=dict(template=h, plan=first), guest=dict(template=g, plan=second),
-                    agreement=proof, rejected_replays=skipped)
+                    agreement=proof, required_differences=list(different), rejected_replays=skipped)
     raise lab.Stop('no_verified_pair', 'INCONCLUSIVE')
 
 
@@ -248,6 +258,10 @@ def add_commands(sub):
             parser.add_argument('--food', type=int, default=0)
             parser.add_argument('--carry', action='append', default=[])
             parser.add_argument('--other', nargs=2, metavar=('GUEST_KIND', 'GUEST_NAME'))
+            parser.add_argument('--different', choices=templates.DIFFERENCES, action='append', default=[])
+            parser.add_argument('--guest-gold', type=int)
+            parser.add_argument('--guest-food', type=int)
+            parser.add_argument('--guest-carry', action='append', default=[])
             parser.add_argument('--act', choices=templates.ACTS)
             parser.add_argument('--preference', choices=templates.PREFERENCES)
 
@@ -257,9 +271,12 @@ def execute(catalog, args):
     if args.command == 'plan':
         report.update(plan=evaluate(catalog, args.source, args.kind, args.name))
     else:
-        lab.check(args.other or not (args.act or args.preference), 'guest_goal_required')
+        lab.check(args.other or not (args.act or args.preference or args.different or args.guest_carry
+                                     or args.guest_gold is not None or args.guest_food is not None),
+                  'guest_goal_required')
         report.update(scope='template_selection', **choose(
             catalog, (args.kind, args.name), other=args.other, act=args.act or 'alley',
             preference=args.preference or 'normal', exact=args.exact, gold=args.gold,
-            food=args.food, carry=args.carry))
+            food=args.food, carry=args.carry, different=args.different, guest_gold=args.guest_gold or 0,
+            guest_food=args.guest_food or 0, guest_carry=args.guest_carry))
     return report

@@ -32,12 +32,13 @@ int main(int argc,char** argv) {
         auto item=gear("Quest");
         item.bytes[item.bytes.size()-2]=1;
         db.file("inventory_storage",bucket({item}));
-    } else if (mode=="guest" || mode=="guest-start" || mode=="guest-other") {
+    } else if (mode=="guest" || mode=="guest-start" || mode=="guest-other" || mode=="guest-journal") {
         db.set("current_day",90);
         db.put_cat(1,cat(301,87,1,0,"Shield"));
         db.put_cat(2,cat(302,87));
         db.set("mapflag_DesertUnlocked",0);
-        if (mode!="guest") private_scene(db,true,mode=="guest-start"?"alley":"desert");
+        if (mode=="guest-journal") seed_journal(db,1,97,1);
+        else if (mode!="guest") private_scene(db,true,mode=="guest-start"?"alley":"desert");
     } else if (mode=="adventure" || mode=="extra-item") {
         private_scene(db,false,"alley");
         if (mode=="extra-item") db.file("inventory_backpack",bucket({gear("Unowned")}));

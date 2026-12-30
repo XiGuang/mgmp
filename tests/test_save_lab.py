@@ -324,6 +324,93 @@ class Saves(unittest.TestCase):
         with self.assertRaisesRegex(lab.Stop, 'template_changed'):
             goals.evaluate(catalog, host, 'map', 'alley')
 
+    def test_mixed_templates_need_proof_of_each_requested_difference(self):
+        catalog = progression.Catalog()
+        catalog.add('map', 'alley', 'fixture', 'entry', [])
+        target = ('map', 'alley')
+        a = self.package(image('journal'), dict(pair=[1, 2], food=12, pack=[1, 2]))
+        b = self.package(image('guest-journal'), dict(pair=[2, 1], gold=5))
+        required = ('progress', 'classes', 'bosses', 'journal', 'routes', 'flags', 'day', 'gear',
+                    'resources', 'backpack', 'storage')
+        result = goals.choose(catalog, target, other=target, gold=100, carry=['Stick']*2, guest_food=100,
+                              guest_carry=['Shield'], different=required, exact=True)
+        self.assertEqual((result['host']['template'], result['guest']['template']), (a, b))
+        evidence = result['agreement']['differences']
+        self.assertEqual(set(evidence), set(templates.DIFFERENCES))
+        self.assertEqual({k for k, v in evidence.items() if v}, set(required))
+        self.assertIs(evidence['tasks'], False)
+        self.assertEqual(templates.pair(b, a)['differences'], evidence)
+        parser = argparse.ArgumentParser()
+        goals.add_commands(parser.add_subparsers(dest='command', required=True))
+        args = parser.parse_args('choose map alley --other map alley --guest-food 100 --guest-carry Shield '
+                                 '--gold 100 --different progress --different classes'.split())
+        match = goals.execute(catalog, args)
+        self.assertEqual((match['host']['template'], match['guest']['template']), (a, b))
+        self.assertEqual(match['required_differences'], ['progress', 'classes'])
+        with self.assertRaisesRegex(lab.Stop, 'guest_goal_required'):
+            goals.execute(catalog, parser.parse_args('choose map alley --guest-gold 0'.split()))
+        self.assertNotIn('sha256', json.dumps(result))
+        self.assertNotIn('variant', json.dumps(result))
+        with self.assertRaisesRegex(lab.Stop, 'no_verified_pair'):
+            goals.choose(catalog, target, other=target, different=['progress', 'tasks'])
+        with self.assertRaisesRegex(lab.Stop, 'no_verified_match'):
+            goals.choose(catalog, target, other=target, guest_carry=['Shield']*2)
+        for fields in [dict(different=['gear']), dict(guest_carry=['Shield']), dict(guest_gold=3)]:
+            with self.assertRaisesRegex(lab.Stop, 'guest_goal_required'):
+                goals.choose(catalog, target, **fields)
+        for fields in [dict(different=['day', 'day']), dict(different=['all']), dict(guest_gold=-1),
+                       dict(guest_food=True), dict(guest_carry=['unknown'])]:
+            with self.assertRaises(lab.Stop):
+                goals.choose(catalog, target, other=target, **fields)
+
+    def test_unreadable_progress_does_not_imply_a_difference(self):
+        catalog = progression.Catalog()
+        catalog.add('map', 'alley', 'fixture', 'entry', [])
+        target = ('map', 'alley')
+        host = self.package(self.original)
+        other = altered(image('guest'), "UPDATE properties SET data=1 WHERE key='mapflag_DesertUnlocked'")
+        guest = self.package(other)
+        result = templates.pair(host, guest)['differences']
+        for key in ('progress', 'classes', 'bosses', 'journal', 'tasks'):
+            self.assertIsNone(result[key])
+        self.assertTrue(result['day'] and result['gear'])
+        self.assertFalse(result['flags'] or result['resources'] or result['backpack'])
+        with self.assertRaisesRegex(lab.Stop, 'no_verified_pair') as exc:
+            goals.choose(catalog, target, other=target, different=['progress'])
+        self.assertEqual(exc.exception.status, 'INCONCLUSIVE')
+        # A new, eligible template lets the same search proceed.
+        fresh = self.package(image('guest-journal'))
+        match = goals.choose(catalog, target, other=target, carry=['Original'], different=['progress'])
+        self.assertEqual(match['guest']['template'], fresh)
+        self.assertIsNone(match['agreement']['differences']['classes'])
+
+    def test_exact_item_variants_without_order_or_row_number_bias(self):
+        a, b = saves.project(image('journal'), image('journal'))
+        pairs = ([1, 2], [2, 1])
+        b['inventory']['storage'].reverse()
+        b['cats'].reverse()
+        b['unlocks']['classes'].reverse()
+        self.assertTrue(all(x is False for x in templates.differences([a, b], pairs).values()))
+        b['inventory']['storage'][-1] = b['inventory']['storage'][-2]
+        b['journal']['npc_goals'] = ['steven']
+        delta = templates.differences([a, b], pairs)
+        self.assertTrue(delta['storage'] and delta['tasks'] and delta['progress'])
+        self.assertFalse(delta['gear'] or delta['classes'] or delta['journal'])
+        # Ignore changes on an unselected cat and detect changes on the selected pair.
+        b['cats'].append(dict(cat=3, worn=[None]*5))
+        self.assertFalse(templates.differences([a, b], pairs)['gear'])
+        self.assertTrue(templates.differences([a, b], ([1, 2], [1, 3]))['gear'])
+
+    def test_replacement_before_pairing_invalidates_goal_selection(self):
+        host = self.package(self.original)
+        guest = self.package(image('guest'))
+        pins = tuple(templates.selection_key(*templates.replay(n)[:2]) for n in (host, guest))
+        self.assertEqual(templates.pair(host, guest, pins=pins)['verified_cats'], 4)
+        for change in [dict(pair=[2, 1]), dict(pair=[1, 2], gold=1)]:
+            replacement = self.package(image('guest'), change)
+            with self.assertRaisesRegex(lab.Stop, 'template_changed'):
+                templates.pair(host, replacement, pins=pins)
+
     def test_different_homes_agree_only_on_overlapping_routes(self):
         host = self.package(self.original)
         guest = self.package(image('guest'))

@@ -212,11 +212,58 @@ def launch(home, checkpoint):
     return dict(scope='offline_private_launch', pair=pair, **evidence)
 
 
-def pair(host, guest, act='alley', preference='normal', starts=None):
+DIFFERENCES = ('progress', 'routes', 'classes', 'bosses', 'journal', 'tasks', 'flags',
+               'day', 'resources', 'gear', 'backpack', 'storage')
+
+
+def differences(views, pairs):
+    """Compare only projections made by the same --compare call. None means unknown."""
+    a, b = views
+    result = dict(routes=set(a['routes']) != set(b['routes']), day=a['day'] != b['day'],
+                  resources=any(a[k] != b[k] for k in ('gold', 'food')))
+    for bucket in ('backpack', 'storage'):
+        left, right = (Counter(item['variant'] for item in v['inventory'][bucket]) for v in views)
+        result[bucket] = left != right
+    # Compare complete slot layouts for the two selected cats as a multiset.
+    # Local row numbers and the order of the two selections have no shared meaning.
+    outfits = []
+    for view, selection in zip(views, pairs, strict=True):
+        rows = [tuple(it['variant'] if it else None for it in c['worn'])
+                for c in view['cats'] if c['cat'] in selection]
+        check(len(rows) == 2, 'invalid_pair', 'FAIL')
+        outfits.append(Counter(rows))
+    result['gear'] = outfits[0] != outfits[1]
+
+    for key in ('classes', 'bosses'):
+        result[key] = (None if a['unlocks'] is None or b['unlocks'] is None
+                       else set(a['unlocks'][key]) != set(b['unlocks'][key]))
+    left, right = a['journal'], b['journal']
+    if left is None or right is None:
+        result.update(journal=None, tasks=None)
+    else:
+        result['journal'] = (set(left['visited']) != set(right['visited'])
+                             or left['normal_clears'] != right['normal_clears'])
+        result['tasks'] = any(set(left[k]) != set(right[k]) for k in ('pending_jobs', 'npc_goals'))
+    # Match the native progression merger's value() for absent counters.
+    result['flags'] = any(a['flags'].get(k, 0) != b['flags'].get(k, 0)
+                          for k in a['flags'].keys() | b['flags'].keys())
+    records = [result[k] for k in ('routes', 'classes', 'bosses', 'journal', 'tasks', 'flags')]
+    result['progress'] = True if any(records) else None if None in records else False
+    return result
+
+
+def selection_key(image, plan):
+    """Local planning pin. Never returned by a report."""
+    return hashlib.sha256(image).digest(), tuple(plan['pair'])
+
+
+def pair(host, guest, act='alley', preference='normal', starts=None, *, pins=None):
     check(host != guest, 'two_templates_required')
     check(act in ACTS and preference in PREFERENCES, 'invalid_choice')
     a, h, _ = replay(host)
     b, g, _ = replay(guest)
+    if pins is not None:
+        check(pins == (selection_key(a, h), selection_key(b, g)), 'template_changed', 'FAIL')
     views = saves.project(a, b)
     common = [name for name in ACTS if all(name in v['routes'] for v in views)]
     check(sum(len(v['inventory']['backpack']) for v in views) <= 32, 'combined_backpack_limit')
@@ -231,7 +278,9 @@ def pair(host, guest, act='alley', preference='normal', starts=None):
     check(common == [name for i, name in enumerate(ACTS) if mask & (1 << i)]
           and r['verified_cats'] == 4 and r['owners'] == [2, 2] and r['round'] > 0
           and r['joint_launch'] is bool(starts[0]), 'pair_receipt_changed', 'FAIL')
-    return dict(scope='offline_joint_launch' if starts[0] else 'offline_box_vote',
+    delta = differences(views, (h['pair'], g['pair']))
+    check(r['day_mismatch'] is delta['day'], 'pair_receipt_changed', 'FAIL')
+    return dict(scope='offline_joint_launch' if starts[0] else 'offline_box_vote', differences=delta,
                 common=common, act=act, preference=preference, native_load='NOT_RUN',
                 settlement='NOT_RUN', **r)
 
