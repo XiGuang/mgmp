@@ -997,6 +997,28 @@ auto gear_source(std::vector<Debit>& pool,const Party::Carried& a) {
     return exact!=pool.end()?exact:fallback;
 }
 
+// LAB-007. Stock 1.1.21239 StartAdventure (0x3B1136) advances
+// BRAND_NEW to condition 1. A home copy can still show 0. Limit this
+// exception to one unambiguous item in its original outfit slot or bag.
+// Do not relax box equality, grant accounting or return/debit matching.
+bool native_first_use(const Debit& source,const Party::Carried& carried,
+                      const std::vector<Debit>& original) {
+    const auto& before=source.before;
+    const auto& after=carried.item;
+    if (carried.bonus || before.quest() || after.quest() ||
+        before.name!=after.name || before.bytes.size()<18 ||
+        before.bytes.size()!=after.bytes.size() || before.bytes.back()!=0 ||
+        after.bytes.back()!=1 || !std::equal(before.bytes.begin(),before.bytes.end()-1,
+                                              after.bytes.begin())) return false;
+    if (carried.cat<0) {
+        if (source.bucket!=1) return false;
+    } else if (source.bucket!=2+carried.cat || source.index!=size_t(carried.slot)) return false;
+    const auto family=before.stock_name();
+    return std::count_if(original.begin(),original.end(),[&](const Debit& d) {
+        return d.before.stock_name()==family;
+    })==1;
+}
+
 struct ReturnedCopy {
     Item item;
     int cat,slot;
@@ -1174,22 +1196,25 @@ const char* verify_private_loadout(const Bytes& original,const Pair& mine,const 
                 if (!outfit[slot].empty()) carried.push_back({outfit[slot],0,i,slot});
         }
         record_bag(kit,0,carried);
-        auto pool=gear_sources(db,mine);
+        const auto original_gear=gear_sources(db,mine);
+        auto pool=original_gear;
         for (const auto& entry:carried) {
             const auto& item=entry.item;
             require(!item.empty() && item.bytes.size()>=18,kInventory);
             require(!item.quest(),"Quest items cannot depart in a shared adventure. Original preserved.");
             if (entry.bonus) continue;
             const auto source=gear_source(pool,entry);
+            const bool verified=source!=pool.end() && (source->before.same_departure_copy(item) ||
+                native_first_use(*source,entry,original_gear));
 #ifdef MGMP_GEAR_EVIDENCE
-            if (source==pool.end() || !source->before.same_departure_copy(item)) {
+            if (!verified) {
                 // The original decision and error below are authoritative.
                 // Optional evidence collection cannot replace either one.
-                try {inspect::gear::rejected(kit,carried,entry,gear_sources(db,mine),pool);}
+                try {inspect::gear::rejected(kit,carried,entry,original_gear,pool);}
                 catch (...) {inspect::gear::last={};}
             }
 #endif
-            require(source!=pool.end() && source->before.same_departure_copy(item),kOrigin);
+            require(verified,kOrigin);
             pool.erase(source);
         }
     });
