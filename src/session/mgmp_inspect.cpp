@@ -1,6 +1,9 @@
 // Lab-only observer. No commands cross into the game. A reader receives
 // one frame on an outbound-only, per-logon pipe and closes its handle.
 #include "mgmp_inspect.h"
+#ifdef MGMP_GEAR_EVIDENCE
+#include "mgmp_inspect_gear.h"
+#endif
 #ifdef MGMP_LAB_PAIR
 #include "mgmp_pair.h"
 #include "mgmp_pair_link.h"
@@ -178,6 +181,14 @@ Json snapshot() {
     out["battle"]=battle_snapshot(battle,out["scene"]=="Battle" && accepts,GetTickCount64());
     out["map"]=map_snapshot(out["scene"]=="Map" && accepts,
                             battle || out["scene"]=="WorldEvent" || out["scene"]=="Shop",GetTickCount64());
+#ifdef MGMP_GEAR_EVIDENCE
+    if (t.stage()==Stage::Aborted && gear::last.cause!=gear::Cause::None) {
+        const auto& g=gear::last;
+        out["gear_rejection"]={{"cause",gear::name(g.cause)},{"dest",g.destination},{"slot",g.slot},
+            {"sources",g.sources},{"remaining",g.remaining},{"diff",g.differences},{"also",g.also},
+            {"grants",g.grants},{"used",g.used},{"fresh",g.fresh}};
+    }
+#endif
     if (t.id()) out["run"]=std::to_string(t.id());
     if (t.launch_hash()) out["launch_hash"]=std::to_string(t.launch_hash());
     out["tick_ms"]=GetTickCount64();

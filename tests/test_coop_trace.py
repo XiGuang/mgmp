@@ -16,6 +16,33 @@ def parse(*messages):
 
 
 class TraceTests(unittest.TestCase):
+    def test_departure_evidence_is_bounded_and_scoped(self):
+        detail = ("BOX gear reject cause=fields dest=2 slot=31 sources=15 remaining=2 "
+                  "diff=4 also=32 grants=2 used=1 fresh=1")
+        a, b = parse(detail, detail.replace("diff=4", "diff=8"),
+                     "BOX local gear check failed before publication: private",
+                     "NET closed: ok", "SESSION handshake complete -- guest")
+        self.assertEqual(a["gear_rejection"], dict(cause="fields", dest=2, slot=31, sources=15,
+                         remaining=2, diff=4, also=32, grants=2, used=1, fresh=True))
+        self.assertIs(a["gear_rejection"]["fresh"], True)
+        self.assertEqual(a["issues"], {"departure_gear_rejected": 1})
+        self.assertIsNone(b["gear_rejection"])
+        with redirect_stdout(io.StringIO()) as stream:
+            report(dict(version="test", entries=5, sessions=[a, b]))
+        self.assertIn("gear rejected (fields)", stream.getvalue())
+        self.assertNotIn("private", stream.getvalue())
+        for invalid in (detail + " name=private", detail.replace("fields", "private"),
+                        detail.replace("dest=2", "dest=0"), detail.replace("31", "32"),
+                        detail.replace("15", "16"), detail.replace("remaining=2", "remaining=4294967296"),
+                        detail.replace("4 ", "256 "), detail.replace("also=32", "also=256"),
+                        detail.replace("grants=2", "grants=57"), detail.replace("used=1", "used=3"),
+                        detail.replace("fresh=1", "fresh=2")):
+            with self.subTest(invalid=invalid):
+                s, = parse(invalid)
+                self.assertIsNone(s["gear_rejection"])
+                self.assertIn("departure_gear_rejected", s["issues"])
+                self.assertNotIn("private", json.dumps(s))
+
     def test_suspension_and_retry(self):
         a, b = parse(
             "SESSION handshake complete -- host",

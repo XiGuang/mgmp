@@ -133,6 +133,13 @@ python tools/automation/mixed.py reject-build
 
 `python tools/coop_trace.py <本轮日志> --json` 输出每个会话的 `issues` 和首次出现的日志序号。整备中收到对端取消为 `cancelled_during_departure`，本端出发装备未通过检查为 `departure_gear_rejected`，本端原版出发快照无法解析为 `private_start_rejected`。只有对方取消记录时，需要核对对端诊断。仅有一个方向、没有检查点或问题列表为空，都不足以确认联机通过。
 
+开启诊断的测试副本在出发校验拒绝物品时提供 `gear_rejection`。可从 `game status`、工作站首次异常或 `coop_trace.py --json` 查看。缺少此字段时不能推定具体物品原因。校验规则和错误返回保持不变。
+
+- `cause` 的 `missing` 表示未发现可用同族来源，`spent` 表示匹配副本已分配给先前的槽位，`variant`、`fields`、`condition` 分别表示仅找到变体、字段有差异或磨损不同。
+- `dest` 为本端猫的索引 0 或 1，2 表示背包。`slot` 从 0 开始。`sources` 按位表示仓库 1、背包 2、首猫 4、次猫 8。`remaining` 为未分配的同族候选数。
+- `diff` 为最接近候选共同的差异位，`also` 表示仅部分候选具有的额外差异。变体 1、前缀 2、剩余次数 4、元数据 8、来源 16、排序 32、任务标志 64、磨损 128。仅排序变化时校验仍可通过。
+- `grants`、`used`、`fresh` 记录背包同名赠送额度、已用额度及是否符合原版新赠品特征。无物品名称、角色标识或存档内容。
+
 ## 双端战斗日志严格判定
 
 ```powershell

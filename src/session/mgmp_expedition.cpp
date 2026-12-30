@@ -1,4 +1,7 @@
 #include "mgmp_expedition.h"
+#ifdef MGMP_GEAR_EVIDENCE
+#include "mgmp_inspect_gear.h"
+#endif
 #if defined(MGMP_LIVE_INSPECT) || defined(MGMP_SESSION_TEST)
 #include "mgmp_inspect.h"
 #endif
@@ -302,6 +305,9 @@ const char* status() { return note; }
 bool status_is_error() { return note_is_error; }
 
 static void clear_trip() {
+#ifdef MGMP_GEAR_EVIDENCE
+    inspect::gear::last={};
+#endif
     native={};
     delivery = {};
     current = {};
@@ -728,6 +734,14 @@ void pump_private() {
                 interrupt(kWrongRoute);return;
             }
             if (auto e=verify_private_loadout(current.baseline(),current.selected(),kit)) {
+#ifdef MGMP_GEAR_EVIDENCE
+                const auto& fault=inspect::gear::last;
+                if (config().test_copy && config().live_inspect && fault.cause!=inspect::gear::Cause::None)
+                    log_line("BOX","gear reject cause=%s dest=%u slot=%u sources=%u remaining=%u "
+                             "diff=%u also=%u grants=%u used=%u fresh=%u",inspect::gear::name(fault.cause),
+                             fault.destination,fault.slot,fault.sources,fault.remaining,fault.differences,
+                             fault.also,fault.grants,fault.used,unsigned(fault.fresh));
+#endif
                 log_line("BOX","local gear check failed before publication: %s",e);
                 interrupt(e);return;
             }

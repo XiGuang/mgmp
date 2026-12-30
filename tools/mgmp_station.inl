@@ -179,6 +179,8 @@ bool self_test() {
     s.add(r);
     state["connected"]=false;
     state["stage"]="aborted";
+    state["gear_rejection"]={{"cause","fields"},{"dest",2u},{"slot",8u},{"sources",3u},{"remaining",1u},
+        {"diff",16u},{"also",32u},{"grants",0u},{"used",0u},{"fresh",false},{"extra","private"}};
     state["scene"]="private";
     state["map"]["fingerprint"]="private";
     s.add(r);
@@ -187,6 +189,10 @@ bool self_test() {
         d.at("last_connected").at("stage")!="prep" || d.at("last_connected").at("map").at("count")!=22 ||
         !d.at("first_fault").at("map").at("fingerprint").is_null() || d.dump().find("private")!=std::string::npos)
         return false;
+    if (d.at("first_fault").at("gear_rejection").at("cause")!="fields") return false;
+    state["gear_rejection"]["cause"]="private";
+    if (!lab_digest::gear_fault(state.at("gear_rejection")).is_null()) return false;
+    state.erase("gear_rejection");
     state["stage"]="off";
     state["battle"]["halted"]=true;
     s.add(r);

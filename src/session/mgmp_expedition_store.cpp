@@ -1,4 +1,7 @@
 #include "mgmp_expedition_store.h"
+#ifdef MGMP_GEAR_EVIDENCE
+#include "mgmp_inspect_gear.h"
+#endif
 #include "mgmp_recovery.h"
 #include "mgmp_proto.h"
 #include <windows.h>
@@ -1148,6 +1151,9 @@ void reconcile(Database& db,Database& finish,const Pair& local,const Party& part
 }
 
 const char* verify_private_loadout(const Bytes& original,const Pair& mine,const Loadout& kit) {
+#ifdef MGMP_GEAR_EVIDENCE
+    inspect::gear::last={};
+#endif
     return checked([&] {
         constexpr auto kOrigin = "Cannot verify departure gear against your home inventory. Original preserved.";
         validate_pair(mine);
@@ -1175,6 +1181,14 @@ const char* verify_private_loadout(const Bytes& original,const Pair& mine,const 
             require(!item.quest(),"Quest items cannot depart in a shared adventure. Original preserved.");
             if (entry.bonus) continue;
             const auto source=gear_source(pool,entry);
+#ifdef MGMP_GEAR_EVIDENCE
+            if (source==pool.end() || !source->before.same_departure_copy(item)) {
+                // The original decision and error below are authoritative.
+                // Optional evidence collection cannot replace either one.
+                try {inspect::gear::rejected(kit,carried,entry,gear_sources(db,mine),pool);}
+                catch (...) {inspect::gear::last={};}
+            }
+#endif
             require(source!=pool.end() && source->before.same_departure_copy(item),kOrigin);
             pool.erase(source);
         }

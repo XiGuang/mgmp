@@ -18,6 +18,11 @@ SDK = re.compile(r"result=(-?\d+) state=(-?\d+) end=(-?\d+)")
 ATTEMPT = re.compile(r"selection queued attempt=(\d+)")
 TURN = re.compile(r"turn (\d+) hash .* battle=([a-f0-9]+)")
 LOSS = re.compile(r"\b([1-9]\d*) (dropped|still pending|desync\(s\)|still held at exit|mismatched)(?!\w)")
+GEAR = re.compile(
+    r"gear reject cause=(?P<cause>missing|spent|variant|fields|condition) "
+    r"dest=(?P<dest>[0-2]) slot=(?P<slot>[0-9]{1,2}) sources=(?P<sources>[0-9]{1,2}) "
+    r"remaining=(?P<remaining>[0-9]{1,10}) diff=(?P<diff>[0-9]{1,3}) also=(?P<also>[0-9]{1,3}) "
+    r"grants=(?P<grants>[0-9]{1,2}) used=(?P<used>[0-9]{1,2}) fresh=(?P<fresh>[01])")
 CHAPTERS = ("alley", "desert", "lab")
 ROUTE = re.compile(r"(agreed|preview|before-start|after-start|verified) run=([0-9a-f]{16}) "
                    r"side=(host|guest) tick=[0-9]{1,10} (.*)")
@@ -122,6 +127,7 @@ class Session:
     # Issue codes and first trace sequence numbers only. Never copy path,
     # Steam ID, cat/friend name, IP address or room code into the report.
     issues: dict[str, int] = field(default_factory=dict)
+    gear_rejection: dict | None = None
     # Transient parsing state, independent of historical session counters.
     _preparing = False
 
@@ -192,6 +198,15 @@ class Session:
         elif tag == "BOX":
             if msg.startswith("both maps loaded"):
                 self._preparing = False
+            if msg.startswith("gear reject "):
+                self.notice("departure_gear_rejected", seq)
+                if self.gear_rejection is None and (match := GEAR.fullmatch(msg)):
+                    g = {k: v if k == "cause" else int(v) for k, v in match.groupdict().items()}
+                    if (g["slot"] <= (31 if g["dest"] == 2 else 4) and g["sources"] <= 15
+                            and g["remaining"] <= 0xffffffff and max(g["diff"], g["also"]) <= 255
+                            and g["used"] <= g["grants"] <= 56):
+                        g["fresh"] = bool(g["fresh"])
+                        self.gear_rejection = g
             if msg.startswith("local gear check failed before publication:"):
                 self.notice("departure_gear_rejected", seq)
             if msg.startswith("private start rejected "):
@@ -378,6 +393,10 @@ def report(data):
                   f" checkpoint={s['review_start'] or '-'} review={s['returned']} progress={s['progress']}")
             if s["transfers"]:
                 print("     messages " + " ".join(f"{k}={n}" for k, n in s["transfers"].items()))
+        if g := s.get("gear_rejection"):
+            print(f"     gear rejected ({g['cause']}) dest={g['dest']} slot={g['slot']}"
+                  f" sources={g['sources']} remaining={g['remaining']} diff={g['diff']} also={g['also']}"
+                  f" grants={g['grants']} used={g['used']} fresh={g['fresh']}")
         if s["issues"]:
             print("     review: " + ", ".join(f"{k} @{v}" for k, v in s["issues"].items()))
 

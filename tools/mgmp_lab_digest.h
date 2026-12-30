@@ -29,6 +29,19 @@ inline bool flag(const Json& s,const char* field) {
     const auto p=s.find(field);
     return p!=s.end() && *p==true;
 }
+inline Json gear_fault(const Json& g) {
+    Json r={{"cause",label(g,"cause",{"missing","spent","variant","fields","condition"})},
+            {"fresh",flag(g,"fresh")}};
+    if (r["cause"]=="unknown" || !g.contains("fresh") || !g["fresh"].is_boolean()) return nullptr;
+    for (auto k:{"dest","slot","sources","remaining","diff","also","grants","used"}) {
+        r[k]=count(g,k);
+        if (r[k].is_null()) return nullptr;
+    }
+    if (r["dest"]>2 || r["slot"]>(r["dest"]==2?31:4) || r["sources"]>15 ||
+        r["diff"]>255 || r["also"]>255 || r["grants"]>56 || r["used"]>r["grants"])
+        return nullptr;
+    return r;
+}
 inline Json point(const Json& s) {
     Json p={{"scene",label(s,"scene",{"MainMenu","SaveSelectionScreen","House","YesNoPrompt",
         "ActSelection","ClassChooser","StorageItems","Map","Battle","Inventory","WorldEvent",
@@ -37,6 +50,7 @@ inline Json point(const Json& s) {
         "loading","adventure","prepared","confirming","review","applied","aborted"})},
         {"connected",flag(s,"connected")},{"controllable",flag(s,"scene_controllable")},
         {"switching",flag(s,"switching")},{"starts",count(s,"start_callbacks")}};
+    if (s.contains("gear_rejection")) p["gear_rejection"]=gear_fault(s.at("gear_rejection"));
     if (s.contains("map") && flag(s["map"],"observed")) {
         const auto& m=s["map"];
         p["map"]={{"fingerprint",digest(m,"fingerprint")},{"count",count(m,"count")},{"at",count(m,"at")}};

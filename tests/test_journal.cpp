@@ -1,4 +1,7 @@
 #include "mgmp_journal.h"
+#ifdef MGMP_GEAR_EVIDENCE
+#include "mgmp_inspect_gear.h"
+#endif
 #include "mgmp_resume_wire.h"
 #include "expedition_fixtures.h"
 #include <fstream>
@@ -151,6 +154,69 @@ void private_gear() {
     OK(verify_private_loadout(image,mine,kit));
     CHECK(db.bytes()==image);
 }
+
+#ifdef MGMP_GEAR_EVIDENCE
+void diagnostics() {
+    using namespace mgmp::inspect::gear;
+    DB db(home(100,10));
+    db.file("inventory_storage",bucket({gear("Hat"),gear("Tea",3,2),gear("WaterBottle_Full")}));
+    db.file("inventory_backpack",bucket({gear("Bread",2)}));
+    const auto image=db.bytes();
+    const auto mine=picks(image);
+    Loadout kit{mine,10,"alley.gon",{}};
+    auto reject=[&](const Loadout& other,Cause cause,unsigned destination,unsigned slot) {
+        const auto* error=verify_private_loadout(image,mine,other);
+        CHECK(error && !std::strcmp(error,"Cannot verify departure gear against your home inventory. Original preserved."));
+        CHECK(last.cause==cause && last.destination==destination && last.slot==slot);
+        CHECK(db.bytes()==image);
+    };
+    kit.bag={gear("Missing")};
+    reject(kit,Cause::Missing,2,0);
+    CHECK(!last.sources && !last.remaining && !last.fresh);
+    kit.bag={gear("Hat"),gear("Hat")};
+    reject(kit,Cause::Spent,2,1);
+    CHECK(last.sources==1 && !last.remaining);
+    kit.bag={gear("Original")};
+    reject(kit,Cause::Spent,2,0);
+    CHECK(last.sources==4);
+    kit.bag={gear("WaterBottle_Half")};
+    reject(kit,Cause::Variant,2,0);
+    CHECK(last.sources==1 && last.differences==Variant);
+    kit.bag={gear("Bread",3)};
+    reject(kit,Cause::Fields,2,0);
+    CHECK(last.sources==2 && last.differences==Charges);
+    kit.bag={gear("Tea",3,1)};
+    reject(kit,Cause::Condition,2,0);
+    CHECK(last.sources==1 && last.differences==Wear);
+    kit.bag={gear("Tea",3,2)};
+    auto& bytes=kit.bag.front().bytes;
+    bytes[bytes.size()-6]=1;
+    OK(verify_private_loadout(image,mine,kit));
+    CHECK(last.cause==Cause::None);
+    bytes[bytes.size()-10]=6;
+    reject(kit,Cause::Fields,2,0);
+    CHECK(last.differences==(Origin|Sort));
+    bytes[bytes.size()-14]=1;
+    reject(kit,Cause::Fields,2,0);
+    CHECK(last.differences==(Meta|Origin|Sort));
+    kit.bag={grant()};
+    reject(kit,Cause::Missing,2,0);
+    CHECK(last.fresh && last.grants==0);
+    kit.cats[0].record=with_passive(mine[0].record,"Smash",1);
+    kit.bag={grant(),grant(),grant(),grant()};
+    reject(kit,Cause::Missing,2,3);
+    CHECK(last.fresh && last.grants==3 && last.used==3);
+    kit.bag.pop_back();
+    OK(verify_private_loadout(image,mine,kit));
+    CHECK(last.cause==Cause::None);
+    kit.cats[1].record=cat(102,8,1,0,"Original");
+    reject(kit,Cause::Spent,1,2);
+    kit.cats[1].record=cat(102,8,1,0,"Different");
+    reject(kit,Cause::Missing,1,2);
+    ++kit.day;
+    CHECK(verify_private_loadout(image,mine,kit) && last.cause==Cause::None);
+}
+#endif
 
 void replace_worn_copy() {
     const auto equipped=gear("Hat",-1,1),stored=gear("Hat",-1,4);
@@ -787,6 +853,12 @@ int wmain(int argc,wchar_t** argv) {
         puts("Native launch grants, mixed inventory and paired return passed.");
         return 0;
     }
+#ifdef MGMP_GEAR_EVIDENCE
+    if (argc==2 && !wcscmp(argv[1],L"--gear-diagnostics")) {
+        diagnostics();
+        return 0;
+    }
+#endif
     CHECK(argc==1);
     backpack_pair();
     private_gear();replace_worn_copy();wire();marker();points();awards(false);awards(true);
