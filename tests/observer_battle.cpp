@@ -208,6 +208,26 @@ bool battle_scene(const std::string& name) {
             b.actors[1].owner=Control::Host;
         }
         battle_boundary(f.tc.data,f.link.active);
+    } else if (name=="solo-end" || name=="solo-wrong") {
+        battle_scene("battle");
+        f.configure_bar("end-active");
+        f.ignore_click=name=="solo-wrong";
+        prep_click_in_fixture=[](void* button,bool press) {
+            if (button!=board.button.data || press || board.clicked) std::abort();
+            board.clicked=true;
+            TurnAction a{};
+            a.actor=board.actor.data;
+            a.type=4;
+            battle_poll(board.brain.data,&a,false);
+            a.type=board.ignore_click?TA_Ability:TA_EndTurn;
+            battle_apply(board.tc.data,&a);
+            battle_boundary(board.tc.data,false);
+            // Last native application belongs to AI, the player receipt must persist.
+            a.actor=board.other.data;
+            a.type=TA_Ability;
+            battle_apply(board.tc.data,&a);
+            battle_boundary(board.tc.data,false);
+        };
     } else if (name=="owner-host" || name=="owner-guest" || name=="owner-ignored") {
         battle_scene("network");
         const bool host=name!="owner-guest";

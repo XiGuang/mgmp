@@ -18,16 +18,26 @@ namespace {
 inspect::Control self() noexcept {
     if (net_role()==NetRole::Host) return inspect::Control::Host;
     if (net_role()==NetRole::Client) return inspect::Control::Guest;
-    return inspect::Control::Unknown;
+    return net_active()?inspect::Control::Unknown:inspect::Control::Solo;
 }
 } // namespace
 
+bool combat_session(uint64_t run) {
+    if (session_request_pending() || savefile_switching() || savefile_solo_issue()) return false;
+    if (!run) {
+        const auto start=inspect::start_progress();
+        return !steam::active() && !net_active() && !session_own_cats() && session_wants_own_cats() &&
+            expedition::trip().stage()==expedition::Stage::Off && inspect_solo_home() &&
+            start.count==1 && start.returned;
+    }
+    return expedition::trip().id()==run && expedition::trip().stage()==expedition::Stage::Adventure &&
+        session_ready() && session_native_box() && net_peer_count()==2 &&
+        (self()==inspect::Control::Host || self()==inspect::Control::Guest) &&
+        expedition::trip().guest()==(net_role()==NetRole::Client);
+}
+
 bool combat_page(uint64_t run) {
-    if (!run || expedition::trip().id()!=run || expedition::trip().stage()!=expedition::Stage::Adventure ||
-        !session_ready() || !session_native_box() || net_peer_count()!=2 || session_request_pending() ||
-        self()==inspect::Control::Unknown || expedition::trip().guest()!=(net_role()==NetRole::Client) ||
-        savefile_switching() || savefile_solo_issue() ||
-        continuity::blocks_input() || continuity::block_gameplay() ||
+    if (!combat_session(run) || continuity::blocks_input() || continuity::block_gameplay() ||
         !hooks_is_live(T_PlayerOnRequestAction) || !hooks_is_live(T_ApplyAction) ||
         !hooks_is_live(T_ButtonUpdate) || !hooks_is_live(T_CombatMenuUpdate)) return false;
 #ifdef MGMP_LAB_PAIR
@@ -50,8 +60,11 @@ bool combat_page(uint64_t run) {
 const char* plan_end(const Arguments& a,EndPlan& plan,const inspect::EndButton* button) noexcept {
     const auto input=inspect::battle_input(button);
     if (!input.valid || !input.id || input.id!=a.run || input.turn!=a.round ||
-        input.actor!=a.cat || input.request!=a.act || input.link.applied!=a.level ||
-        input.link.sent>=UINT32_MAX || input.link.sent>a.level) return "stale_battle_input";
+        input.actor!=a.cat || input.request!=a.act) return "stale_battle_input";
+    if (input.link.active) {
+        if (input.link.applied!=a.level || input.link.sent>=UINT32_MAX || input.link.sent>a.level)
+            return "stale_battle_input";
+    } else if (input.native_applies!=a.level) return "stale_battle_input";
     if (input.owner!=self()) return "wrong_battle_owner";
     if (!input.button_ready) return "end_button_unavailable";
     plan={input.owner,input.link.sent};
@@ -61,6 +74,14 @@ const char* plan_end(const Arguments& a,EndPlan& plan,const inspect::EndButton* 
 EndResult observe_end(const Arguments& a,const EndPlan& plan) noexcept {
     const auto input=inspect::battle_input();
     const auto& link=input.link;
+    if (plan.owner==inspect::Control::Solo) {
+        if (self()!=plan.owner || link.active || input.id!=a.run || input.native_applies<a.level)
+            return EndResult::Changed;
+        if (input.native_applies==a.level) return EndResult::Waiting;
+        return input.player_sequence==a.level+1 && input.player_request==a.act &&
+               input.player_owner==plan.owner && input.player_turn==a.round &&
+               input.player_actor==a.cat && input.player_ended?EndResult::Observed:EndResult::Changed;
+    }
     if (!link.active || link.id!=a.run || link.halted || link.diverged || link.desyncs ||
         self()!=plan.owner || link.sent<plan.sent || link.sent>plan.sent+1 ||
         link.applied<a.level || link.applied>a.level+1) return EndResult::Changed;

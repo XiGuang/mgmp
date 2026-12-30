@@ -40,7 +40,9 @@ struct EndButton;
 // wire the prior battle read binds the opaque id to the same monotone request.
 // actor is zero based. Neither request nor application index can wrap.
 struct BattleInput {
-    uint64_t id=0,request=0;
+    // Solo uses the local encounter ordinal and native index. Its lockstep
+    // id and all network counts remain absent from snapshots.
+    uint64_t id=0,request=0,native_applies=0;
     uint32_t turn=0,actor=0;
     Control owner=Control::Unknown;
     bool valid=false,button_ready=false;

@@ -298,7 +298,7 @@ ctest --test-dir build -C Release -R '^test_(station_rpc|ctl_live)$' --output-on
 
 ### 仅限诊断构建的结束回合
 
-`battle end-turn` 是独立的写命令，`--live` 不接受它。仅支持由本轮测试工具完成装箱就绪且进入共同冒险的双端战斗。优先通过双机驱动核对两边同一输入点，再交给角色所属端。下列数字只表示字段格式，不能从历史记录复用。
+`battle end-turn` 是独立的写命令，`--live` 不接受它。双端命令仅支持由本轮测试工具完成装箱就绪且进入共同冒险的战斗。优先通过双机驱动核对两边同一输入点，再交给角色所属端。下列数字只表示字段格式，不能从历史记录复用。
 
 ```json
 {"id":41,"command":"battle end-turn","actor":0,"turn":5,"request":12,"applied":8}
@@ -307,6 +307,16 @@ ctest --test-dir build -C Release -R '^test_(station_rpc|ctl_live)$' --output-on
 - 配对模式先在所属端读 `battle status`，取当前 `actor`、`turn`、`battle.input.request`、`actions.applied`。工作站将本端读到的战斗编号和这些值绑定，写前再次观察。该授权只能消费一次，传入战斗编号、角色 ID、按键或按钮名都会被拒绝。另一端的请求号不同，不能混用。单机管道 `--control` 针对本地回环测试，还要提供当前 `battle_id` 的 16 位小写十六进制值。
 - 游戏线程只在原版战斗菜单更新当前角色的结束按钮时调用一次原版点击。必须观察过本场第 0 回合，当前名单、归属、协议确认、无待处理输入、按钮及其触发方式均需通过检查。原版尚未确认、输入过期或已消费，不会重新点击。相同命令编号只能取最近回执。
 - `end_turn_observed` 只说明所属端对本请求产生了结束回合的玩家回执，发送、应用数各增加 1。仍要观察另一端对应的玩家回执和下一处稳定检查点。超时或失联时保留最后一次操作与诊断信息，禁止重发。
+
+#### 单端隔离验证
+
+仅本机 `--control` 接受单端字段。先由同一进程完成隔离住宅、双猫准备与一次原版出发。对应的 `--live` 快照必须显示当前为可操作的单人战斗。使用该快照的 `ordinal`、`turn`、`native_applies` 与 `input` 中的 `actor` 和 `request`。
+
+```json
+{"id":12,"command":"battle end-turn","ordinal":1,"turn":0,"actor":3,"request":1,"native_applies":0}
+```
+
+单端使用当前进程的场次序号和原版应用计数。成功时，`last_player.native_index` 等于操作前的原版应用数加一，且请求号、角色、归属和实际应用一致。后续 AI 操作不会覆盖此回执。单端不提供联机战斗编号、网络动作计数或同步哈希。配对通道拒绝该格式。
 
 ## 配对通道与开发机 CLI
 

@@ -190,17 +190,23 @@ bool link_matches(const Link& link,const Boundary& b) noexcept {
 Player decision(const Link& link,const void* actor,const TurnAction& a,bool remote) noexcept {
     const auto& b=sample.boundary;
     const auto& p=sample.poll;
-    if (!sample.online || !link_matches(link,b) || !b.membership || !p.waiting ||
-        p.intercepted!=remote || p.slot<0 || match(b,actor)!=p.slot ||
-        GetTickCount64()-p.tick>max_poll_age || link.outstanding==remote ||
-        (remote?!link.applied:(!link.sent || link.applied==UINT32_MAX))) return {};
+    if (!sample.ordinal || !b.membership || !p.waiting || p.intercepted!=remote ||
+        p.slot<0 || match(b,actor)!=p.slot || GetTickCount64()-p.tick>max_poll_age) return {};
     const auto& row=b.actors[p.slot];
-    if (!row.present || (row.owner!=Control::Host && row.owner!=Control::Guest)) return {};
+    if (!row.present) return {};
     Player result;
     result.owner=row.owner;
     result.request=p.request;
-    // The receiver counts at choice, the sender counts at native apply.
-    result.sequence=link.applied+(remote?0:1);
+    if (sample.online) {
+        if (!link_matches(link,b) || link.outstanding==remote ||
+            (remote?!link.applied:(!link.sent || link.applied==UINT32_MAX)) ||
+            (row.owner!=Control::Host && row.owner!=Control::Guest)) return {};
+        // The receiver counts at choice, the sender counts at native apply.
+        result.sequence=link.applied+(remote?0:1);
+    } else {
+        if (remote || link.active || row.owner!=Control::Solo || sample.applies>=UINT32_MAX) return {};
+        result.sequence=uint32_t(sample.applies)+1;
+    }
     auto& d=result.decision;
     d.slot=p.slot;
     d.turn=b.turn;
@@ -292,7 +298,7 @@ void battle_button_updated(const void* button) noexcept {
     if (!current.found) return;
     Access lock;
     auto& p=sample.poll;
-    if (!p.waiting || p.slot<0 || p.intercepted || !sample.online) return;
+    if (!p.waiting || p.slot<0 || p.intercepted || !sample.ordinal) return;
     const auto& row=sample.boundary.actors[p.slot];
     p.button_tick=GetTickCount64();
     p.button_blocked=current.blocked;
@@ -316,8 +322,10 @@ void battle_apply(const void* tc,const void* action) noexcept {
     const auto& pending=sample.pending;
     const auto& want=pending.decision;
     const auto& got=sample.last;
-    if (pending.sequence && link_matches(link,sample.boundary) && !link.outstanding &&
-        link.applied==pending.sequence && got.slot==want.slot && got.turn==want.turn &&
+    const bool counted=sample.online?
+        link_matches(link,sample.boundary) && !link.outstanding && link.applied==pending.sequence:
+        !link.active && pending.owner==Control::Solo && pending.sequence==sample.applies;
+    if (pending.sequence && counted && got.slot==want.slot && got.turn==want.turn &&
         got.type==want.type && got.x==want.x && got.y==want.y && got.dx==want.dx && got.dy==want.dy &&
         (got.type==TA_EndTurn || ability_from_slot(actor,pending.skill)==ta.ability))
         sample.player=pending;
@@ -330,11 +338,13 @@ BattleInput battle_input(const EndButton* current) noexcept {
     l=read_lockstep();
     Access lock;
     const auto& b=sample.boundary;
-    if (!sample.online || !sample.saw_first_turn || !link_matches(l,b) || !b.id) return result;
-    result.id=b.id;
+    if (!sample.ordinal || sample.online!=l.active) return result;
+    if (sample.online && (!sample.saw_first_turn || !link_matches(l,b) || !b.id)) return result;
+    result.id=sample.online?b.id:sample.ordinal;
     result.turn=b.turn;
+    result.native_applies=sample.applies;
     const auto& record=sample.player;
-    if (record.sequence && l.applied==record.sequence) {
+    if (record.sequence && (sample.online?l.applied==record.sequence:record.owner==Control::Solo)) {
         result.player_sequence=record.sequence;
         result.player_request=record.request;
         result.player_actor=record.decision.slot;
@@ -344,13 +354,15 @@ BattleInput battle_input(const EndButton* current) noexcept {
     }
     const auto& p=sample.poll;
     const auto now=GetTickCount64();
-    if (!b.membership || !b.rng || !b.state || !b.queue_read ||
-        !p.waiting || !p.request || p.slot<0 || p.intercepted || now-p.tick>max_poll_age ||
-        l.agreements<=b.turn || l.pending || l.outstanding || sample.pending.sequence ||
-        l.applied<sample.player_base || (l.applied!=sample.player_base && !result.player_sequence)) return result;
+    if (!b.membership || !b.queue_read || !p.waiting || !p.request || p.slot<0 || p.intercepted ||
+        now-p.tick>max_poll_age || sample.pending.sequence) return result;
     const auto& row=b.actors[p.slot];
-    if (!row.present || !row.readable || !row.linked || row.dead || row.hp<=0 ||
-        (row.owner!=Control::Host && row.owner!=Control::Guest)) return result;
+    if (!row.present || !row.readable || !row.linked || row.dead || row.hp<=0) return result;
+    if (sample.online) {
+        if (!b.rng || !b.state || l.agreements<=b.turn || l.pending || l.outstanding ||
+            l.applied<sample.player_base || (l.applied!=sample.player_base && !result.player_sequence) ||
+            (row.owner!=Control::Host && row.owner!=Control::Guest)) return result;
+    } else if (row.owner!=Control::Solo || sample.applies>=UINT32_MAX) return result;
     if (current && (!current->found || current->blocked || current->subject!=row.key ||
                     current->generation!=row.generation)) return result;
     result.request=p.request;
@@ -398,11 +410,12 @@ Json battle_snapshot(bool in_battle,bool can_play,uint64_t now) {
     if (s.applies) out["last_apply"]=application(s.last);
     if (s.online && s.saw_first_turn) out["player_base"]=s.player_base;
     const auto& player=s.player;
-    if (s.online && player.sequence && link.applied==player.sequence && link_matches(link,b)) {
+    if (player.sequence && (s.online?(link.applied==player.sequence && link_matches(link,b)):
+                            player.owner==Control::Solo)) {
         auto& r=out["last_player"]=application(player.decision);
         r["owner"]=owner(player.owner);
         r["request"]=player.request;
-        r["applied"]=player.sequence;
+        r[s.online?"applied":"native_index"]=player.sequence;
         if (player.decision.type==TA_Ability) {
             r["skill"]={{"kind",labels[player.skill.kind]},{"index",player.skill.index}};
         }
@@ -419,7 +432,7 @@ Json battle_snapshot(bool in_battle,bool can_play,uint64_t now) {
         input={{"actor",p.slot},{"owner",owner(a.owner)},{"local_poll",!p.intercepted},
                {"request",p.request},{"poll_ms",p.tick},{"slots_read",p.complete},
                {"slots",Json::array()},{"legal_targets",nullptr}};
-        if (s.online) {
+        {
             const auto* reason=p.intercepted?"not_local":
                 (!p.button_tick || now<p.button_tick || now-p.button_tick>max_poll_age)?"unobserved":
                 p.button_blocked;

@@ -23,6 +23,42 @@ class Preparation(unittest.TestCase):
     wait = live.LiveReader.wait
     control_ready_pair = live.LiveReader.control_ready_pair
 
+    def test_solo_end_only_accepts_native_decision_on_current_departure(self):
+        for mode, result in [('solo-end', 'success'), ('solo-wrong', 'failed')]:
+            with self.subTest(mode=mode):
+                p = self.prepared()
+                self.control(p, 6, 'class select', cat=1, job='Fighter')
+                self.control(p, 7, 'prep focus', cat=2)
+                self.control(p, 8, 'class select', cat=2, job='Medic')
+                self.control(p, 9, 'class confirm')
+                self.control(p, 10, 'adventure launch')
+                self.drive(p, 'scene '+mode)
+                b = self.query(p, 'snapshot')['state']['battle']
+                self.assertTrue(b['input']['end_turn']['ready'])
+                self.assertIsNone(b['battle_id'])
+                self.assertNotIn('actions', b)
+                args = dict(ordinal=b['ordinal'], actor=0, turn=0, native_applies=0, request=b['input']['request'])
+                for patch in (dict(ordinal=True), dict(ordinal=0), dict(applied=0),
+                              dict(battle_id='a'*16), dict(native_applies=-1)):
+                    self.control(p, 11, 'battle end-turn', 'refused', **dict(args, **patch))
+                self.assertEqual(self.control(p, 11, 'battle end-turn', 'refused',
+                                              **dict(args, ordinal=b['ordinal']+1))['reason'], 'stale_battle_input')
+                self.control(p, 12, 'battle end-turn', 'refused', actor=0, turn=0, applied=0,
+                             battle_id='0000000000000001', request=args['request'])
+                r = self.control(p, 13, 'battle end-turn', result, **args)
+                self.assertTrue(r['dispatched'])
+                self.assertTrue(self.control(p, 13, 'battle end-turn', result, **args)['replayed'])
+                b = self.query(p, 'battle status')['state']['battle']
+                self.assertEqual(b['native_applies'], 2)
+                self.assertEqual(b['last_apply']['actor'], 1)
+                if mode == 'solo-end':
+                    self.assertEqual(r['reason'], 'end_turn_observed')
+                    self.assertEqual(b['last_player'], dict(actor=0, owner='solo', request=args['request'],
+                                                             native_index=1, kind='endturn', turn=0))
+                else:
+                    self.assertEqual(r['reason'], 'battle_receipt_changed')
+                    self.assertNotIn('last_player', b)
+
     def test_native_end_turn_does_not_retry_unconfirmed_click(self):
         host, guest = self.control_ready_pair()
         self.wait(host, lambda s: s['route']['phase'] == 'editing')

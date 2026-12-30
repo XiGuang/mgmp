@@ -17,7 +17,7 @@ constexpr const char* help=
     "box add | box remove   (requires a positive integer cat from the local lab home)\n"
     "adventure prepare (solo) | box ready (connected)\n"
     "prep focus (cat) | class select (cat, job) | class confirm | adventure launch\n"
-    "battle end-turn (battle_id, turn, actor, request, applied)\n"
+    "battle end-turn (turn, actor, request and either battle_id + applied or ordinal + native_applies)\n"
     "route propose | route accept   (requires run, round, act and preference)\n"
     "Requires an explicitly enabled local control build and MGMP_LAB_KEY from this lab run.\n";
 
@@ -115,9 +115,11 @@ Json control_request(unsigned pid,const std::string& line,uint64_t deadline) {
         return error("invalid_request");
     auto op=parse(r["command"].get<std::string>());
     if (op==Op{}) return error("unknown_command");
+    if (op==Op::EndTurn && r.contains("ordinal")) op=Op::SoloEndTurn;
     for (const auto& item:r.items()) {
-        if (op==Op::EndTurn && (item.key()=="battle_id" || item.key()=="turn" || item.key()=="actor" ||
-                                item.key()=="request" || item.key()=="applied")) continue;
+        if (end_op(op) && (item.key()=="turn" || item.key()=="actor" || item.key()=="request")) continue;
+        if (op==Op::EndTurn && (item.key()=="battle_id" || item.key()=="applied")) continue;
+        if (op==Op::SoloEndTurn && (item.key()=="ordinal" || item.key()=="native_applies")) continue;
         if (has_cat(op) && item.key()=="cat") continue;
         if (op==Op::ClassSelect && item.key()=="job") continue;
         if (route_op(op) && (item.key()=="run" || item.key()=="round" ||
@@ -126,19 +128,25 @@ Json control_request(unsigned pid,const std::string& line,uint64_t deadline) {
             return error("unexpected_field");
     }
     Arguments args;
-    if (op==Op::EndTurn) {
-        for (auto key:{"actor","turn","request","applied"})
+    if (end_op(op)) {
+        const char* counter=op==Op::EndTurn?"applied":"native_applies";
+        for (auto key:{"actor","turn","request",counter})
             if (!r[key].is_number_unsigned() || r[key].get<uint64_t>()>=UINT32_MAX)
                 return error("invalid_battle_input");
-        if (!r["battle_id"].is_string()) return error("invalid_battle_input");
-        const auto& id=r["battle_id"].get_ref<const std::string&>();
-        if (id.size()!=16 || id.find_first_not_of("0123456789abcdef")!=id.npos ||
-            std::from_chars(id.data(),id.data()+16,args.run,16).ec!=std::errc{})
-            return error("invalid_battle_input");
+        if (op==Op::EndTurn) {
+            if (!r["battle_id"].is_string()) return error("invalid_battle_input");
+            const auto& id=r["battle_id"].get_ref<const std::string&>();
+            if (id.size()!=16 || id.find_first_not_of("0123456789abcdef")!=id.npos ||
+                std::from_chars(id.data(),id.data()+16,args.run,16).ec!=std::errc{})
+                return error("invalid_battle_input");
+        } else {
+            if (!r["ordinal"].is_number_unsigned()) return error("invalid_battle_input");
+            args.run=r["ordinal"].get<uint64_t>();
+        }
         args.cat=r["actor"].get<uint32_t>();
         args.round=r["turn"].get<uint32_t>();
         args.act=r["request"].get<uint32_t>();
-        args.level=r["applied"].get<uint32_t>();
+        args.level=r[counter].get<uint32_t>();
         if (!allowed(op,args)) return error("invalid_battle_input");
     }
     if (op==Op::ClassSelect) {
