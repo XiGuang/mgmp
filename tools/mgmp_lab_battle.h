@@ -20,8 +20,8 @@ inline Json vector(const Json& obj,const char* field) {
     if (x.is_null() || y.is_null()) return nullptr;
     return Json::array({x,y});
 }
-inline Json applied(const Json& b) {
-    auto item=b.find("last_apply");
+inline Json applied(const Json& b,const char* key="last_apply") {
+    auto item=b.find(key);
     if (item==b.end()) return nullptr;
     const auto& a=*item;
     auto kind=label(a,"kind",{"ability","endturn"});
@@ -35,6 +35,31 @@ inline Json applied(const Json& b) {
         out["direction"]=direction;
     }
     return out;
+}
+inline Json skill(const Json& entry) {
+    auto kind=label(entry,"kind",{"move","attack","bonus","spell"});
+    auto index=count(entry,"index");
+    if (kind=="unknown" || index.is_null() || index>63 || (kind!="spell" && index!=0)) return nullptr;
+    return {{"kind",kind},{"index",index}};
+}
+inline Json player(const Json& b) {
+    auto result=applied(b,"last_player");
+    if (result.is_null() || result["actor"].is_null()) return nullptr;
+    const auto& r=b.at("last_player");
+    auto owner=label(r,"owner",{"host","guest"});
+    auto request=count(r,"request"),sequence=count(r,"applied");
+    if (owner=="unknown" || request.is_null() || request==0 || sequence.is_null() || sequence==0 ||
+        !b.contains("actions") || sequence!=count(b.at("actions"),"applied")) return nullptr;
+    result["owner"]=owner;
+    result["applied"]=sequence;
+    result["request"]=request;
+    if (result.at("kind")=="ability") {
+        if (!r.contains("skill")) return nullptr;
+        auto slot=skill(r.at("skill"));
+        if (slot.is_null()) return nullptr;
+        result["skill"]=slot;
+    }
+    return result;
 }
 inline Json rows(const Json& data,bool& complete) {
     auto list=data.find("actors");
@@ -82,10 +107,9 @@ inline Json input(const Json& b) {
         !p.contains("slots") || !p.at("slots").is_array() || p.at("slots").size()>67) return nullptr;
     auto slots=Json::array();
     for (const auto& entry:p.at("slots")) {
-        auto kind=label(entry,"kind",{"move","attack","bonus","spell"});
-        auto index=count(entry,"index");
-        if (kind=="unknown" || index.is_null() || index>63 || (kind!="spell" && index!=0)) return nullptr;
-        slots.push_back({{"kind",kind},{"index",index}});
+        auto slot=skill(entry);
+        if (slot.is_null()) return nullptr;
+        slots.push_back(slot);
     }
     return {{"actor",actor},{"owner",label(p,"owner",{"host","guest","solo"})},
             {"local_poll",flag(p,"local_poll")},{"request",request},{"slots_read",flag(p,"slots_read")},

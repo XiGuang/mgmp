@@ -158,6 +158,52 @@ bool battle_scene(const std::string& name) {
         ++f.link.id;
     } else if (name=="stale") {
         f.poll=false;
+    } else if (name=="firstturn") {
+        f.link.next_turn=1;
+        f.link.agreements=1;
+        f.link.pending=0;
+        f.boundary.turn=0;
+        battle_boundary(f.tc.data,true);
+    } else if (name=="peerchoice" || name=="changedchoice" || name=="localend" ||
+               name=="uncounted" || name=="replayedend") {
+        const bool local=name=="localend" || name=="uncounted";
+        f.remote=!local;
+        f.link.pending=0;
+        f.poll=false;
+        const uint32_t none=TA_None;
+        battle_poll(f.brain.data,&none,f.remote);
+        TurnAction action{};
+        action.actor=f.actor.data;
+        if (local || name=="replayedend") action.type=4;
+        else {
+            action.type=TA_Ability;
+            action.target_x=3;
+            action.target_y=2;
+            action.dir_x=-1;
+            action.ability=f.ability.data;
+        }
+        if (local) {f.link.outstanding=true;++f.link.sent;}
+        else ++f.link.applied;
+        battle_poll(f.brain.data,&action,f.remote);
+        if (action.type==4) action.type=TA_EndTurn;
+        if (local && name!="uncounted") ++f.link.applied;
+        if (name=="changedchoice") action.target_y=1;
+        f.link.outstanding=false;
+        battle_apply(f.tc.data,&action);
+    } else if (name=="reaction") {
+        // A local effect can even run on the same human's character.
+        TurnAction a{};
+        a.actor=f.actor.data;
+        a.type=TA_Ability;
+        a.target_x=9;
+        a.target_y=1;
+        battle_apply(f.tc.data,&a);
+    } else if (name=="nextinput") {
+        ++f.link.next_turn;
+        ++f.boundary.turn;
+        ++f.link.agreements;
+        f.poll=true;
+        battle_boundary(f.tc.data,true);
     } else if (name=="applied") {
         TurnAction a{};
         a.actor=f.actor.data;

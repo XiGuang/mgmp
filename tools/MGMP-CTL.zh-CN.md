@@ -70,6 +70,7 @@ Get-Content -Encoding UTF8 .\queries.jsonl | .\mgmp_ctl.exe --live --json --pid 
 - 联机 `battle_id`、`rng_hash`、`state_hash` 和 `queue_depth` 直接复用该回合的锁步记录。只比较相同战斗、相同回合的有效测量。单端 `ordinal` 仅在本进程内计数，单机没有共同战斗 ID 或同步哈希。联机 `actions` 与 `agreements` 覆盖整个会话，`native_applies` 记录本场进到原生应用入口的动作，可能包含 AI 和被动，不能当作玩家操作数。
 - `input` 只描述游戏最近一次请求。切换节点、暂停、停止轮询或出现 HALT 时不得据此操作。技能槽来自最近一次新输入请求，`slots_read=false` 表示列表可能不全。`legal_targets=null` 表示尚未取得合法性证据，不能当作没有目标或允许任意目标。初始槽位不代表永久猫身份，`cat_id` 只在当前角色可读时提供。
 - `last_apply` 的 `ability` 同时保留原始 `target` 和 `direction`。近战可使用自身格加方向，不能仅凭目标格推断实际命中对象。结束回合不附坐标。
+- `player_base` 记录首回合边界的累计玩家应用数，未亲历首回合时缺失。`last_player` 只在本端观察到玩家决策、网络计数和原生应用三者对应时提供。它包含本端输入请求号、归属、回合、角色和应用序号。技能还包含槽位、格子和方向。连锁或 AI 可能覆盖 `last_apply`，不会覆盖已核实的玩家回执。缺失时不要按猫的归属反推。
 - 原始快照仅供本机排查。需归档时使用[脱敏严格判定](automation/README.zh-CN.md)并另记客户端来源。
 
 ### 从命令行等待场景并核对两端

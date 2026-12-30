@@ -32,6 +32,13 @@ struct Apply {
     uint32_t type=0,turn=0;
     int x=0,y=0,dx=0,dy=0;
 };
+struct Player {
+    Apply decision{};
+    Control owner=Control::Unknown;
+    uint64_t request=0;
+    uint32_t sequence=0;
+    AbilitySlot skill{};
+};
 struct Battle {
     const void* list=nullptr; // comparison only
     bool online=false;
@@ -39,6 +46,9 @@ struct Battle {
     Boundary boundary{};
     Poll poll{};
     Apply last{};
+    Player pending{},player{};
+    uint32_t player_base=0;
+    bool saw_first_turn=false;
 };
 Battle sample;
 uint64_t ordinal=0,request=0;
@@ -157,6 +167,49 @@ const char* owner(Control c) {
         default: return "unknown";
     }
 }
+constexpr const char* labels[]={"","move","attack","bonus","spell"};
+Json application(const Apply& a) {
+    Json result={{"turn",a.turn},{"actor",a.slot<0?Json(nullptr):Json(a.slot)},
+                 {"kind",a.type==TA_Ability?"ability":"endturn"}};
+    if (a.type==TA_Ability) {
+        // Melee can encode the attacker's own tile plus a direction.
+        result["target"]={a.x,a.y};
+        result["direction"]={a.dx,a.dy};
+    }
+    return result;
+}
+bool link_matches(const Link& link,const Boundary& b) noexcept {
+    return link.active && link.snapped && link.controlled && link.barrier_open &&
+           !link.halted && !link.diverged && !link.desyncs && link.id==b.id && link.next_turn==b.turn+1;
+}
+// Called only after PlayerBrain or the peer decision path has produced a
+// decision. Never infer a player choice from the actor's owner alone.
+Player decision(const Link& link,const void* actor,const TurnAction& a,bool remote) noexcept {
+    const auto& b=sample.boundary;
+    const auto& p=sample.poll;
+    if (!sample.online || !link_matches(link,b) || !b.membership || !p.waiting ||
+        p.intercepted!=remote || p.slot<0 || match(b,actor)!=p.slot ||
+        GetTickCount64()-p.tick>max_poll_age || link.outstanding==remote ||
+        (remote?!link.applied:(!link.sent || link.applied==UINT32_MAX))) return {};
+    const auto& row=b.actors[p.slot];
+    if (!row.present || (row.owner!=Control::Host && row.owner!=Control::Guest)) return {};
+    Player result;
+    result.owner=row.owner;
+    result.request=p.request;
+    // The receiver counts at choice, the sender counts at native apply.
+    result.sequence=link.applied+(remote?0:1);
+    auto& d=result.decision;
+    d.slot=p.slot;
+    d.turn=b.turn;
+    if (a.type==TA_EndTurn || (!remote && a.type==4)) d.type=TA_EndTurn;
+    else if (a.type==TA_Ability) {
+        d.type=TA_Ability;
+        result.skill=ability_slot_of(actor,a.ability);
+        if (result.skill.kind<SLOT_MOVE || result.skill.kind>SLOT_SPELL) return {};
+        d.x=a.target_x; d.y=a.target_y; d.dx=a.dir_x; d.dy=a.dir_y;
+    } else return {};
+    return result;
+}
 Json actor_json(const Actor& a,unsigned slot,bool membership) {
     Json r={{"slot",slot},{"owner",owner(a.owner)},{"present",membership?Json(a.present):Json(nullptr)},
             {"readable",membership && a.present && a.readable}};
@@ -192,22 +245,29 @@ void battle_boundary(const void* tc,bool online) noexcept {
         if (!sample.online || b.id!=sample.boundary.id || !b.turn) {
             sample={};
             sample.ordinal=++ordinal;
+            sample.saw_first_turn=b.turn==0;
+            sample.player_base=link.applied;
         }
         sample.online=true;
         sample.boundary=b;
     } else if (!solo_boundary(sample,tc)) {sample={};return;}
     sample.tick=GetTickCount64();
     sample.poll={};
+    sample.pending={};
 }
 
 void battle_poll(const void* brain,const void* result,bool intercepted) noexcept {
     if (!enabled()) return;
     const void* actor=nullptr;
     uint32_t type=0;
-    const bool waiting=read(brain,kBrain_Character,actor) && read(result,0,type) && type==TA_None;
+    const bool known=read(brain,kBrain_Character,actor) && read(result,0,type);
+    TurnAction a{};
+    const bool choice=known && (type==TA_Ability || type==TA_EndTurn || type==4) && read(result,0,a);
+    const auto link=choice?read_lockstep():Link{};
     Access lock;
     auto& p=sample.poll;
-    if (!sample.ordinal || !waiting) {p={};return;}
+    if (choice) sample.pending=decision(link,actor,a,intercepted);
+    if (!sample.ordinal || !known || type!=TA_None) {p={};return;}
     const int slot=match(sample.boundary,actor);
     const auto now=GetTickCount64();
     if (slot<0 || !sample.boundary.membership || !sample.boundary.actors[slot].present) {p={};return;}
@@ -228,6 +288,7 @@ void battle_apply(const void* tc,const void* action) noexcept {
     if (!enabled()) return;
     TurnAction ta{};
     if (!read(action,0,ta) || (ta.type!=TA_Ability && ta.type!=TA_EndTurn)) return;
+    const auto link=read_lockstep();
     Access lock;
     if (!sample.ordinal) return;
     const auto* actor=ta.actor?ta.actor:current_actor(tc);
@@ -236,6 +297,15 @@ void battle_apply(const void* tc,const void* action) noexcept {
     sample.last={match(sample.boundary,actor),ta.type,sample.boundary.turn,
                  ta.type==TA_Ability?ta.target_x:0,ta.type==TA_Ability?ta.target_y:0,
                  ta.type==TA_Ability?ta.dir_x:0,ta.type==TA_Ability?ta.dir_y:0};
+    const auto& pending=sample.pending;
+    const auto& want=pending.decision;
+    const auto& got=sample.last;
+    if (pending.sequence && link_matches(link,sample.boundary) && !link.outstanding &&
+        link.applied==pending.sequence && got.slot==want.slot && got.turn==want.turn &&
+        got.type==want.type && got.x==want.x && got.y==want.y && got.dx==want.dx && got.dy==want.dy &&
+        (got.type==TA_EndTurn || ability_from_slot(actor,pending.skill)==ta.ability))
+        sample.player=pending;
+    sample.pending={};
 }
 
 Json battle_snapshot(bool in_battle,bool can_play,uint64_t now) {
@@ -272,15 +342,16 @@ Json battle_snapshot(bool in_battle,bool can_play,uint64_t now) {
     out["state_hash"]=hex64(b.state);
     out["queue_depth"]=b.queue_read?Json(b.queue):Json(nullptr);
     out["native_applies"]=s.applies;
-    if (s.applies) {
-        const auto& a=s.last;
-        out["last_apply"]={{"turn",a.turn},{"actor",a.slot<0?Json(nullptr):Json(a.slot)},
-                           {"kind",a.type==TA_Ability?"ability":"endturn"}};
-        if (a.type==TA_Ability) {
-            // A native melee action can use its own tile and a nonzero
-            // direction. Do not synthesize a target for other skill types.
-            out["last_apply"]["target"]={a.x,a.y};
-            out["last_apply"]["direction"]={a.dx,a.dy};
+    if (s.applies) out["last_apply"]=application(s.last);
+    if (s.online && s.saw_first_turn) out["player_base"]=s.player_base;
+    const auto& player=s.player;
+    if (s.online && player.sequence && link.applied==player.sequence && link_matches(link,b)) {
+        auto& r=out["last_player"]=application(player.decision);
+        r["owner"]=owner(player.owner);
+        r["request"]=player.request;
+        r["applied"]=player.sequence;
+        if (player.decision.type==TA_Ability) {
+            r["skill"]={{"kind",labels[player.skill.kind]},{"index",player.skill.index}};
         }
     }
     auto& rows=out["actors"]=Json::array();
@@ -296,7 +367,6 @@ Json battle_snapshot(bool in_battle,bool can_play,uint64_t now) {
                {"request",p.request},{"poll_ms",p.tick},{"slots_read",p.complete},
                {"slots",Json::array()},{"legal_targets",nullptr}};
         if (p.uid>0) input["cat_id"]=std::to_string(p.uid);
-        constexpr const char* labels[]={"","move","attack","bonus","spell"};
         for (unsigned i=0;i<p.count;++i) {
             const auto& k=p.skills[i];
             input["slots"].push_back({{"kind",labels[k.kind]},{"index",k.index},{"name",k.name}});

@@ -156,6 +156,32 @@ class StationRPC(unittest.TestCase):
         self.assertFalse(b['roster_read'])
         self.assertIsNone(b['roster_tag'])
 
+    def test_battle_last_player(self):
+        p, _ = self.server('solo')
+        call = self.station(p)
+        self.drive(p, 'scene network')
+        self.assertIsNone(call(1, 'battle status')['state']['battle']['player_base'])
+        self.drive(p, 'scene firstturn')
+        b = call(2, 'battle status')['state']['battle']
+        self.assertEqual(b['player_base'], 7)
+        self.assertIsNone(b['last_player'])
+        self.drive(p, 'scene peerchoice')
+        self.drive(p, 'scene reaction')
+        self.drive(p, 'scene nextinput')
+        b = call(3, 'battle status')['state']['battle']
+        self.assertEqual((b['player_base'], b['native_applies']), (7, 2))
+        player = b['last_player']
+        self.assertEqual(player, dict(owner='guest', applied=8, request=player['request'],
+                                     kind='ability', actor=0, turn=0, skill=dict(kind='move', index=0),
+                                     target=[3, 2], direction=[-1, 0]))
+        self.assertEqual(b['last_apply']['target'], [9, 1])
+        self.drive(p, 'scene localend')
+        player = call(4, 'battle status')['state']['battle']['last_player']
+        self.assertEqual(player, dict(owner='guest', applied=9, request=player['request'],
+                                     kind='endturn', actor=0, turn=1))
+        self.drive(p, 'scene changedchoice')
+        self.assertIsNone(call(5, 'battle status')['state']['battle']['last_player'])
+
     def test_battle_full_roster(self):
         p, _ = self.server('solo')
         call = self.station(p)

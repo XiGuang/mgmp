@@ -521,6 +521,36 @@ class LiveReader(unittest.TestCase):
             if event in ('start', 'invalid'):
                 self.query(p, 'battle actors', False)
 
+    def test_choice_requires_the_actual_native_application(self):
+        p, _ = self.server('solo')
+        for kind in ('changedchoice', 'uncounted', 'replayedend', 'applied'):
+            self.drive(p, 'scene network')
+            self.drive(p, 'scene '+kind)
+            v = self.query(p, 'snapshot')['state']['battle']
+            self.assertNotIn('last_player', v)
+        self.drive(p, 'scene network')
+        self.drive(p, 'scene peerchoice')
+        b = self.query(p, 'snapshot')['state']['battle']
+        record = b['last_player']
+        self.assertGreater(record['request'], 0)
+        self.assertEqual(record, dict(actor=0, owner='guest', turn=2, applied=8, kind='ability',
+                                     request=record['request'], skill=dict(kind='move', index=0),
+                                     target=[3, 2], direction=[-1, 0]))
+        self.drive(p, 'scene reaction')
+        self.drive(p, 'scene nextinput')
+        b = self.query(p, 'snapshot')['state']['battle']
+        self.assertEqual(b['last_apply']['target'], [9, 1])
+        self.assertEqual(b['last_player'], record)
+        self.assertEqual((b['turn'], b['native_applies']), (3, 2))
+        self.drive(p, 'scene localend')
+        b = self.query(p, 'snapshot')['state']['battle']
+        self.assertEqual(b['last_player']['kind'], 'endturn')
+        self.assertNotIn('skill', b['last_player'])
+        self.assertEqual(b['last_player']['applied'], 9)
+        self.assertGreater(b['last_player']['request'], record['request'])
+        self.drive(p, 'scene halted')
+        self.assertNotIn('last_player', self.query(p, 'snapshot')['state']['battle'])
+
     def test_network_observer_fixture(self):
         p, _ = self.server('solo')
         self.drive(p, 'scene network')

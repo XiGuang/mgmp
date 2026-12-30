@@ -403,6 +403,7 @@ Json Station::execute(const Call& q,uint64_t deadline) {
             detail={{"count",rows.size()},{"roster_read",complete},{"control_checked",flag(b,"control_checked")},
                     {"roster_tag",complete?label_bytes(group_,raw.data(),ULONG(raw.size())):Json(nullptr)},
                     {"native_applies",count(b,"native_applies")},{"last_apply",battle::applied(b)},
+                    {"last_player",battle::player(b)},{"player_base",count(b,"player_base")},
                     {"agreements",count(b,"agreements")},{"desyncs",count(b,"desyncs")},
                     {"input",battle::input(b)}};
             // Do not count repeated CLI reads of the same native poll as

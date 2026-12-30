@@ -55,6 +55,26 @@ class Checks(unittest.TestCase):
                 row['battle'].update(native_applies=1, last_apply=dict(actor=18, turn=4, kind='endturn'))
             self.assertEqual(sync.compare(s)['status'], 'PASS')
 
+    def test_player_and_reaction_remain_distinct(self):
+        pair = samples()
+        for n, row in enumerate(pair.values()):
+            record = dict(actor=20, turn=0, applied=8, request=2+n, owner='host', kind='ability',
+                          skill=dict(kind='attack', index=0), target=[3, 2], direction=[1, 0])
+            row['battle'].update(player_base=7, last_player=record)
+        v = sync.compare(pair)
+        self.assertEqual(v['status'], 'PASS')
+        self.assertEqual(v['last_player']['actor'], 20)
+        self.assertNotIn('request', v['last_player'])
+        record['direction'][0] = -1
+        self.assertEqual(sync.compare(pair)['status'], 'FAIL')
+        record['skill']['index'] = 1
+        self.assertEqual(sync.compare(pair)['status'], 'INCONCLUSIVE')
+        for row in pair.values():
+            row['battle'].update(player_base=8, last_player=None)
+        self.assertEqual(sync.compare(pair)['status'], 'PASS')
+        del row['battle']['player_base']
+        self.assertEqual(sync.compare(pair)['status'], 'INCONCLUSIVE')
+
     def test_different_or_invalid_inputs_are_not_desyncs(self):
         for path, value in (('role', 'host'), ('pair.matched', False), ('connected', False), ('stage', 'prep'),
                             ('scene', 'Map'), ('turn', 6), ('turn', False), ('switching', 1),

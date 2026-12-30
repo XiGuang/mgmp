@@ -34,6 +34,33 @@ def receipt(b, turn):
                for v in (a['target'], a['direction']))
 
 
+def player(b, turn, applied):
+    """Validate the last confirmed PlayerBrain decision, excluding the local poll ID."""
+    base = b.get('player_base')
+    if 'last_player' not in b or not number(base, applied):
+        return False
+    a = b['last_player']
+    if applied == base:
+        return None if a is None else False
+    if (type(a) is not dict or not number(a.get('applied')) or a['applied'] != applied
+            or not number(a.get('request')) or not a['request'] or a.get('owner') not in SIDES
+            or not number(a.get('turn'), turn) or not number(a.get('actor'), b['count']-1)):
+        return False
+    row = dict(a)
+    del row['request']
+    data = dict(row)
+    del data['owner'], data['applied']
+    if data.get('kind') == 'ability':
+        skill = data.pop('skill', None)
+        if (type(skill) is not dict or set(skill) != {'kind', 'index'} or
+                skill['kind'] not in ('move', 'attack', 'bonus', 'spell') or
+                not number(skill['index'], 63 if skill['kind'] == 'spell' else 0)):
+            return False
+    if not receipt(dict(count=b['count'], native_applies=b['native_applies'], last_apply=data), turn):
+        return False
+    return row
+
+
 def compare(samples):
     """Only compare settled inputs at the same battle, turn and cumulative player action."""
     point = dict(scope='battle_input', compared_turns=0)
@@ -108,6 +135,15 @@ def compare(samples):
     for k in ('count', 'roster_tag', 'native_applies', 'last_apply'):
         if h['battle'][k] != g['battle'][k]:
             return result(k + '_mismatch', 'FAIL')
+    # Serial 7 can compare static points without the new decision receipt.
+    # Commands require both sides on the newer format, even before any moves.
+    if any(k in s['battle'] for s in states for k in ('player_base', 'last_player')):
+        players = [player(s['battle'], s['turn'], point['applied']) for s in states]
+        if any(p is False for p in players):
+            return result('missing_player_receipt')
+        if h['battle']['player_base'] != g['battle']['player_base'] or players[0] != players[1]:
+            return result('player_receipt_mismatch', 'FAIL')
+        point.update(player_base=h['battle']['player_base'], last_player=players[0])
     point.update(actor=h['actor'], owner=h['owner'], count=h['battle']['count'], compared_turns=1,
                  native_applies=h['battle']['native_applies'])
     return result('point_agreed', 'PASS')
