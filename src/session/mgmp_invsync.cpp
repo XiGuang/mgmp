@@ -1,4 +1,8 @@
 #include "mgmp_invsync.h"
+#include "mgmp_inventory_window.h"
+#include "mgmp_follow.h"
+#include "mgmp_session.h"
+#include "mgmp_continuity.h"
 
 #include "mgmp_addresses.h"
 #include "mgmp_bytestream.h"
@@ -10,6 +14,9 @@
 #include "mgmp_mem.h"
 #include "mgmp_net.h"
 #include "mgmp_proto.h"
+#include "mgmp_expedition.h"
+#include "mgmp_leave.h"
+#include "mgmp_catsync.h"
 
 #include <windows.h>
 #include <cstdio>
@@ -79,6 +86,11 @@ struct State {
     // compare and puts nothing on the wire. Same trick as the per-cat hash.
     uint64_t last_hash = 0;
     bool     has_last  = false;
+    uint64_t last_seed=0, pend_seed=0, preview_seed=0;
+    InventoryWindow window{};
+    BagPreview bag{};
+    uint64_t next_panel=0,notify_until=0;
+    bool panel=false;
 
     // --- the deferred apply (client) ---
     //
@@ -297,6 +309,10 @@ void invsync_set_base(uintptr_t base) {
 void invsync_init() {
     ensure_state();
     if (!g.on || g.announced) return;
+    g.window={};
+    g.last_seed=g.pend_seed=g.preview_seed=0;
+    g.bag={};g.next_panel=g.notify_until=0;g.panel=false;
+    g.has_last=false;
     g.announced = true;
     log_line_lvl(LogLevel::Trace, "INVSYNC", "armed -- %s",
              g.is_client ? "this peer's run inventory will be overwritten with "
@@ -308,7 +324,10 @@ void invsync_init() {
 void invsync_shutdown() {
     for (uint32_t i = 0; i < kInvBuckets; ++i) { free(g.pend_data[i]); g.pend_data[i] = nullptr; }
     g.pend_have = false;
+    g.preview_seed=0;
+    g.bag={};g.next_panel=g.notify_until=0;g.panel=false;
     if (!g.announced) return;
+    g.announced=false;
     log_line_lvl(LogLevel::Trace, "INVSYNC",
              "done: %u pushed, %u applied, %u unchanged, "
              "%u deferred to the map tick (%u superseded before it ran)",
@@ -420,27 +439,68 @@ void invsync_forget() {
     g.last_hash = 0;
 }
 
-void invsync_publish(const char* why) {
+static uint64_t scope(uint64_t seed) {
+    if (seed || !session_native_box() || expedition::trip().stage()!=expedition::Stage::Adventure)
+        return seed;
+    // The launch / restored map has no prior node. Zero is exclusively
+    // reserved for the ordered snapshot immediately preceding ENTERNODE.
+    return continuity::map_receipt();
+}
+void invsync_preview_cat(const CatDataMsg& m) {
+    const auto& party=expedition::trip().party();
+    if (!m.data || !m.size || m.size>expedition::kRecordLimit) return;
+    for (size_t i=0;i<party.keys.size();++i) if (m.id==party.keys[i]) {
+        expedition::Bytes packed;
+        expedition::Details info;
+        expedition::Outfit outfit;
+        if (!expedition::preview_record({m.data,m.data+m.size},packed) ||
+            !expedition::describe(packed,info,&outfit) || info.identity!=party.identities[i]) return;
+        auto& cat=g.bag.cats[i];
+        std::vector<std::string> gear;
+        for (const auto& item:outfit) if (!item.empty()) gear.push_back(item.name);
+        if (g.is_client && !cat.name.empty() && cat.gear!=gear)
+            g.notify_until=GetTickCount64()+5000;
+        cat.name=info.name;
+        cat.gear=std::move(gear);
+        return;
+    }
+}
+static void show_bag(const InventoryMsg& m) {
+    g.preview_seed=0;
+    if (!m.map_seed) {g.notify_until=0;return;}
+    if (!m.data[0] || !m.size[0]) return;
+    expedition::Items items;
+    if (!expedition::read_items({m.data[0],m.data[0]+m.size[0]},items)) return;
+    std::vector<std::string> names;
+    for (const auto& item:items) if (!item.empty()) names.push_back(item.name);
+    if (g.is_client && names!=g.bag.items) g.notify_until=GetTickCount64()+5000;
+    g.bag.items=std::move(names);
+    g.preview_seed=m.map_seed;
+}
+
+const BagPreview* invsync_preview(uint64_t seed) {
+    seed=scope(seed);
+    return seed && seed==g.preview_seed ? &g.bag : nullptr;
+}
+
+static bool sample_inventory(const char* why,InventoryMsg& m) {
     ensure_state();
-    if (!g.on || g.is_client || !net_active()) return;
+    if (!g.on || g.is_client || !net_active()) return false;
 
     RunInv ri{};
     if (!run_inv(ri)) {
         // No run yet. Not an error: the host publishes at its first map node,
         // which can be before there is anything to publish.
-        return;
+        return false;
     }
-
-    InventoryMsg m{};
     if (!mem_read((uint8_t*)ri.inventory + kInv_Coins, &m.coins, sizeof(m.coins)) ||
         !mem_read((uint8_t*)ri.inventory + kInv_Food,  &m.food,  sizeof(m.food))  ||
         !mem_read((uint8_t*)ri.inventory + kInv_Boxes, &m.boxes, sizeof(m.boxes))) {
         log_line("INVSYNC", "!! could not read the inventory scalars -- nothing "
                             "published (%s)", why);
-        return;
+        return false;
     }
 
-    bool failed = false;
     for (uint32_t i = 0; i < kInvBuckets; ++i) {
         void* bucket = (uint8_t*)ri.inventory + kBuckets[i].off;
         if (!serialize_bucket(ri.savefile, bucket, kBuckets[i].key,
@@ -452,12 +512,53 @@ void invsync_publish(const char* why) {
                                 "published (%s). If this repeats, the store hook "
                                 "is not firing and the blob went to the save "
                                 "file instead.", kBuckets[i].label, why);
-            failed = true;
-            break;
+            return false;
         }
     }
+    return true;
+}
 
-    if (!failed) {
+bool invsync_checkpoint(expedition::MapKit& kit) {
+    // Read every active cat, including a replacement if the original died.
+    // The in-memory database writer verifies key, position and identity.
+    for (auto& c:kit.roster) {
+        CatDataMsg raw{};
+        const bool ok=catsync_pack_by_id(c.key,raw) && raw.data && raw.size<=expedition::kRecordLimit &&
+            expedition::preview_record({raw.data,raw.data+raw.size},c.record);
+        free(raw.data);
+        if (!ok) return false;
+    }
+    InventoryMsg m{};
+    bool complete=sample_inventory("checkpoint",m);
+    for (uint32_t i=0;i<kInvBuckets;++i) {
+        if (!m.data[i] || !m.size[i] || m.size[i]>kMaxInvBytes) complete=false;
+        if (complete) kit.buckets[i].assign(m.data[i],m.data[i]+m.size[i]);
+        free(m.data[i]);
+    }
+    kit.balances={m.coins,m.food,m.boxes};
+    return complete;
+}
+
+static void publish(const char* why,uint64_t map_seed,bool sync_cats,bool node_boundary=false) {
+    InventoryMsg m{};
+    m.map_seed=map_seed;
+    if (sample_inventory(why,m)) {
+        const auto& t=expedition::trip();
+        if (t.stage()==expedition::Stage::Adventure && t.party().separate &&
+            !t.party().carried.empty() && node_boundary) {
+            WornGear equipped{};
+            bool complete=true;
+            for (size_t i=0;i<4;++i) {
+                CatDataMsg cat{};
+                complete=catsync_pack_by_id(t.party().keys[i],cat) && cat.data &&
+                    cat.size<=expedition::kRecordLimit &&
+                    expedition::worn_hints({cat.data,cat.data+cat.size},t.party().identities[i],
+                                           equipped.data()+5*i);
+                free(cat.data);
+                if (!complete) break;
+            }
+            if (complete) expedition::observe_inventory(m,equipped);
+        }
         uint64_t h = fnv1a(&m.coins, sizeof(m.coins));
         h = fnv1a(&m.food,  sizeof(m.food),  h);
         h = fnv1a(&m.boxes, sizeof(m.boxes), h);
@@ -467,21 +568,79 @@ void invsync_publish(const char* why) {
         }
         m.hash = h;
 
-        if (g.has_last && g.last_hash == h) {
+        // Two cats can exchange gear without changing any bag byte. A
+        // matching inventory frame fences those cat records on the guest.
+        const bool cats_changed=sync_cats && catsync_publish(why);
+        if (!inventory_needs_frame(cats_changed,g.has_last,h,g.last_hash,map_seed,g.last_seed)) {
             ++g.skipped;
-        } else if (net_send_inventory(m)) {
-            g.last_hash = h;
-            g.has_last  = true;
-            ++g.pushed;
-            log_line("INVSYNC", "-> inventory %016llx: %u/%u/%u bytes "
-                                "(backpack/storage/trash), %d coins %d food "
-                                "%d boxes (%s)",
-                     (unsigned long long)h, m.size[0], m.size[1], m.size[2],
-                     m.coins, m.food, m.boxes, why);
+        } else {
+            if (net_send_inventory(m)) {
+                show_bag(m);
+                g.last_seed=map_seed;
+                g.last_hash = h;
+                g.has_last  = true;
+                ++g.pushed;
+                log_line("INVSYNC", "-> inventory %016llx: %u/%u/%u bytes "
+                                    "(backpack/storage/trash), %d coins %d food "
+                                    "%d boxes (%s)",
+                         (unsigned long long)h, m.size[0], m.size[1], m.size[2],
+                         m.coins, m.food, m.boxes, why);
+            } else {g.has_last=false;log_line("INVSYNC","!! inventory send failed (%s)",why);}
         }
     }
 
     for (uint32_t i = 0; i < kInvBuckets; ++i) free(m.data[i]);
+}
+
+void invsync_publish(const char* why) { publish(why,0,false); }
+void invsync_publish_node(bool entering) {
+    if (entering) publish("entering a node",0,false,true);
+    else publish("map checkpoint",scope(follow_here_seed()),true,true);
+}
+
+// Sampling is read-only on the host. Never clear live native item boxes on
+// the guest: display the received names, then rebuild on a safe map tick.
+void invsync_panel_tick() {
+    if (!session_native_box() || expedition::trip().stage()!=expedition::Stage::Adventure ||
+        !g.on || !net_active() || !config().net_follow) return;
+    const auto now=GetTickCount64();
+    if (now<g.next_panel) return;
+    g.next_panel=now+200;
+    const bool open=leave_map_equipment_open();
+    if (open!=g.panel) log_line("INVSYNC","map equipment %s (%s)",
+                               open?"opened":"closed",g.is_client?"guest":"host");
+    g.panel=open;
+    if (!g.panel || g.is_client || expedition::native_waiting() ||
+        (GetAsyncKeyState(VK_LBUTTON)&0x8000)) return;
+    const auto seed=scope(follow_here_seed());
+    if (seed) publish("equipment screen",seed,true);
+}
+const BagPreview* invsync_guest_bag() {
+    if (!g.is_client || !g.on || !session_native_box() || !g.preview_seed ||
+        expedition::trip().stage()!=expedition::Stage::Adventure ||
+        (!g.panel && GetTickCount64()>=g.notify_until) ||
+        g.preview_seed!=scope(follow_here_seed())) return nullptr;
+    return &g.bag;
+}
+
+void invsync_preview_tick(uint64_t seed, bool in_event) {
+    ensure_state();
+    seed=scope(seed);
+    if (!seed || !g.on || !net_active() || !config().net_follow) return;
+    if (g.is_client && (in_event || !g.pend_have || g.pend_seed!=seed)) return;
+    const uint64_t now=GetTickCount64();
+    bool returning=false;
+    if (now<g.window.next && in_event==g.window.event) return;
+    if (!g.window.poll(now,in_event,in_event || leave_map_inventory_safe(),returning)) return;
+    if (g.is_client) {
+        invsync_apply_pending("post-event map refresh");
+        catsync_apply_pending("post-event map refresh");
+    } else {
+        // Send the final state even if the last event frame had identical
+        // items. Cats may have changed independently during the choice.
+        if (returning) invsync_forget();
+        publish(in_event?"event preview":"map refresh",seed,!in_event);
+    }
 }
 
 // --- client -----------------------------------------------------------------
@@ -531,6 +690,7 @@ static bool stash_pending(const InventoryMsg& m) {
     g.pend_food  = m.food;
     g.pend_boxes = m.boxes;
     g.pend_hash  = m.hash;
+    g.pend_seed  = m.map_seed;
     g.pend_have  = true;
     return true;
 }
@@ -586,9 +746,19 @@ void invsync_on_message(const InventoryMsg& m) {
         return;
     }
 
+    if (!accept_inventory(m.map_seed,scope(follow_here_seed()),defer_applies(),g.pend_have,g.pend_seed)) return;
+    show_bag(m);
     if (!defer_applies()) { apply_now(m, "on arrival"); return; }
 
     if (!stash_pending(m)) {
+        if (session_native_box()) {
+            expedition::interrupt("Cannot queue a shared inventory update.");
+            return;
+        }
+        if (m.map_seed) {
+            log_line("INVSYNC","!! skipped map preview after allocation failure");
+            return;
+        }
         // Out of memory holding at most 3 x kMaxInvBytes. Applying it here is
         // the lesser risk: the crash it dodges needs the peer to have its
         // inventory screen open, and dropping the push silently is a divergence

@@ -31,6 +31,8 @@
 // turn is a few hundred bytes you want reliable and ordered.
 #pragma once
 
+#include "../core/mgmp_build.h"
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -52,7 +54,7 @@ namespace mgmp {
 // So: if the value a peer puts in a message changes meaning, that is a protocol
 // change even when every byte stays where it was. Refusing at connect is free;
 // diagnosing it from a turn-0 halt is not.
-constexpr uint32_t kProtoVersion = 44;  // House Boss (DefendHouse) prep & direct-battle RNG sync
+constexpr uint32_t kProtoVersion = MGMP_NET_PROTOCOL;  // durable co-op and bilateral restarts
 
 // A frame's payload may not exceed this. RUNSTATE (phase 5) is the only message
 // that will ever approach it; everything in phase 4 is under 128 bytes.
@@ -140,6 +142,7 @@ enum MsgType : uint8_t {
     MSG_DRAFT_PICK          = 35, // client -> host: toggle ownership pick of a cat_uid
     MSG_DRAFT_STATE         = 36, // host -> peers: full adventure cat ownership draft state
     MSG_HOUSE_PIPE          = 37, // both: remote HousePipe donation drawer & NPC progress sync
+    MSG_EXPEDITION          = 38, // point-to-point only, see ExpeditionMsg
 };
 
 // A save file is a plain sqlite3 database (the shipped ones start with the
@@ -166,7 +169,7 @@ struct Writer {
     Writer(uint8_t* b, uint32_t c) : buf(b), cap(c) {}
 
     void raw(const void* p, uint32_t n) {
-        if (!ok || len + n > cap) { ok = false; return; }
+        if (!ok || n > cap - len) { ok = false; return; }
         memcpy(buf + len, p, n);
         len += n;
     }
@@ -195,7 +198,7 @@ struct Reader {
     Reader(const uint8_t* b, uint32_t n) : buf(b), len(n) {}
 
     void raw(void* p, uint32_t n) {
-        if (!ok || pos + n > len) { ok = false; return; }
+        if (!ok || n > len - pos) { ok = false; return; }
         memcpy(p, buf + pos, n);
         pos += n;
     }
@@ -240,7 +243,182 @@ struct Hello {
     uint64_t gpak_hash  = 0;   // resources.gpak content hash
     uint64_t build_hash = 0;   // Mewgenics.exe build identity
     char     name[64]   = {};  // display name, diagnostics only
+    uint64_t expedition_nonce = 0; // zero means original shared-save mode
+    uint8_t native_box = 0;
+    uint8_t continuing = 0;
+    std::array<uint8_t,16> challenge{}; // fresh connection material, never an old run's key
 };
+
+// The guest offers exactly two compressed native records. A Party, Launch or
+// Return marker names the immediately following ordinary SAVEFILE by hash.
+// Nobody can send SQL, local filenames, reward amounts or write commands here.
+enum class ExpeditionOp : uint8_t {
+    Sync = 0, // internal, no marker sent for ordinary checkpoints
+    Offer = 1, Party, Staged, Enter, Launch, Return, Prepared, Confirm, Receipt,
+    Pick, Approve, Applied, OfferAck, ReviewOpen, Delivered, Cancel,
+    Box, Ready, Loadout, Joint, MapLoaded, HomeAgain, Preview, HomeLoaded, Continuity,
+    Route
+};
+// These hints can only attribute an item already present in the verified
+// return. No network command can add an arbitrary item to a local inventory.
+struct WornHint { uint64_t name = 0, fields = 0; };
+using WornGear = std::array<WornHint, 4 * 5>;
+constexpr uint32_t kMaxLoot = 4096;
+constexpr uint32_t kExpeditionRecord = 64 * 1024;
+struct ExpeditionMsg {
+    ExpeditionOp op = ExpeditionOp::Cancel;
+    uint64_t run = 0, hash = 0;
+    uint64_t keys[4]{};
+    uint32_t day = 0, size[2]{};
+    WornGear worn{};
+    uint64_t exhausted = 0; // consumed serials confirmed absent at a complete node boundary
+    uint32_t pick = 0;
+    uint8_t* data = nullptr; // two consecutive blobs, owned by the decoded frame
+};
+
+// Route messages use the existing run/hash envelope. Only the transport
+// knows the sender's seat, so it is never supplied by the payload itself.
+enum class RouteOp : uint8_t { Options=1, Propose, Suggest, Revise, Accept, Lock, Ack, Commit };
+struct RouteFrame {
+    RouteOp op{};
+    uint64_t roster=0, round=0, revision[2]{};
+    uint8_t mask=0, act=0, difficulty=0;
+};
+constexpr uint32_t kRouteBytes=1+4*8+3;
+
+inline bool route_valid(const RouteFrame& f,bool sender_host) {
+    if (!f.roster) return false;
+    switch (f.op) {
+        case RouteOp::Options:
+            // Starting chapters unlock in order, always beginning with the Alley.
+            return (f.mask==1 || f.mask==3 || f.mask==7) && !f.round && !f.revision[0] && !f.revision[1] &&
+                   !f.act && !f.difficulty;
+        case RouteOp::Revise:
+            return f.revision[sender_host?0:1] && !f.revision[sender_host?1:0] &&
+                   !f.round && !f.mask && !f.act && !f.difficulty;
+        case RouteOp::Propose: case RouteOp::Lock: case RouteOp::Commit:
+            if (!sender_host) return false;
+            break;
+        case RouteOp::Suggest: case RouteOp::Accept: case RouteOp::Ack:
+            if (sender_host) return false;
+            break;
+        default: return false;
+    }
+    return f.revision[0] && f.revision[1] && !f.mask && f.act>=1 && f.act<=3 &&
+           f.difficulty<=3 && (f.round || f.op==RouteOp::Suggest);
+}
+
+inline bool encode_route(const RouteFrame& f,bool sender_host,uint8_t* data) {
+    if (!data || !route_valid(f,sender_host)) return false;
+    Writer w(data,kRouteBytes);
+    w.u8v(uint8_t(f.op)); w.u64v(f.roster); w.u64v(f.round);
+    for (auto revision:f.revision) w.u64v(revision);
+    w.u8v(f.mask); w.u8v(f.act); w.u8v(f.difficulty);
+    return w.ok && w.len==kRouteBytes;
+}
+
+inline bool decode_route(const uint8_t* data,uint32_t size,bool sender_host,RouteFrame& out) {
+    if (!data || size!=kRouteBytes) return false;
+    Reader r(data,size);
+    RouteFrame f{};
+    f.op=RouteOp(r.u8v()); f.roster=r.u64v(); f.round=r.u64v();
+    for (auto& revision:f.revision) revision=r.u64v();
+    f.mask=r.u8v(); f.act=r.u8v(); f.difficulty=r.u8v();
+    if (!r.ok || r.pos!=size || !route_valid(f,sender_host)) return false;
+    out=f;
+    return true;
+}
+
+inline bool expedition_payload(ExpeditionOp op) {
+    return op==ExpeditionOp::Box || op==ExpeditionOp::Loadout || op==ExpeditionOp::Preview ||
+           op==ExpeditionOp::Continuity || op==ExpeditionOp::Route;
+}
+inline bool expedition_allowed(ExpeditionOp op, bool sender_is_host) {
+    using Op = ExpeditionOp;
+    if (op == Op::Pick || op == Op::Approve || op == Op::Applied || op == Op::Delivered ||
+        op == Op::Cancel || expedition_payload(op) || op==Op::Ready || op==Op::MapLoaded ||
+        op==Op::HomeAgain || op==Op::HomeLoaded) return true;
+    if (sender_is_host)
+        return op == Op::Joint || op == Op::OfferAck || op == Op::Party || op == Op::Enter || op == Op::Launch ||
+               op == Op::Return || op == Op::Confirm || op == Op::ReviewOpen;
+    return op == Op::Offer || op == Op::Staged || op == Op::Prepared || op == Op::Receipt;
+}
+
+inline bool expedition_valid(const ExpeditionMsg& m) {
+    if (!m.run || m.op < ExpeditionOp::Offer || m.op > ExpeditionOp::Route) return false;
+    if (m.op==ExpeditionOp::Continuity && m.size[0]>24*1024) return false;
+    if (m.op==ExpeditionOp::Route && m.size[0]!=kRouteBytes) return false;
+    if (expedition_payload(m.op)) return m.hash && m.size[0] && m.size[0]<=3*kExpeditionRecord && !m.size[1];
+    if (m.op == ExpeditionOp::Offer) {
+        if (m.day > 1000000 || !m.size[0] || !m.size[1] ||
+            m.size[0] > kExpeditionRecord || m.size[1] > kExpeditionRecord) return false;
+    } else if (m.op != ExpeditionOp::Cancel && !m.hash) return false;
+    if (m.op == ExpeditionOp::Pick && m.pick >= kMaxLoot) return false;
+    if (m.op == ExpeditionOp::Return)
+        for (const auto& h : m.worn) if (!h.name && h.fields) return false;
+    const int n = m.op == ExpeditionOp::Offer ? 2 : (m.op == ExpeditionOp::Party || m.op==ExpeditionOp::Joint) ? 4 : 0;
+    for (int i=0; i<n; ++i) {
+        if (!m.keys[i] || m.keys[i] > INT64_MAX) return false;
+        for (int j=0; j<i; ++j) if (m.keys[i] == m.keys[j]) return false;
+    }
+    return true;
+}
+
+inline uint32_t enc_expedition(uint8_t* buf, uint32_t cap, const ExpeditionMsg& m) {
+    if (!expedition_valid(m)) return 0;
+    Writer w(buf, cap);
+    w.u8v(MSG_EXPEDITION); w.u8v(uint8_t(m.op)); w.u64v(m.run);
+    if (m.op == ExpeditionOp::Offer) {
+        if (!m.data) return 0;
+        w.u32v(m.day);
+        for (int i=0; i<2; ++i) { w.u64v(m.keys[i]); w.u32v(m.size[i]); }
+        w.raw(m.data, m.size[0]+m.size[1]);
+    } else if (m.op != ExpeditionOp::Cancel) {
+        w.u64v(m.hash);
+        if (expedition_payload(m.op)) {
+            if (!m.data) return 0;
+            w.u32v(m.size[0]); w.raw(m.data,m.size[0]);
+        }
+        if (m.op == ExpeditionOp::Party || m.op==ExpeditionOp::Joint)
+            for (auto k : m.keys) w.u64v(k);
+        if (m.op == ExpeditionOp::Return) {
+            for (const auto& h : m.worn) { w.u64v(h.name); w.u64v(h.fields); }
+            w.u64v(m.exhausted);
+        }
+        if (m.op == ExpeditionOp::Pick) w.u32v(m.pick);
+    }
+    return w.ok ? w.len : 0;
+}
+
+inline bool dec_expedition(Reader& r, ExpeditionMsg& m) {
+    m = {};
+    m.op = ExpeditionOp(r.u8v()); m.run = r.u64v();
+    if (m.op == ExpeditionOp::Offer) {
+        m.day = r.u32v();
+        for (int i=0; i<2; ++i) { m.keys[i] = r.u64v(); m.size[i] = r.u32v(); }
+        if (!r.ok || !expedition_valid(m) || r.len-r.pos != m.size[0]+m.size[1]) return false;
+        m.data = static_cast<uint8_t*>(std::malloc(r.len-r.pos));
+        if (!m.data) return false;
+        r.raw(m.data, r.len-r.pos);
+    } else if (m.op != ExpeditionOp::Cancel) {
+        m.hash = r.u64v();
+        if (expedition_payload(m.op)) {
+            m.size[0]=r.u32v();
+            if (!r.ok || !expedition_valid(m) || m.size[0]!=r.len-r.pos) return false;
+            m.data=static_cast<uint8_t*>(std::malloc(m.size[0]));
+            if (!m.data) return false;
+            r.raw(m.data,m.size[0]);
+        }
+        if (m.op == ExpeditionOp::Party || m.op==ExpeditionOp::Joint)
+            for (auto& k : m.keys) k = r.u64v();
+        if (m.op == ExpeditionOp::Return) {
+            for (auto& h : m.worn) { h.name = r.u64v(); h.fields = r.u64v(); }
+            m.exhausted=r.u64v();
+        }
+        if (m.op == ExpeditionOp::Pick) m.pick = r.u32v();
+    }
+    return r.ok && r.pos == r.len && expedition_valid(m);
+}
 
 // Host -> client, after a HELLO it accepts. `cats` is the set of cat indices
 // the CLIENT may decide for; everything else is the host's. Both peers simulate
@@ -401,6 +579,9 @@ constexpr uint32_t kMaxInvBytes = 512u * 1024u;  // per bucket
 
 struct InventoryMsg {
     int32_t  coins = 0, food = 0, boxes = 0;
+    // Nonzero snapshots are for the map after THIS node. Zero is the
+    // original authoritative pre-entry update for the next node.
+    uint64_t map_seed = 0;
     // FNV-1a over the scalars and all three blobs. Doubles as the host's
     // change check, so an unchanged inventory costs three serializes and a
     // compare and sends nothing.
@@ -1034,6 +1215,8 @@ constexpr uint32_t kMaxRunHistBytes = 1u << 20;   // 1 MiB
 //       is the drift signal: EnterNode is about to overwrite it from
 //       MapNode+0x118, so a disagreement here is the last moment it is
 //       attributable to what just happened rather than to what is about to.
+//       On the first node there is no previous shared stream. Compare all
+//       four words of MapNode+0x118 and tag this sample as "map-seed".
 //   kNodePointEvent -- taken on the first WorldEvent::update of a screen. By
 //       then the event has been chosen, so this one carries its NAME. Two peers
 //       reporting different names is the reported bug, named outright, instead
@@ -1049,13 +1232,13 @@ struct NodeHashMsg {
                                 // battle_id and ChoiceMsg::node_seed use
     uint32_t node_index = 0;    // for the log line only; seed is the identity
     uint8_t  point      = 0;    // kNodePointEnter / kNodePointEvent
-    uint64_t rng[4]     = {};   // TLS+0x178, the simulation stream
+    uint64_t rng[4]     = {};   // simulation stream or first MapNode seed
     uint64_t hist_hash  = 0;    // over the serialized run history (RunHistMsg)
     uint64_t cats_hash  = 0;    // over the run's cat ids, IN ORDER -- the list
                                 // sub_1400AACD0 indexes to pick the event's cat
     uint32_t cat_count  = 0;
     uint64_t inv_hash   = 0;    // coins/food/boxes + the three bucket counts
-    char     event[48]  = {};   // kNodePointEvent: WorldEvent+0x1A10. Else "".
+    char     event[48]  = {};   // WorldEvent name, or entry source ("map-seed" / "")
 };
 
 constexpr uint8_t kNodePointEnter = 0;
@@ -1138,6 +1321,12 @@ inline uint32_t enc_hello(uint8_t* p, uint32_t cap, const Hello& h) {
     Writer w(p, cap);
     w.u8v(MSG_HELLO);
     w.u32v(h.proto); w.u64v(h.gpak_hash); w.u64v(h.build_hash); w.str(h.name);
+    w.u64v(h.expedition_nonce);
+    w.u8v(h.native_box);
+    if (h.native_box) {
+        w.u8v(h.continuing);
+        w.raw(h.challenge.data(),uint32_t(h.challenge.size()));
+    }
     return w.ok ? w.len : 0;
 }
 
@@ -1222,6 +1411,7 @@ inline uint32_t enc_inventory(uint8_t* p, uint32_t cap, const InventoryMsg& m) {
     Writer w(p, cap);
     w.u8v(MSG_INVENTORY);
     w.i32v(m.coins); w.i32v(m.food); w.i32v(m.boxes);
+    w.u64v(m.map_seed);
     w.u64v(m.hash);
     // Every length first, then every payload. Keeping the sizes contiguous
     // lets the decoder validate the whole frame's arithmetic before it
@@ -1240,6 +1430,7 @@ inline uint32_t enc_inventory(uint8_t* p, uint32_t cap, const InventoryMsg& m) {
 inline bool dec_inventory(Reader& r, InventoryMsg& m) {
     for (uint32_t i = 0; i < kInvBuckets; ++i) { m.data[i] = nullptr; m.size[i] = 0; }
     m.coins = r.i32v(); m.food = r.i32v(); m.boxes = r.i32v();
+    m.map_seed = r.u64v();
     m.hash  = r.u64v();
     if (!r.ok) return false;
 
@@ -1250,7 +1441,7 @@ inline bool dec_inventory(Reader& r, InventoryMsg& m) {
         if (!r.ok || size[i] > kMaxInvBytes) return false;
         total += size[i];
     }
-    if (r.pos + total > r.len) return false;
+    if (r.pos + total != r.len) return false;
 
     for (uint32_t i = 0; i < kInvBuckets; ++i) {
         m.size[i] = size[i];
@@ -1633,7 +1824,18 @@ inline uint32_t enc_refuse(uint8_t* p, uint32_t cap, const char* reason) {
 inline bool dec_hello(Reader& r, Hello& h) {
     h.proto = r.u32v(); h.gpak_hash = r.u64v(); h.build_hash = r.u64v();
     r.str(h.name, sizeof(h.name));
-    return r.ok;
+    // Read a legacy prefix so session.cpp can give a useful version refusal.
+    h.expedition_nonce = h.proto == kProtoVersion ? r.u64v() : 0;
+    h.native_box = h.proto == kProtoVersion ? r.u8v() : 0;
+    if (h.native_box>1 || (!h.expedition_nonce && h.native_box)) return false;
+    h.continuing=0;
+    h.challenge={};
+    if (h.native_box) {
+        h.continuing=r.u8v();
+        r.raw(h.challenge.data(),uint32_t(h.challenge.size()));
+        if (h.continuing>1) return false;
+    }
+    return r.ok && (h.proto != kProtoVersion || r.pos == r.len);
 }
 
 inline bool dec_welcome(Reader& r, Welcome& v) {
@@ -2132,6 +2334,7 @@ inline const char* msg_name(uint8_t t) {
         case MSG_DRAFT_PICK:  return "DRAFT_PICK";
         case MSG_DRAFT_STATE: return "DRAFT_STATE";
         case MSG_HOUSE_PIPE:  return "HOUSE_PIPE";
+        case MSG_EXPEDITION:  return "EXPEDITION";
         default:          return "?";
     }
 }

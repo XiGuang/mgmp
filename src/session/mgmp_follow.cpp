@@ -7,6 +7,10 @@
 #include "mgmp_nodehash.h"
 #include "mgmp_runhist.h"
 #include "mgmp_follow.h"
+#include "mgmp_continuity.h"
+#include "mgmp_expedition.h"
+#include "mgmp_session.h"
+#include "mgmp_savefile.h"
 #include "mgmp_draft.h"
 #include "mgmp_house.h"
 #include "mgmp_lockstep.h"
@@ -88,6 +92,9 @@ struct State {
     // Last tick MapScreen::update ran. See follow_on_map: this is what tells
     // the save flush whether the run is between nodes or inside one.
     uint64_t map_tick       = 0;
+    RouteHint hint{};
+    bool hint_valid=false;
+    uint32_t origin=UINT32_MAX;
 
     // A jump asked for by the debug panel, applied at the tail of the next
     // MapScreen::update -- the same site the follow path enters nodes from.
@@ -169,6 +176,14 @@ uint32_t node_type(void* node) {
     return t;
 }
 
+bool target_of(void* node,uint32_t index,uint32_t count,continuity::Target& target) {
+    uint64_t seed[4]{};
+    if (!node || !mem_read(static_cast<uint8_t*>(node)+kNode_Seed,seed,sizeof seed)) return false;
+    target.node={index,count,node_type(node),seed[0]};
+    for (int i=0;i<3;++i) target.rest[i]=seed[i+1];
+    return target.valid();
+}
+
 uint64_t node_seed0(void* node) {
     uint64_t s = 0;
     if (node) mem_read((const uint8_t*)node + kNode_Seed, &s, sizeof(s));
@@ -184,6 +199,7 @@ void follow_init() {
     g.on        = config().net_follow;
     g.is_client = (net_role() == NetRole::Client);
     g.map       = nullptr;
+    g.origin=UINT32_MAX;g.hint_valid=false;
     g.have_here = false;
     g.here_index = 0;
     g.here_count = 0;
@@ -191,6 +207,7 @@ void follow_init() {
     g.here_seed  = 0;
     g.first_node_pending = false;
     g.jump_pending = false;
+    g.entered = g.published = g.suppressed = 0;
     g.map_tick   = 0;
     pending_clear();
     if (!g.on) { log_line("FOLLOW", "map following disabled by net_follow = 0"); return; }
@@ -231,9 +248,12 @@ bool follow_suppresses_local_input() { return g.on && g.is_client; }
 
 // Where this peer is now. Recorded on BOTH peers -- the host so it can tell a
 // joiner, the client so its own log says where it thinks it is.
-void remember_node(uint32_t index, uint32_t count, uint32_t type, uint64_t seed) {
-    const bool moved = !g.have_here || g.here_seed != seed;
+void remember_node(uint32_t index, uint32_t count, uint32_t type, uint64_t seed,
+                   const void* node) {
+    const bool first = !g.have_here;
+    const bool moved = first || g.here_seed != seed;
     g.have_here  = true;
+    g.origin=UINT32_MAX;g.hint_valid=false;
     g.here_index = index;
     g.here_count = count;
     g.here_type  = type;
@@ -260,9 +280,10 @@ void remember_node(uint32_t index, uint32_t count, uint32_t type, uint64_t seed)
     // comparable: the host describes the run it is about to push, and the
     // client -- which applied that push when it popped, ahead of its own map
     // tick -- describes the same bytes.
-    if (moved) nodehash_on_node(seed, index);
+    if (moved) nodehash_on_node(seed, index, first ? node : nullptr);
 }
 
+void snap_marker_to_node(void* map_screen, void* node);
 bool follow_on_enter_node(void* map_screen, void* node, bool* sent) {
     if (sent) *sent = false;
     if (!g.on || !net_active() || !map_screen || !node) return true;
@@ -274,14 +295,15 @@ bool follow_on_enter_node(void* map_screen, void* node, bool* sent) {
     bool     known = index_of_node(map_screen, node, index);
     uint32_t type  = node_type(node);
 
-    // --- the client: swallow it ------------------------------------------
-    //
-    // The host owns the run, so a click here is a second opinion nobody asked
-    // for -- and acting on it would put the two peers on different nodes, which
-    // no amount of battle-layer lockstep can recover from. Swallowing rather
-    // than disabling the UI keeps the change to one function.
+    // Instant moves may have no intermediate walk frame.
     if (g.is_client) {
         ++g.suppressed;
+        if (known && session_native_box()) {
+            continuity::Target t;
+            if (target_of(node,index,follow_node_count(),t)) continuity::suggest(t);
+            if (g.origin!=UINT32_MAX) snap_marker_to_node(map_screen,node_at(map_screen,g.origin));
+            return false;
+        }
         log_line("FOLLOW", "suppressed local map input: node %u (%s) -- the host"
                            " drives the run",
                  known ? index : 0xFFFFFFFFu, node_type_name(type));
@@ -296,7 +318,6 @@ bool follow_on_enter_node(void* map_screen, void* node, bool* sent) {
         }
         return false;
     }
-    house_on_first_node();
     g.first_node_pending = false;
 
     // If a cat ownership draft is active or needed for this adventure run,
@@ -308,6 +329,9 @@ bool follow_on_enter_node(void* map_screen, void* node, bool* sent) {
 
     // --- the host: publish it --------------------------------------------
     if (!known) {
+        if (session_native_box()) {
+            expedition::interrupt("Map node is outside the saved map.");return false;
+        }
         // Nothing to send that the client could resolve. Do not block the host
         // over it: a run that continues single-player is better than one that
         // stops, and the client will notice it is on a different node the
@@ -319,13 +343,21 @@ bool follow_on_enter_node(void* map_screen, void* node, bool* sent) {
 
     uint32_t count = 0; void* data = nullptr;
     read_nodes(map_screen, count, data);
+    continuity::Target target;
+    if (session_native_box()) {
+        if (!target_of(node,index,count,target)) {
+            expedition::interrupt("Cannot verify map node RNG.");return false;
+        }
+        if (!continuity::before_node(target)) return false;
+    }
+    house_on_first_node();
 
     // Battle identity first of all, and before the publish: from here on this
     // peer's ACTION/HASH/CONTROL name this node, and the client establishes the
     // same id from the same field of the same node in follow_map_update.
     const uint64_t seed = node_seed0(node);
-    lockstep_enter_battle(seed);
-    remember_node(index, count, type, seed);
+    lockstep_enter_battle(continuity::battle_identity(seed));
+    remember_node(index, count, type, seed, node);
 
     // Cats FIRST, node second. TCP is ordered and the client applies a CATDATA
     // the moment it pops, while it defers the node entry to the tail of
@@ -338,7 +370,7 @@ bool follow_on_enter_node(void* map_screen, void* node, bool* sent) {
     // the item out of the inventory and onto the cat by the time either is
     // serialized, so neither push depends on the other -- but both must land
     // BEFORE the node, and the client applies each the moment it pops.
-    invsync_publish("entering a node");
+    invsync_publish_node();
     // ...and the used-event list, which is the third piece of run state and the
     // one nothing pushed until now. Same ordering requirement as the other two:
     // BEFORE the node, because it is what the next event will be rolled from.
@@ -350,10 +382,13 @@ bool follow_on_enter_node(void* map_screen, void* node, bool* sent) {
     m.type       = type;
     m.seed0      = seed;
     if (net_send_enter_node(m)) {
+        continuity::entered(target);
         ++g.published;
         if (sent) *sent = true;
         log_line("FOLLOW", "-> node %u/%u (%s) seed0=%016llx",
                  index, count, node_type_name(type), (unsigned long long)m.seed0);
+    } else if (session_native_box()) {
+        expedition::interrupt("Cannot confirm node entry.");return false;
     }
     return true;
 }
@@ -471,6 +506,46 @@ bool read_marker_node(uintptr_t slot, uint32_t& index) {
 bool follow_marker_node(uint32_t& index)   { return read_marker_node(kMarker_AtNode,   index); }
 bool follow_selected_node(uint32_t& index) { return read_marker_node(kMarker_Selected, index); }
 
+bool follow_route_hint(RouteHint& out) {
+    continuity::Target t;
+    if (!g.hint_valid || !follow_on_map() || !continuity::suggestion(t) ||
+        t.node.index!=g.hint.index || t.node.type!=g.hint.type) return false;
+    out=g.hint;
+    return true;
+}
+static bool clip_xy(void* node,float (&xy)[2]) {
+    const uint8_t* graphic=nullptr;
+    return node && mem_read(static_cast<uint8_t*>(node)+kNode_Graphics,&graphic,sizeof(graphic)) &&
+           graphic && mem_read(graphic+kClip_Pos,xy,sizeof(xy));
+}
+static void route_tick(uint32_t count) {
+    g.hint_valid=false;
+    uint32_t at=0,chosen=0;
+    const bool placed=follow_marker_node(at);
+    if (g.is_client && placed && !pending_any()) {
+        // Undo a validated local selection before the native walk. Never
+        // interfere with the authoritative marker snap on a received entry.
+        g.origin=at;
+        if ((follow_selected_node(chosen) || read_marker_node(kMarker_NextNode,chosen)) && chosen!=at) {
+            continuity::Target t;
+            if (target_of(node_at(g.map,chosen),chosen,count,t)) {
+                continuity::suggest(t);
+                snap_marker_to_node(g.map,node_at(g.map,at));
+            }
+        }
+    }
+    continuity::Target hint,actual;
+    if (!continuity::suggestion(hint) || hint.node.node_count!=count) return;
+    void* dest=node_at(g.map,hint.node.index);
+    if (!target_of(dest,hint.node.index,count,actual) || !(actual==hint)) return;
+    g.hint={hint.node.index,hint.node.type};
+    float a[2]{},b[2]{};
+    if (placed && clip_xy(node_at(g.map,at),a) && clip_xy(dest,b)) {
+        auto direction=[](float d){return d>8?1:d< -8?-1:0;};
+        g.hint.dx=direction(b[0]-a[0]);g.hint.dy=direction(b[1]-a[1]);
+    }
+    g.hint_valid=true;
+}
 void follow_request_jump(uint32_t index) {
     g.jump_pending = true;
     g.jump_index   = index;
@@ -485,6 +560,7 @@ void follow_forget() {
     g.jump_pending  = false;
     g.map_tick      = 0;
     g.map           = nullptr;
+    g.origin=UINT32_MAX;g.hint_valid=false;
     draft_reset();
 }
 
@@ -561,6 +637,7 @@ void* follow_map_update(void* map_screen) {
     if (!map_screen) return nullptr;
 
     Guard guard;
+    if (g.map!=map_screen) g.origin=UINT32_MAX;
     g.map = map_screen;
 
     // The map is ticking, so the run is BETWEEN nodes. This is the stamp the
@@ -569,7 +646,30 @@ void* follow_map_update(void* map_screen) {
     void* map_nodes = nullptr;
     if (read_nodes(map_screen, map_count, map_nodes)) {
         g.map_tick = GetTickCount64();
+        if (g.on && !pending_any() && ((g.have_here && g.here_type!=4) ||
+            (!g.have_here && session_native_box() && !expedition::native_waiting())))
+            invsync_preview_tick(follow_here_seed(),false);
         house_on_map_ready();
+        // Keep the map-ready stamp for the merge, but never inject an entry
+        // into a private start, even after the remote peer has left.
+        if (expedition::private_map_pending()) return nullptr;
+        if (g.on && session_native_box()) {
+            continuity::map_tick();
+            if (!expedition::native_waiting()) route_tick(map_count);
+            continuity::Target expected;
+            if (!g.is_client && !(GetAsyncKeyState(VK_SHIFT)&0x8000) &&
+                house_clients_map_ready() && continuity::next_entry(expected)) {
+                void* node=node_at(map_screen,expected.node.index);
+                continuity::Target actual;
+                if (!target_of(node,expected.node.index,map_count,actual) || !(actual==expected)) {
+                    expedition::interrupt("Reloaded node no longer has the original RNG.");return nullptr;
+                }
+                if (!follow_on_enter_node(map_screen,node,nullptr)) return nullptr;
+                snap_marker_to_node(map_screen,node);
+                return node;
+            }
+            if (continuity::block_gameplay()) return nullptr;
+        }
         uint32_t draft_node_idx = 0;
         if (draft_take_ready_node(&draft_node_idx)) {
             void* node = node_at(map_screen, draft_node_idx);
@@ -623,6 +723,7 @@ void* follow_map_update(void* map_screen) {
     }
 
     if (!pending_any()) return nullptr;
+    if (session_native_box() && (!savefile_stable_map() || (GetAsyncKeyState(VK_SHIFT)&0x8000))) return nullptr;
     State::PendingNode& p = pending_front();
 
     // --- the deliberate late-join delay (test knob) -------------------------
@@ -653,6 +754,10 @@ void* follow_map_update(void* map_screen) {
     uint32_t count = 0; void* data = nullptr;
     if (!read_nodes(map_screen, count, data)) return nullptr;   // not ready yet
 
+    if (session_native_box() && (p.count!=count || p.index>=count)) {
+        expedition::interrupt("Peer map does not contain the requested node.");
+        pending_pop();return nullptr;
+    }
     // Same map, or the index means nothing. Both peers generate the map from
     // the same save, so a differing count is a real problem and not a race.
     if (p.count && count != p.count) {
@@ -681,6 +786,14 @@ void* follow_map_update(void* map_screen) {
     // its first roll. Catching it here names the cause; catching it at the
     // first turn hash would only say "they disagree".
     uint64_t seed = node_seed0(node);
+    continuity::Target target;
+    if (session_native_box()) {
+        if (!target_of(node,p.index,count,target) || target.node.type!=p.type || target.node.seed0!=p.seed) {
+            expedition::interrupt("Map node type or seed differs after reload.");
+            pending_pop();return nullptr;
+        }
+        if (!continuity::before_node(target)) return nullptr;
+    }
     if (p.seed && seed != p.seed) {
         log_line("FOLLOW", "!! node %u seed is %016llx here but %016llx on the"
                            " host -- refusing to enter; the maps differ",
@@ -710,7 +823,8 @@ void* follow_map_update(void* map_screen) {
     // host does the matching call in follow_on_enter_node. Note this is the
     // CLIENT's only chance to make it -- the follow path calls o_EnterNode, the
     // MinHook trampoline, which bypasses the h_EnterNode detour entirely.
-    lockstep_enter_battle(seed);
+    lockstep_enter_battle(continuity::battle_identity(seed));
+    continuity::entered(target);
 
     // Everything the host published for this node lands HERE, and it must land
     // BEFORE remember_node, which is where the meta hash is taken.
@@ -734,7 +848,7 @@ void* follow_map_update(void* map_screen) {
     catsync_apply_pending("about to follow the host into a node");
     runhist_apply_pending("about to follow the host into a node");
 
-    remember_node(entering, count, type, seed);
+    remember_node(entering, count, type, seed, node);
 
     // A shift-held EnterNode takes a completely different branch (the very
     // first thing it does is SDL_GetScancodeFromKey(SDLK_LSHIFT) and, if down,

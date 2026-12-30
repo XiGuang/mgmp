@@ -345,9 +345,13 @@ bool house_mouse_world(float* out_wx, float* out_wy) {
 }
 
 bool project_world_to_norm(float wx, float wy, float* out_nx, float* out_ny) {
-    if (!live_house_scene_valid() || !g.cam_matrix || !g.screen_bounds) return false;
+    return live_house_scene_valid() && project_in_house(g.current_house,wx,wy,out_nx,out_ny);
+}
+
+bool project_in_house(const void* house,float wx,float wy,float* out_nx,float* out_ny) {
+    if (!house || !g.cam_matrix || !g.screen_bounds) return false;
     void* cam = nullptr;
-    if (!mem_read((const uint8_t*)g.current_house + kHouse_MainCam, &cam, sizeof(cam)) || !cam)
+    if (!mem_read((const uint8_t*)house + kHouse_MainCam, &cam, sizeof(cam)) || !cam)
         return false;
     alignas(16) float m[16] = {};
     g.cam_matrix(cam, m);

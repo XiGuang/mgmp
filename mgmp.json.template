@@ -1,17 +1,20 @@
 {
-  "game": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Mewgenics\\Mewgenics.exe",
+  "game": "auto",
   "log": "mgmp_trace.log",
 
   "net": {
     "role": "off",
     "addr": "127.0.0.1",
     "port": 27600,
-    "control": "auto"
+    "control": "auto",
+    "own_cats": false,
+    "native_box": true,
+    "loopback_only": false
   },
 
   "ui": {
     "enabled": true,
-    "visible": true,
+    "visible": false,
     "key": "F1"
   },
 

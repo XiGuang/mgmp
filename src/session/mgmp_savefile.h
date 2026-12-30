@@ -1,6 +1,11 @@
 #pragma once
-// mgmp_savefile -- the host's save file is pushed to the client, and the client
-// never sees the save-selection screen.
+// mgmp_savefile -- native selection, transfer and local mirror redirection.
+// Own cats paths always come from the local SaveSelection vector. Native box
+// uses the player's own slot for ordinary home play (a mirror in lab mode).
+// Prep and the shared run use separate verified mx*.sav images. Settlement
+// needs explicit approval. The legacy flow uses a mirror from the start.
+//
+// Shared campaign mode, the default:
 //
 // WHY THIS EXISTS AT ALL. Two peers must start a run from byte-identical state,
 // and CLAUDE.md's own first-milestone advice was to arrange that by hand: "copy
@@ -50,7 +55,7 @@
 // But the NAME is not fixed, only the vector is. MewDirector::init takes its
 // filename by value, so substituting a std::string of our own at the moment of
 // the load points it at any file we like. The host's run therefore lands in
-// mgmp_coop.sav -- a name the game otherwise never uses -- and the player's
+// mg<process-id>.sav -- a name the game otherwise never uses -- and the player's
 // three real saves are left alone.
 //
 // It also makes the thing testable on one box, which it otherwise is not. Two
@@ -58,16 +63,27 @@
 // SDL_GetPrefPath -> SHGetFolderPathW(CSIDL_APPDATA), which no environment
 // variable can redirect), so an overwrite-in-place design has the client
 // fighting the host for a single file. With the redirect they use two: the host
-// plays its own save, the client plays mgmp_coop.sav, and the transfer is a
+// plays its own save, the client plays its local mirror, and the transfer is a
 // real transfer between two real files.
 
 #include <cstdint>
+#include <vector>
+#include "mgmp_proto.h"
 
 namespace mgmp {
 
 struct SaveFileMsg;
 
 void savefile_init();
+// Local play is independent of a socket. Never adopt a co-op mirror as a home.
+bool savefile_local_selected();
+bool savefile_local_selecting();
+void savefile_local_saved();
+bool savefile_local_ready();
+namespace expedition { class Trip; }
+const char* savefile_local_attach(expedition::Trip& trip);
+void savefile_solo_pump(bool force=false);
+const char* savefile_solo_issue();
 void savefile_shutdown();
 
 // Called every frame once the session is Ready. Drives the host's publish,
@@ -88,10 +104,22 @@ void savefile_catchup(uint8_t peer);
 
 // Publish the host's active MewSaveFile after the current SQLite transaction,
 // backup and WAL checkpoint are complete.
-bool savefile_publish_active(uint8_t peer, bool fresh, bool flush_adventure);
+bool savefile_publish_active(uint8_t peer, bool fresh, bool flush_adventure,
+                             ExpeditionOp event = ExpeditionOp::Sync);
+
+// Both peers write and verify the assembled sandbox before acknowledging
+// the party checkpoint. Never load an original in this mode.
+bool savefile_stage_expedition(const SaveFileMsg& m);
 
 // Whether a fresh save checkpoint is currently queued on this client.
 bool savefile_has_pending();
+bool savefile_live_copy(std::vector<uint8_t>& image);
+bool savefile_resume_map(const std::vector<uint8_t>& image);
+bool savefile_reopened();
+bool savefile_stable_map();
+bool savefile_capture_map(std::vector<uint8_t>& image,const char*& reason);
+bool savefile_queue_switch(const std::vector<uint8_t>& image,bool home=false);
+bool savefile_switching();
 const char* savefile_coop_name();
 
 // Write a queued checkpoint to this client's mirror and mark it applied
@@ -101,6 +129,23 @@ bool savefile_write_pending_coop();
 // From h_SaveSlotClick. Returns false if the caller must NOT run the original,
 // which is how a client's local pick is swallowed.
 bool savefile_on_slot_click(void* save_selection, int slot);
+
+// Read-only list shown in F1 while the native SaveSelection is updating.
+// No paths or native pointers cross the UI boundary. Selection is deferred
+// until the next update and resolved against the live vector again.
+struct SaveSlotPanel {
+    static constexpr uint32_t capacity = 8;
+    struct Item {
+        const char* issue = nullptr;
+        int64_t day = 0;
+        uint32_t eligible = 0;
+    };
+    uint32_t count = 0;
+    Item slots[capacity]{};
+};
+const SaveSlotPanel* savefile_slot_panel();
+bool savefile_request_slot(uint32_t index);
+void savefile_refresh_slots();
 
 // From h_SaveSelUpdate, at the tail. Returns the slot the caller should pass to
 // the original ContinueSlot, or -1. Returning the index rather than calling it

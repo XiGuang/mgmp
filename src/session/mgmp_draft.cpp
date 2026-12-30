@@ -1,6 +1,7 @@
 // mgmp_draft.cpp -- Adventure cat ownership draft overlay (see mgmp_draft.h).
 
 #include "mgmp_draft.h"
+#include "mgmp_expedition.h"
 #include "mgmp_gameui.h"
 #include "mgmp_savefile.h"
 #include "mgmp_leave.h"
@@ -365,6 +366,7 @@ void draft_reset() {
 }
 
 bool draft_needs_selection() {
+    if (expedition::trip().id()) return false;
     if (!net_active()) return false;
     if (net_role() != NetRole::Host) return false;
     if (net_peer_count() < 2) return false;
@@ -504,6 +506,7 @@ void draft_on_pick(uint8_t from_peer, const DraftPickMsg& m) {
 }
 
 void draft_on_state(const DraftStateMsg& m) {
+    if (expedition::trip().id()) return;
     if (net_role() == NetRole::Host) return;
 
     const bool was_active = g.model.active;
@@ -552,7 +555,9 @@ void draft_on_peer_disconnected(uint8_t peer) {
 
 bool draft_lookup_owner(uint64_t cat_uid, uint8_t* out_peer) {
     uint8_t owner = kNoPeer;
-    if (!g.model.lookup_owner(cat_uid, &owner)) return false;
+    if (expedition::trip().id()) {
+        if (!expedition::trip().owner(cat_uid, owner)) return false;
+    } else if (!g.model.lookup_owner(cat_uid, &owner)) return false;
     if (!peer_is_connected(owner)) return false;
     if (out_peer) *out_peer = owner;
     return true;

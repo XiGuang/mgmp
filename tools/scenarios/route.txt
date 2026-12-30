@@ -1,0 +1,17 @@
+# Run in one mgmp_ctl session. Each result contains both peer states.
+reset default
+host cats list
+guest cat inspect 1
+host box add 1 2
+guest box add 1 2
+both ready
+host route propose desert hard
+guest route suggest alley normal
+host route withdraw
+host route propose alley normal
+guest route accept 2
+guest launch
+host launch
+both sync check
+host party inspect
+quit

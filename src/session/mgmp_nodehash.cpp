@@ -202,9 +202,12 @@ void report(uint8_t from, const NodeHashMsg& a, const NodeHashMsg& b) {
     // One line per differing component, with both values. The whole reason this
     // message carries five separate hashes instead of one is that "they differ"
     // is not a diagnosis -- which of them differs is.
-    if (!rng_same)
-        log_line("NODEHASH", "!!   rng       %016llx vs %016llx (first word)",
-                 (unsigned long long)a.rng[0], (unsigned long long)b.rng[0]);
+    if (!rng_same) {
+        for (int i=0; i<4; ++i)
+            if (a.rng[i] != b.rng[i])
+                log_line("NODEHASH", "!!   rng[%d]    %016llx vs %016llx", i,
+                         (unsigned long long)a.rng[i], (unsigned long long)b.rng[i]);
+    }
     if (!hist_same)
         log_line("NODEHASH", "!!   history   %016llx vs %016llx -- the used-event "
                              "list differs, so the peers will roll DIFFERENT EVENTS",
@@ -217,7 +220,10 @@ void report(uint8_t from, const NodeHashMsg& a, const NodeHashMsg& b) {
     if (!inv_same)
         log_line("NODEHASH", "!!   inventory %016llx vs %016llx",
                  (unsigned long long)a.inv_hash, (unsigned long long)b.inv_hash);
-    if (!evt_same)
+    if (!evt_same && a.point == kNodePointEnter)
+        log_line("NODEHASH", "!!   entry source '%s' vs '%s' (check build and run boundary)",
+                 a.event[0] ? a.event : "TLS", b.event[0] ? b.event : "TLS");
+    else if (!evt_same)
         log_line("NODEHASH", "!!   EVENT     '%s' here but '%s' on peer %u -- the two "
                              "peers are looking at different events",
                  a.event, b.event, (unsigned)from);
@@ -288,9 +294,13 @@ void nodehash_init() {
     const Config& c = config();
     g.on   = tune::kNodeHash;
     g.halt = tune::kNodeHashHalt;
+    g.sent = g.agreed = g.mismatched = 0;
     g.mine.clear();
     for (uint32_t p = 0; p < kMaxPeers; ++p) g.theirs[p].clear();
     g.sampled_screen = nullptr;
+    g.waiting_screen = nullptr;
+    g.waiting_ticks = 0;
+    g.waiting_warned = false;
     if (!g.on) { log_line("NODEHASH", "meta-layer hashing disabled by net_nodehash = 0"); return; }
     log_line_lvl(LogLevel::Trace, "NODEHASH",
                  "armed -- hashing rng, run history, cat roster and "
@@ -319,7 +329,7 @@ void nodehash_shutdown() {
                      g.sent, g.agreed, g.mismatched);
 }
 
-void nodehash_on_node(uint64_t node_seed, uint32_t node_index) {
+void nodehash_on_node(uint64_t node_seed, uint32_t node_index, const void* first_node) {
     if (!g.on || !net_active() || !node_seed) return;
     Guard guard;
 
@@ -332,6 +342,24 @@ void nodehash_on_node(uint64_t node_seed, uint32_t node_index) {
     m.node_index = node_index;
     m.point      = kNodePointEnter;
     fill(m);
+    // The host ran StartAdventure; the guest ran ContinueSave. Their TLS
+    // words still reflect those separate paths and are discarded by the
+    // very first EnterNode (see mgmp_follow.h). Read the entire local seed
+    // that the game will actually use. Never patch TLS or take a peer's RNG.
+    // Every subsequent entry still checks the preceding node for drift.
+    if (first_node) {
+        uint64_t seed[4]{};
+        if (mem_read(static_cast<const uint8_t*>(first_node) + kNode_Seed, seed, sizeof(seed))
+            && seed[0] == node_seed) {
+            log_line("NODEHASH", "first node %u: checking 256-bit map seed %016llx "
+                     "(pre-run TLS %016llx)", node_index,
+                     (unsigned long long)seed[0], (unsigned long long)m.rng[0]);
+            memcpy(m.rng, seed, sizeof(seed));
+            strcpy_s(m.event, "map-seed");
+        } else {
+            log_line("NODEHASH", "!! first node %u: seed unavailable, checking TLS", node_index);
+        }
+    }
     publish(m);
 }
 

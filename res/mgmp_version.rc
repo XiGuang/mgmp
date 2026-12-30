@@ -1,8 +1,9 @@
 #include <winver.h>
+#include "../src/core/mgmp_build.h"
 
 #ifndef MGMP_RC_FILEVER
-#define MGMP_RC_FILEVER     0,26,0,0
-#define MGMP_RC_FILEVER_STR "0.26.0.0"
+#define MGMP_RC_FILEVER     MGMP_FILE_VERSION
+#define MGMP_RC_FILEVER_STR MGMP_FILE_VERSION_STRING
 #endif
 
 #ifdef MGMP_RC_DLL
@@ -10,6 +11,11 @@
 #  define MGMP_RC_ORIGINAL   "mgmp.dll"
 #  define MGMP_RC_DESC       "Mewgenics co-op multiplayer mod"
 #  define MGMP_RC_FILETYPE   VFT_DLL
+#elif defined(MGMP_RC_PREFLIGHT)
+#  define MGMP_RC_INTERNAL   "mgmp_preflight"
+#  define MGMP_RC_ORIGINAL   "mgmp_preflight.exe"
+#  define MGMP_RC_DESC       "Mewgenics local backup and test copy verifier"
+#  define MGMP_RC_FILETYPE   VFT_APP
 #else
 #  define MGMP_RC_INTERNAL   "mgmp_loader"
 #  define MGMP_RC_ORIGINAL   "mgmp_loader.exe"
@@ -41,7 +47,7 @@ BEGIN
             VALUE "LegalCopyright",   "Fan-made mod. Mewgenics is by Tyler Glaiel and Edmund McMillen."
             VALUE "OriginalFilename", MGMP_RC_ORIGINAL
             VALUE "ProductName",      "mgmp -- Mewgenics multiplayer"
-            VALUE "ProductVersion",   MGMP_RC_FILEVER_STR
+            VALUE "ProductVersion",   MGMP_BUILD_LABEL
             VALUE "Comments",         "Adds two-player co-op to a locally installed copy of Mewgenics. Hooks the game's own functions in-process; not affiliated with the developers or publisher."
         END
     END

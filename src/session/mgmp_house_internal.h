@@ -316,6 +316,7 @@ void client_interpolate_cats();
 void send_cursor_sample();
 bool house_mouse_world(float* out_wx, float* out_wy);
 bool project_world_to_norm(float wx, float wy, float* out_nx, float* out_ny);
+bool project_in_house(const void* house,float wx,float wy,float* nx,float* ny);
 void physics_on_message(uint8_t from, const NetMsg& m, uint32_t now);
 void pipe_on_message(uint8_t from, const NetMsg& m);
 void pipe_client_pump();
@@ -332,6 +333,7 @@ void interstitials_on_message(uint8_t from, const NetMsg& m);
 // --- Adventure preparation sync (mgmp_prep.cpp) -----------------------------
 void host_poll_prep_state();
 void prep_host_pump(bool has_house, bool suspended);
+void enter_classes(void* md,const HousePrepMsg& pm);
 void prep_client_pump();
 void prep_on_message(uint8_t from, const NetMsg& m);
 

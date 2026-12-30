@@ -12,6 +12,8 @@
 #include "mgmp_net.h"
 #include "mgmp_runhist.h"
 #include "mgmp_savefile.h"
+#include "mgmp_expedition.h"
+#include "mgmp_session.h"
 
 #include <cstring>
 
@@ -65,6 +67,12 @@ bool reload_client_pump() {
     // Client: reload the mirror in-place when a fresh House/Prep/Adventure
     // save arrives while in House or any Prep scene.
     if (g.reload_stage == 0 && savefile_has_pending() && !has_active_transition()) {
+        // A native input can open a panel between queueing a joint image
+        // and this frame. Never free its inventory owner. Stage 1 must run
+        // without this check because the old map has already been destroyed.
+        if (session_native_box() && expedition::private_map_pending() &&
+            expedition::trip().stage()==expedition::Stage::Loading &&
+            (!leave_map_inventory_safe() || !house_box_map())) return false;
         // Both standalone shops and NPC offices can run Shop::update, which
         // reads the inventory owned by MewDirector. Leave the checkpoint queued
         // until the game has removed those scenes.
@@ -75,7 +83,7 @@ bool reload_client_pump() {
         if (!leave_find_scene(kScene_SaveSelect, &ss, &ss_susp)) {
             bool in_reloadable = false;
             for (const char* sname : HouseState::reload_scenes) {
-                if (g.phase == HostPhase::Adventure && strcmp(sname, "Map") == 0)
+                if (!session_native_box() && g.phase == HostPhase::Adventure && strcmp(sname, "Map") == 0)
                     continue;
                 const void* sc = nullptr;
                 bool susp = false;
@@ -123,11 +131,17 @@ bool reload_client_pump() {
                 uint8_t s_name[32];
                 memset(s_name, 0, sizeof(s_name));
                 const char* name = savefile_coop_name();
-                const uint64_t len = strlen(name), cap = 15;
-                memcpy(s_name, name, len + 1);
-                memcpy(s_name + 16, &len, 8);
+                const uint64_t cap=15;
                 memcpy(s_name + 24, &cap, 8);
+                // steamcampaignNN.sav exceeds MSVC's inline string capacity.
+                if (strlen(name)>15) g.str_assign(s_name,name,strlen(name));
+                else {
+                    const uint64_t len=strlen(name);
+                    memcpy(s_name,name,len+1);
+                    memcpy(s_name+16,&len,8);
+                }
                 void* new_md = g.create_mew_dir(shared, ent, s_name);
+                if (!new_md) { expedition::interrupt("Cannot create save director."); return true; }
                 g.continue_save(new_md);
                 g.reload_stage = 0;
                 log_line("HOUSE", "House checkpoint reloaded via MewDirector::ContinueSave");
@@ -240,6 +254,8 @@ void house_on_autosave_house() {
 void house_on_pass_day_cb_pre() {
     auto& g = house_detail::g;
     if (!g.on || g.is_client) return;
+    if (expedition::trip().stage() == expedition::Stage::House)
+        expedition::interrupt("Day advanced before departure. Originals preserved.");
     g.in_pass_day = true;
     house_detail::pipe_host_abort_remote();
     house_detail::host_release_all_captures();
@@ -257,6 +273,17 @@ void house_on_pass_day_cb_post() {
 void house_on_return_house_pre(bool success) {
     auto& g = house_detail::g;
     if (!g.on || g.is_client) return;
+    // Snapshot before the native return can strip equipment into storage.
+    // The return checkpoint alone determines which items still exist.
+    const auto& trip = expedition::trip();
+    if (success && trip.stage() == expedition::Stage::Adventure && !trip.guest()) {
+        for (size_t i=0; i<trip.party().keys.size(); ++i) {
+            CatDataMsg cat{};
+            if (catsync_pack_by_id(trip.party().keys[i],cat))
+                expedition::remember_worn(i,cat);
+            free(cat.data);
+        }
+    }
     g.in_return = true;
     house_detail::advance_generation(success ? "ReturnToHouseSuccess" : "ReturnToHouseFail");
     g.phase = HostPhase::House;
@@ -271,9 +298,10 @@ void house_on_return_house_pre(bool success) {
     lockstep_leave_run();
 }
 
-void house_on_return_house_post(bool /*success*/) {
+void house_on_return_house_post(bool success) {
     auto& g = house_detail::g;
     if (!g.on || g.is_client) return;
+    expedition::returning(success);
     g.in_return = false;
     g.need_ret_publish = true;
 }

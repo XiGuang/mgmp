@@ -687,6 +687,7 @@ enum Call : int {
     C_HouseDrawerDoOnClose,    // void(HouseDrawerPanel*)
     C_HouseDrawerRefreshNav,   // void(HouseDrawerUI*)
     C_HouseDrawerClose,        // void(HouseDrawerPanel*)
+    C_CatHeadPlacements,       // void(CatAppearance*), after SerializeCatData on native load
     C_COUNT
 };
 
@@ -991,6 +992,7 @@ static const CallDesc kCalls[C_COUNT] = {
     { 0x002049D0, "glaiel::HouseDrawerPanel::do_on_close" },
     { 0x00203C80, "glaiel::HouseDrawerUI::RefreshButtonNav" },
     { 0x002048D0, "glaiel::HouseDrawerPanel::close" },
+    { 0x007393E0, "CatHeadPlacements" },
 };
 
 // sub_140138A10 IS NOT A DRAW ROUTINE, and it is in the table above only
@@ -1376,6 +1378,14 @@ constexpr uintptr_t kApp_CursorShown  = 3424;  // bool, cursor visible this fram
 // --- house co-op offsets & component IDs -----------------------------------
 // All verified against Mewgenics.exe.i64 type info and decompiled functions.
 constexpr int       kCompId_CatPlacementArea = 466;
+// 1.1.21239 ButchBox. Component ID from ComponentWithBoilerplate
+// ($0BKM@). try_place_cat maps a free index to Transform + seat offset.
+constexpr int       kCompId_ButchBox         = 428;
+constexpr uintptr_t kBox_Transform           = 0x38;
+constexpr uintptr_t kBox_ActorCount          = 0xfc;
+constexpr uintptr_t kBox_Actors              = 0x100;
+constexpr uintptr_t kBox_SeatCount           = 0x10c;
+constexpr uintptr_t kBox_Seats               = 0x110;
 constexpr int       kCompId_House            = 1094;
 constexpr int       kCompId_HouseCat         = 1096;
 constexpr int       kCompId_HouseDrawerUI    = 1100;
@@ -1520,6 +1530,7 @@ constexpr uintptr_t kClassTagBox_Class       = 88;   // std::string
 constexpr uintptr_t kClassTagBox_CatId       = 144;  // i64, -1 if unassigned
 constexpr uintptr_t kCatData_Class           = 3088; // std::string
 constexpr size_t    kCatData_Size            = 3160; // sizeof(glaiel::CatData)
+constexpr uintptr_t kCatData_Appearance      = 0x60; // native load at RVA 0x230172, before CatParts copies it
 
 constexpr size_t    kInterstitial_Size       = 240;  // sizeof(glaiel::Interstitial)
 constexpr uintptr_t kInterstitial_Str0       = 0;    // std::string

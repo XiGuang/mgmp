@@ -13,6 +13,7 @@
 #include "mgmp_resolve.h"
 #include "mgmp_savefile.h"
 #include "mgmp_tuning.h"
+#include "mgmp_session.h"
 
 #include <windows.h>
 #include <cstdio>
@@ -322,6 +323,12 @@ void house_init() {
     house_detail::clear_generation_state();
     memset(g.peer_map_ready, 0, sizeof(g.peer_map_ready));
     g.known_peer_count = 0;
+    if (session_native_box()) {
+        g.phase=HostPhase::Adventure;
+        g.generation=g.client_gen=1;
+        g.client_map_generation=g.is_client?1:0;
+        g.waiting_first_node=!g.is_client;
+    }
     if (g.on)
         log_line("HOUSE", "armed (%s)", g.is_client ? "client" : "host");
 }
@@ -387,6 +394,13 @@ void house_pump() {
     using namespace house_detail;
     if (!g.on) return;
     check_peer_departures();
+    if (session_native_box()) {
+        if (!g.is_client && g.need_ret_publish && !g.in_return &&
+            !has_active_transition() && leave_find_scene(kScene_House,nullptr,nullptr) &&
+            savefile_publish_active(kNoPeer,true,false,ExpeditionOp::Return))
+            g.need_ret_publish=false;
+        return;
+    }
 
     if (!g.is_client) {
         // Detect House or Prep scene liveness when host starts session already in it.
@@ -426,7 +440,7 @@ void house_pump() {
             }
         }
         if (g.need_ret_publish && has_house && !suspended) {
-            if (savefile_publish_active(kNoPeer, /*fresh=*/true, /*flush_adventure=*/false)) {
+            if (savefile_publish_active(kNoPeer, true, false, ExpeditionOp::Return)) {
                 g.need_ret_publish = false;
                 send_baseline(kNoPeer, true, true);
                 g.returning_first_poses.clear();
@@ -468,7 +482,7 @@ void house_pump() {
         bool map_suspended = false;
         if (g.need_adv_publish && follow_on_map() && follow_node_count() > 0 &&
             leave_find_scene("Map", nullptr, &map_suspended) && !map_suspended) {
-            if (savefile_publish_active(kNoPeer, /*fresh=*/true, /*flush_adventure=*/false)) {
+            if (savefile_publish_active(kNoPeer, true, false, ExpeditionOp::Launch)) {
                 g.need_adv_publish = false;
                 HousePhaseMsg pm{ g.generation, (uint8_t)HostPhase::Adventure, 0 };
                 net_send_house_phase(pm);

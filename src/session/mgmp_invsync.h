@@ -94,9 +94,9 @@
 //     arriving push can free something a live screen is holding, because the
 //     tick only runs from MapScreen::update. It is NOT a proof that no other
 //     screen can be up at that moment. If a client ever crashes in or just
-//     after the inventory screen, this is still the first place to look, and
-//     the next step would be an explicit "is a screen open" test rather than a
-//     structural one.
+//     after the inventory screen, this is still the first place to look.
+//     Post-event refreshes also check for a live, unsuspended map and
+//     reject scenes known to own item boxes before rebuilding the buckets.
 //
 //   - Shop, level-up and world-event effects that write run state OUTSIDE the
 //     Inventory and CatData: MewDirector+1552 (spawn_unit_next_fight),
@@ -104,6 +104,9 @@
 //     Those are RUNSTATE and still open.
 
 #include <cstdint>
+#include <array>
+#include <vector>
+#include <string>
 
 namespace mgmp {
 
@@ -124,9 +127,27 @@ void invsync_shutdown();
 // the last moment before a battle can be built out of a stale run.
 void invsync_publish(const char* why);
 
+// Early snapshots are scoped to their source node. An event can show the
+// host's bag in F1 but only a safe, matching map tick may rebuild game items.
+void invsync_preview_tick(uint64_t seed, bool in_event);
+struct BagPreview;
+const BagPreview* invsync_preview(uint64_t seed);
+
 // HOST: forget the last-pushed hash, so the next invsync_publish sends the
 // inventory whether or not it changed. For a reconnecting peer.
 void invsync_forget();
+void invsync_publish_node(bool entering=true);
+struct CatDataMsg;
+struct BagPreview {
+    std::vector<std::string> items;
+    struct Cat { std::string name; std::vector<std::string> gear; };
+    std::array<Cat,4> cats;
+};
+void invsync_preview_cat(const CatDataMsg& cat);
+void invsync_panel_tick();
+const BagPreview* invsync_guest_bag();
+namespace expedition {struct MapKit;}
+bool invsync_checkpoint(expedition::MapKit& kit);
 
 // CLIENT: take the host's inventory. While net_follow is on this only COPIES
 // the message and holds it -- the run's inventory is not touched until

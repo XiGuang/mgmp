@@ -47,6 +47,13 @@
 #include "mgmp_mem.h"
 #include "mgmp_resolve.h"
 #include "mgmp_session.h"
+#ifdef MGMP_LIVE_INSPECT
+#include "mgmp_inspect.h"
+#endif
+#include "mgmp_expedition.h"
+#include "mgmp_ui.h"
+#include "mgmp_menu.h"
+#include "mgmp_continuity.h"
 #include "mgmp_net.h"
 #include "mgmp_lockstep.h"
 #include "mgmp_follow.h"
@@ -56,6 +63,7 @@
 #include "mgmp_turnaction.h"
 
 #include <windows.h>
+#include <atomic>
 #include "MinHook.h"
 
 #include <cstdio>
@@ -71,6 +79,7 @@ uintptr_t g_base = 0;
 // hooks_is_live -- see the header for why "the config asked for it" is a
 // different and weaker claim.
 bool g_live[T_COUNT] = {};
+std::atomic<bool> g_startup_complete{false};
 
 typedef void  (__fastcall* fn_this)(void* self);
 typedef void  (__fastcall* fn_this_i32)(void* self, int arg);
@@ -214,7 +223,18 @@ void __fastcall h_NextTurn(void* self) {
     log_line("NEXTTURN", "<<< turn %u dispatched", t);
 }
 
+// A disconnected co-op mirror can remain onscreen until the game has
+// opened its pause menu. Do not let the native controller or the AI take
+// over those turns when lockstep is already offline.
+static bool hold_offline_choice(void* out) {
+    if (!out || !continuity::block_gameplay() || lockstep_active()) return false;
+    TurnAction empty{};
+    empty.type=TA_None;
+    return mem_write(out,&empty,sizeof(empty));
+}
+
 void* __fastcall h_GetChoice(void* self, void* out) {
+    if (hold_offline_choice(out)) return out;
     if (lockstep_active()) {
         if (lockstep_on_brain_poll(self, out)) return out;
     }
@@ -261,6 +281,7 @@ void* __fastcall h_GetChoice(void* self, void* out) {
 }
 
 void* __fastcall h_PlayerOnRequestAction(void* self, void* out) {
+    if (hold_offline_choice(out)) return out;
     if (lockstep_active()) {
         if (lockstep_pre_player_choice(self, out)) return out;
     }
@@ -567,7 +588,7 @@ void __fastcall h_EnterNode(void* self, void* node) {
     // Note there is no "am I replaying this" flag: the injection below calls
     // o_EnterNode, the MinHook trampoline, which bypasses this detour outright.
     bool sent = false;
-    if (!follow_on_enter_node(self, node, &sent)) return;
+    if (expedition::native_waiting() || !follow_on_enter_node(self, node, &sent)) return;
     o_EnterNode(self, node);
 }
 
@@ -611,6 +632,7 @@ void __fastcall h_EventUpdate(void* self) {
     // one ordering rule -- observation follows action -- rather than making the
     // reader work out that it does not matter here.
     nodehash_on_event_screen(self);
+    invsync_preview_tick(follow_here_seed(),true);
 }
 
 void __fastcall h_LevelSelect(void* self, void* option) {
@@ -770,14 +792,18 @@ void __fastcall h_GlobalProgGainFavor(void* prog, int npc, void* cat, int amount
 }
 
 bool __fastcall h_ButchBoxPlace(void* self, void* cat) {
-    return house_allows_special_placement(cat) && o_ButchBoxPlace(self, cat);
+    if (!house_allows_special_placement(cat) || !house_box_can_place(self)) return false;
+    const bool placed=o_ButchBoxPlace(self,cat);
+    if (placed) house_box_placed(self);
+    return placed;
 }
 
 void __fastcall h_HousePassDay(void* self) {
-    if (house_allows_local_mutations()) o_HousePassDay(self);
+    if (house_allows_local_mutations() && expedition::allow_new_day()) o_HousePassDay(self);
 }
 
 void __fastcall h_HousePassDayCb(void* self) {
+    house_box_clear();
     house_on_pass_day_cb_pre();
     o_HousePassDayCb(self);
     house_on_pass_day_cb_post();
@@ -790,7 +816,15 @@ void __fastcall h_GoOnAdventureCb(void* self) {
 }
 
 void __fastcall h_StartAdventureCb(void* self) {
+#ifdef MGMP_LIVE_INSPECT
+    inspect::start_edge(true);
+#endif
+    expedition::native_starting();
     o_StartAdventureCb(self);
+    expedition::native_started();
+#ifdef MGMP_LIVE_INSPECT
+    inspect::start_edge(false);
+#endif
     house_on_start_adventure_cb_post();
 }
 
@@ -823,11 +857,13 @@ void __fastcall h_FurniturePoopPop(void* piece) {
 
 void __fastcall h_MewDirAutoSaveHouse(void* self) {
     o_MewDirAutoSaveHouse(self);
+    expedition::home_saved();
     house_on_autosave_house();
 }
 
 void __fastcall h_GoOnAdventure(void* self, void* map_str, void* collars_vec, void* cat_ids_buf) {
-    if (!house_allows_local_mutations()) return;
+    if (house_box_click(map_str,collars_vec,cat_ids_buf)) return;
+    if (!house_allows_local_mutations() || !expedition::allow_new_day()) return;
     house_on_go_on_adventure_pre(self, map_str, collars_vec, cat_ids_buf);
     o_GoOnAdventure(self, map_str, collars_vec, cat_ids_buf);
 }
@@ -875,6 +911,8 @@ void __fastcall h_ButtonUpdate(void* self) {
     // INTO the host's run, Quit To Menu in the pause sidebar gets it back
     // OUT when the host has left. Same slot, same trampoline reasoning.
     leave_on_button_update(self);
+    if (g_startup_complete.load(std::memory_order_acquire) && config().ui)
+        menu::observe_button(self);
 }
 
 // The aim preview turns the acting cat while a decision is held, writing the
@@ -908,10 +946,15 @@ void __fastcall h_SaveSlotClick(void* ss, int slot, unsigned char play_sound) {
     // MinHook trampoline -- which bypasses this detour outright, so no
     // "am I injecting" flag is needed.
     if (!savefile_on_slot_click(ss, slot)) return;
+    if (slot>=0) {
+        expedition::native_slot_opened();
+        if (config().ui) menu::observe_selection(true);
+    }
     o_SaveSlotClick(ss, slot, play_sound);
 }
 
 void __fastcall h_SaveSelUpdate(void* self) {
+    if (config().ui) menu::observe_selection(false);
     o_SaveSelUpdate(self);
 
     // After the original: the native click arrives from a Button callback fired
@@ -920,7 +963,10 @@ void __fastcall h_SaveSelUpdate(void* self) {
     // screen.
     if (!o_SaveSlotClick) return;
     int slot = savefile_autoselect(self);
-    if (slot >= 0) o_SaveSlotClick(self, slot, 0);
+    if (slot >= 0) {
+        expedition::native_slot_opened();
+        o_SaveSlotClick(self, slot, 0);
+    }
 }
 
 // The client loads the host's run from its own file rather than from the slot
@@ -957,7 +1003,17 @@ void __fastcall h_FrameBegin(void* self) {
     // The network is pumped here rather than at a turn boundary so messages
     // keep arriving while a brain is polled -- a peer's decision has to be able
     // to land in the middle of our wait for it, not only between turns.
-    session_update();
+    // Steam can start rendering while the initialization thread is still
+    // installing the save and return hooks. Never accept or reject a HELLO
+    // against that partial table (especially on a fast loopback connection).
+    if (g_startup_complete.load(std::memory_order_acquire)) {
+        session_update();
+#ifdef MGMP_LIVE_INSPECT
+        inspect::tick();
+#endif
+        ui_partner_tick();
+        invsync_panel_tick();
+    }
 
     o_FrameBegin(self);
 }
@@ -1171,6 +1227,7 @@ int hooks_install() {
     // another hook runs has to be told, and aim_set_base ran above -- before
     // anything was installed -- so it could not have asked then.
     aim_on_hooks_installed();
+    g_startup_complete.store(true, std::memory_order_release);
     return installed;
 }
 
@@ -1196,6 +1253,7 @@ bool hooks_is_live(int target) {
 }
 
 void hooks_uninstall() {
+    g_startup_complete.store(false, std::memory_order_release);
     MH_DisableHook(MH_ALL_HOOKS);
     MH_Uninitialize();
 }

@@ -21,6 +21,8 @@
 #include "mgmp_savefile.h"
 #include "mgmp_leave.h"
 #include "mgmp_session.h"
+#include "mgmp_expedition.h"
+#include "mgmp_continuity.h"
 #include "mgmp_ability.h"
 #include "mgmp_turnaction.h"
 #include "mgmp_config.h"
@@ -2521,7 +2523,9 @@ uint32_t lockstep_state_fence_hits() { return g_sf.hits; }
 // to the host (kHostPeer) so the battle never stalls waiting on a disconnected
 // player, clear its aim preview, and keep the Join Barrier / control table in sync.
 static void handle_peer_left_battle(uint8_t departed) {
-    if (departed >= kMaxPeers || departed == kHostPeer) return;
+    // An independent party cannot be inherited by the host. The journal
+    // is resumable only with the same owner at each seat.
+    if (session_native_box() || departed >= kMaxPeers || departed == kHostPeer) return;
     aim_on_peer_disconnected(departed);
     if (!g.snapped || g.halted) {
         g.have_peer_control[departed] = false;
@@ -2655,14 +2659,20 @@ void lockstep_pump() {
                 savefile_on_message(m.savefile);
                 break;
 
+            case MSG_EXPEDITION:
+                expedition::receive(m.from, m.expedition);
+                break;
+
             // Not battle-gated either: leaving the run is the one thing the
             // host does that no other message reports, and it is true
             // whatever this peer happens to be in the middle of.
             case MSG_HOSTLEFT:
+                expedition::interrupt("Host left the run. Original preserved.", false);
                 leave_on_message(m.hostleft);
                 break;
 
             case kNetPeerDisconnected:
+                expedition::interrupt("Partner disconnected. Original preserved.", false);
                 house_on_peer_disconnect(m.from);
                 draft_on_peer_disconnected(m.from);
                 handle_peer_left_battle(m.from);
@@ -2841,7 +2851,7 @@ static void write_ta_none(void* out) {
 
 bool lockstep_on_brain_poll(void* brain, void* out) {
     if (!g.active || !brain || !out) return false;
-    if (g.halted) {
+    if (g.halted || continuity::block_gameplay()) {
         write_ta_none(out);
         return true;
     }
@@ -2870,7 +2880,7 @@ void lockstep_on_spawn_character(const void* spawner, const void* child) {
 
 bool lockstep_pre_player_choice(void* brain, void* out) {
     if (!g.active || !brain || !out) return false;
-    if (g.halted) {
+    if (g.halted || continuity::block_gameplay()) {
         write_ta_none(out);
         return true;
     }
@@ -3181,6 +3191,10 @@ void lockstep_turn_boundary(void* turn_control) {
 
     Guard guard;
     HashMsg mine = build_hash(turn_control);
+    if (!continuity::check_opening(mine)) {
+        halt("reloaded battle opening differs from the saved attempt");
+        return;
+    }
     net_send_hash(mine);
 
     // Log every turn's hash, not only mismatches. A log that goes quiet when

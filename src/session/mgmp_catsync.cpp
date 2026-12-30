@@ -1,4 +1,7 @@
 #include "mgmp_catsync.h"
+#include "mgmp_session.h"
+#include "mgmp_expedition.h"
+#include "mgmp_invsync.h"
 
 #include "mgmp_addresses.h"
 #include "mgmp_resolve.h"
@@ -313,15 +316,15 @@ void catsync_forget() {
     memset(g.sent_hash, 0, sizeof(g.sent_hash));
 }
 
-void catsync_publish(const char* why) {
+bool catsync_publish(const char* why) {
     ensure_state();
-    if (!g.on || g.is_client || !net_active()) return;
+    if (!g.on || g.is_client || !net_active()) return false;
 
     RunCats rc{};
     if (!run_cats(rc)) {
         log_line("CATSYNC", "!! could not read the run's cat list -- nothing "
                             "published (%s)", why);
-        return;
+        return false;
     }
 
     uint32_t sent = 0, same = 0, failed = 0;
@@ -360,6 +363,7 @@ void catsync_publish(const char* why) {
         log_line("CATSYNC", "-> %u cat(s) changed and sent, %u unchanged%s (%s)",
                  sent, same,
                  failed ? " -- SOME FAILED, see above" : "", why);
+    return sent!=0;
 }
 
 // --- applying, and holding until it is safe to apply ------------------------
@@ -369,6 +373,13 @@ bool catsync_pack_cat(void* cat, CatDataMsg& m) {
     if (!m.size) return false;
     m.hash = fnv1a(m.data, m.size);
     return true;
+}
+
+bool catsync_pack_by_id(uint64_t id, CatDataMsg& m) {
+    RunCats run{};
+    void* cat = nullptr;
+    return g.resolved && id && run_cats(run) &&
+           safe_by_id(const_cast<void*>(run.registry),id,&cat) && cat && catsync_pack_cat(cat,m);
 }
 
 bool catsync_unpack_cat(void* cat, const CatDataMsg& m) {
@@ -393,6 +404,20 @@ bool catsync_unpack_cat(void* cat, const CatDataMsg& m) {
     const bool ok = safe_serialize(cat, bs);
     safe_bs_dtor(bs);
     return ok;
+}
+
+bool catsync_unpack_display(void* fresh_cat,uint8_t* raw,uint32_t size) {
+    if (!g.resolved || !fresh_cat || !raw || size<512 || size>kMaxCatBytes) return false;
+    const auto place=reinterpret_cast<void(__fastcall*)(void*)>(addr_of_call(C_CatHeadPlacements));
+    if (!place) return false;
+    CatDataMsg m{};
+    m.data=raw;m.size=size;m.hash=fnv1a(raw,size);
+    if (!catsync_unpack_cat(fresh_cat,m)) return false;
+    // The native save loader rebuilds the eye/ear/mouth anchors after the
+    // byte-stream read. A newly constructed display cat has no prior anchors.
+    __try { place(static_cast<uint8_t*>(fresh_cat)+kCatData_Appearance); }
+    __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
+    return true;
 }
 
 static void apply_now(const CatDataMsg& m, const char* when) {
@@ -530,11 +555,17 @@ void catsync_on_message(const CatDataMsg& m) {
     // already lands. That is still before EnterNode, so it is in time for the
     // battle or shop the node opens, and it is off the battle screen, so it
     // never writes into a live fight.
-    const bool must_defer = lockstep_in_battle() || !savefile_adventure_is_loaded();
+    const bool joint=session_native_box() && expedition::trip().stage()==expedition::Stage::Adventure;
+    if (joint) invsync_preview_cat(m);
+    const bool must_defer = joint || lockstep_in_battle() || !savefile_adventure_is_loaded();
     if (!must_defer) {
         g.declined_in_battle = false;   // re-arms the line for the next battle
     } else if (defer_applies()) {
         if (!stash_pending(m)) {
+            if (joint) {
+                expedition::interrupt("Cannot queue a shared cat update.");
+                return;
+            }
             log_line("CATSYNC", "!! could not hold cat %016llx for the map tick "
                                 "(%u already held) -- applying it here instead",
                      (unsigned long long)m.id, g.pend_count);
@@ -547,7 +578,7 @@ void catsync_on_message(const CatDataMsg& m) {
             log_line("CATSYNC", "holding cat pushes (%s) "
                                 "-- they will be applied on the map, just before "
                                 "this peer enters the next node",
-                     lockstep_in_battle() ? "battle in progress" : "adventure not loaded yet");
+                     joint ? "waiting for safe map" : lockstep_in_battle() ? "battle in progress" : "adventure not loaded yet");
         }
         return;
     } else {

@@ -177,10 +177,8 @@ void hook_defaults() {
     g_cfg.hook[T_SFStoreBlob] = false;
     g_cfg.hook[T_SFLoadBlob]  = false;
 
-    // The combat-menu lock. Off unless a session exists, and for a sharper
-    // reason than tidiness: T_ButtonUpdate is a detour on EVERY button in the
-    // game, and a single-player run has nothing for it to decide. It is turned
-    // on below by net.role, next to the rest of the co-op surface.
+    // The combat-menu lock is session-only. The UI also needs the button
+    // update independently to identify Play while still offline.
     g_cfg.hook[T_CombatMenuUpdate] = false;
     g_cfg.hook[T_ButtonUpdate]     = false;
     g_cfg.hook[T_TurnOrderPortraitUpdate] = false;
@@ -298,6 +296,13 @@ void hooks_implied_by(bool net_configured) {
     // nothing pumping it is the same dead handshake as above.
     if (g_cfg.ui) {
         g_cfg.hook[T_FrameBegin] = true;
+        g_cfg.hook[T_ButtonUpdate] = true;
+        if (g_cfg.net_native_box) {
+            // A home can now be chosen before the session installs late hooks.
+            g_cfg.hook[T_SaveSelUpdate] = true;
+            g_cfg.hook[T_SaveSlotClick] = true;
+            g_cfg.hook[T_MewDirectorInit] = true;
+        }
         if (tune::kHouseCoop) {
             for (int t = T_HouseTestInit; t <= T_GoOnAdventure; ++t)
                 g_cfg.hook[t] = true;
@@ -356,6 +361,9 @@ void config_load(const wchar_t* dll_dir) {
         read_uint(*net, "port", port, 1, 65535);
         g_cfg.net_port = (uint16_t)port;
         read_control(*net);
+        read_bool(*net, "own_cats", g_cfg.net_own_cats);
+        read_bool(*net, "native_box", g_cfg.net_native_box);
+        read_bool(*net, "loopback_only", g_cfg.net_loopback_only);
 
         if (_stricmp(g_cfg.net_role, "off")    != 0 &&
             _stricmp(g_cfg.net_role, "host")   != 0 &&
@@ -374,6 +382,15 @@ void config_load(const wchar_t* dll_dir) {
         read_bool(*d, "follow",          g_cfg.net_follow);
         read_bool(*d, "join_barrier",    g_cfg.net_join_barrier);
         read_bool(*d, "desync_halt",     g_cfg.net_desync_halt);
+        read_bool(*d, "test_copy",       g_cfg.test_copy);
+#if defined(MGMP_LIVE_INSPECT) || defined(MGMP_SESSION_TEST)
+        if (g_cfg.test_copy) read_bool(*d,"live_inspect",g_cfg.live_inspect);
+#endif
+        if (g_cfg.test_copy) {
+            g_cfg.net_own_cats = true;
+            g_cfg.hook[T_SaveSlotClick] = true;
+            _snwprintf_s(g_cfg.test_root, _TRUNCATE, L"%s\\mgmp-lab", dll_dir);
+        }
         // Capped rather than trusted: a stray extra digit here would look
         // exactly like the mod having hung.
         read_uint(*d, "follow_delay_ms", g_cfg.net_follow_delay_ms, 0, 600000);
@@ -390,7 +407,7 @@ const Config& config() { return g_cfg; }
 // than only writing the string: a process launched with role = off installed
 // none of the co-op hooks, and the five modules that gate on this string are
 // not the whole damage -- T_SFStoreBlob, T_SFLoadBlob, T_UpdateDecision,
-// T_HighlightRefresh, T_CombatMenuUpdate and T_ButtonUpdate were never created.
+// T_HighlightRefresh and T_CombatMenuUpdate were never created.
 // Flipping the flags here is what lets hooks_install_late() put them in.
 bool config_set_role(bool host) {
     const char* want = host ? "host" : "client";
@@ -399,5 +416,7 @@ bool config_set_role(bool host) {
     hooks_implied_by(true);
     return true;
 }
+
+void config_clear_role() { strcpy_s(g_cfg.net_role, "off"); }
 
 } // namespace mgmp

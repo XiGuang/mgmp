@@ -21,8 +21,10 @@
 //                    is what you want when you are trying to see the relaunch
 //                    itself rather than work around it.
 #include "mgmp_addresses.h"
+#include "mgmp_update.h"
 
 #include <windows.h>
+#include <shellapi.h>
 #include <tlhelp32.h>
 
 #include <cstdio>
@@ -30,6 +32,7 @@
 #include <cstring>
 #include <cwchar>
 #include <fstream>
+#include <filesystem>
 #include <string>
 
 #include "json.hpp"
@@ -51,6 +54,35 @@ void loader_dir(wchar_t* out) {
     GetModuleFileNameW(nullptr, out, MAX_PATH);
     wchar_t* slash = wcsrchr(out, L'\\');
     if (slash) *slash = 0;
+}
+
+// Use Steam's registered install location on this PC, including libraries
+// outside Program Files. An explicit path in the user's JSON always wins.
+bool installed_game(wchar_t* out, size_t cap) {
+    const auto key = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Steam App 686060";
+    for (DWORD view : {RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY}) {
+        wchar_t folder[MAX_PATH]{};
+        DWORD size = sizeof(folder);
+        if (RegGetValueW(HKEY_LOCAL_MACHINE,key,L"InstallLocation",RRF_RT_REG_SZ | view,
+                         nullptr,folder,&size) != ERROR_SUCCESS || !folder[0]) continue;
+        const auto exe = std::filesystem::path(folder) / L"Mewgenics.exe";
+        if (exe.native().size() < cap && GetFileAttributesW(exe.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            wcscpy_s(out,cap,exe.c_str());
+            return true;
+        }
+    }
+    return false;
+}
+
+bool steam_install(const wchar_t* game) {
+    const auto exe = std::filesystem::path(game);
+    auto folder = exe.parent_path();
+    auto steamapps = folder.parent_path().parent_path();
+    return exe.is_absolute() && !_wcsicmp(exe.filename().c_str(),L"Mewgenics.exe") &&
+           !_wcsicmp(steamapps.filename().c_str(),L"steamapps") &&
+           GetFileAttributesW((steamapps / L"appmanifest_686060.acf").c_str()) != INVALID_FILE_ATTRIBUTES &&
+           GetFileAttributesW((folder / L"steam_api64.dll").c_str()) != INVALID_FILE_ATTRIBUTES &&
+           GetFileAttributesW((folder / L"steam_appid.txt").c_str()) == INVALID_FILE_ATTRIBUTES;
 }
 
 // Pulls "game" out of mgmp.json next to the loader.
@@ -75,10 +107,12 @@ bool game_from_config(const wchar_t* dir, wchar_t* out, size_t out_len) {
     if (it == j.end() || !it->is_string()) return false;
 
     const std::string s = it->get<std::string>();
-    if (s.empty()) return false;
-    size_t conv = 0;
-    mbstowcs_s(&conv, out, out_len, s.c_str(), _TRUNCATE);
-    return out[0] != 0;
+    if (s.empty() || s.find('\0') != std::string::npos) return false;
+    if (s == "auto") return installed_game(out,out_len);
+    if (!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.c_str(),-1,out,(int)out_len))
+        return false;
+    for (auto p=out; *p; ++p) if (*p==L'/') *p=L'\\';
+    return true;
 }
 
 // --- pre-main injection -----------------------------------------------------
@@ -464,6 +498,53 @@ bool inject(HANDLE proc, const wchar_t* dll_path) {
     return false;
 }
 
+bool environment_flag(const wchar_t* name) {
+    wchar_t flag[8]{};
+    return GetEnvironmentVariableW(name,flag,8)>0 && flag[0]==L'1';
+}
+
+DWORD follow_timeout() {
+    wchar_t env[16]{};
+    const auto n=GetEnvironmentVariableW(L"MGMP_FOLLOW_TIMEOUT",env,16);
+    if (n && n<16) {
+        const DWORD seconds=wcstoul(env,nullptr,10);
+        if (seconds && seconds<=MAXDWORD/1000) return seconds*1000;
+    }
+    return 300000;
+}
+
+// Steam may relaunch a game even if the first process faults during its exit.
+// Start with the Steam copy directly and follow only a newly-created process
+// with the exact configured path. Never modify files in the game directory.
+int follow_game(const wchar_t* game, const wchar_t* dll, const wchar_t* dir,
+                DWORD exclude, uint64_t since, bool wait_exit) {
+    DWORD pid=wait_for_relaunch(game,exclude,since,follow_timeout());
+    if (!pid || !wait_modules_ready(pid,30000)) {
+        fwprintf(stderr,L"[!] No new game ready at %s. Check Steam and the game path in mgmp.json.\n",game);
+        return 1;
+    }
+    HANDLE process=OpenProcess(PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION | SYNCHRONIZE |
+                               PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ,
+                               FALSE,pid);
+    if (!process) die(L"OpenProcess");
+    wprintf(L"[*] following Steam launch (pid %lu)\n",pid);
+    WaitForInputIdle(process,30000);
+    const bool ok=inject(process,dll);
+    if (ok) {
+        wprintf(L"[+] mod loaded. Trace directory: %s\n",dir);
+        if (wait_exit) {
+            WaitForSingleObject(process,INFINITE);
+            DWORD code=0;
+            GetExitCodeProcess(process,&code);
+            wprintf(L"[*] game exited with code %lu (0x%08lX)\n",code,code);
+        }
+    } else {
+        fwprintf(stderr,L"[!] Could not load mgmp into the Steam game.\n");
+    }
+    CloseHandle(process);
+    return ok ? 0 : 1;
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -471,6 +552,16 @@ int wmain(int argc, wchar_t** argv) {
 
     wchar_t dir[MAX_PATH];
     loader_dir(dir);
+    if (argc==2 && !wcscmp(argv[1],L"--no-update")) argc=1;
+    else if (argc==2 && !wcscmp(argv[1],L"--check-update"))
+        return mgmp_update::run(dir,mgmp_update::Mode::Check);
+    else if (argc==2 && !wcscmp(argv[1],L"--update"))
+        return mgmp_update::run(dir,mgmp_update::Mode::Manual);
+    else if (argc==1 && !environment_flag(L"MGMP_NOINJECT") &&
+             !GetEnvironmentVariableW(L"MGMP_DLL",nullptr,0)) {
+        const int result=mgmp_update::run(dir,mgmp_update::Mode::Startup);
+        if (result>=0) return result;
+    }
 
     wchar_t dll[MAX_PATH];
     // MGMP_DLL lets a bring-up test inject something known-innocuous (e.g.
@@ -514,6 +605,22 @@ int wmain(int argc, wchar_t** argv) {
         return 1;
     }
 
+    const bool no_inject = environment_flag(L"MGMP_NOINJECT");
+    const bool wait_exit = environment_flag(L"MGMP_WAIT");
+    const bool follow = !environment_flag(L"MGMP_NOFOLLOW");
+    if (argc == 1 && follow && !no_inject && steam_install(game)) {
+        if (auto running = wait_for_relaunch(game,0,0,1)) {
+            fwprintf(stderr,L"[!] Game already running. Close it or use mgmp_loader.exe --attach %lu\n",running);
+            return 1;
+        }
+        FILETIME now{};
+        GetSystemTimeAsFileTime(&now);
+        wprintf(L"[*] starting Mewgenics via Steam\n");
+        if ((INT_PTR)ShellExecuteW(nullptr,L"open",L"steam://run/686060",nullptr,nullptr,SW_SHOWNORMAL)>32)
+            return follow_game(game,dll,dir,0,as_u64(now),wait_exit);
+        fwprintf(stderr,L"[!] Could not start Steam. Trying the configured executable.\n");
+    }
+
     // The game resolves resources.gpak relative to the working directory, so it
     // must be the game's own folder, not the loader's.
     wchar_t workdir[MAX_PATH];
@@ -534,10 +641,6 @@ int wmain(int argc, wchar_t** argv) {
         die(L"CreateProcessW");
 
     wprintf(L"[*] launched suspended: pid %lu\n", pi.dwProcessId);
-
-    wchar_t flag[8];
-    bool no_inject = GetEnvironmentVariableW(L"MGMP_NOINJECT", flag, 8) > 0 && flag[0] == L'1';
-    bool wait_exit = GetEnvironmentVariableW(L"MGMP_WAIT", flag, 8) > 0 && flag[0] == L'1';
 
     auto abort_launch = [&](const wchar_t* why) -> int {
         fwprintf(stderr, L"[!] %s\n", why);
@@ -601,93 +704,15 @@ int wmain(int argc, wchar_t** argv) {
                                               GetThreadId(pi.hThread),
                                               park_at, 120000, &parked_tid, &exited);
         if (exited) {
-            // The process we patched died during startup without ever reaching
-            // frame 1. On a genuine Steam copy that is not a crash, it is the
-            // design working as intended:
-            //
-            //   glaiel::SteamAPI::init @ 0x140A06630
-            //     call SteamAPI_RestartAppIfNecessary
-            //     jnz  0x140A067F9   ->  xor ecx,ecx / call exit
-            //
-            // Steam relaunches the game as a BRAND NEW process, and this one
-            // exits(0). Everything we patched and everything we were waiting for
-            // belonged to the corpse; the window on screen is the replacement,
-            // unpatched and un-injected. It looks exactly like a hang because
-            // the game is visibly fine and the loader is visibly stuck.
-            DWORD code = 0;
-            GetExitCodeProcess(pi.hProcess, &code);
-            wprintf(L"[*] the target exited during startup (code %lu) before reaching frame 1 "
-                    L"-- this is SteamAPI_RestartAppIfNecessary; Steam is re-launching the "
-                    L"game as a new process.\n", code);
-
-            // Only chase a clean exit. exit(0) is what the restart path does; a
-            // startup crash exits nonzero, and following that would turn a
-            // legible failure into a confusing hunt for a process that is never
-            // going to appear.
-            wchar_t nofollow[8];
-            bool follow = code == 0 &&
-                          !(GetEnvironmentVariableW(L"MGMP_NOFOLLOW", nofollow, 8) > 0 &&
-                            nofollow[0] == L'1');
-
-            DWORD new_pid = 0;
-            if (follow) {
-                FILETIME c = {}, e = {}, k = {}, u = {};
-                uint64_t since = GetProcessTimes(pi.hProcess, &c, &e, &k, &u) ? as_u64(c) : 0;
-                // Overridable, because the right ceiling depends on how cold
-                // that machine's Steam is and we cannot know that from here.
-                DWORD   follow_ms = 300000;   // 5 minutes
-                wchar_t env[16];
-                if (GetEnvironmentVariableW(L"MGMP_FOLLOW_TIMEOUT", env, 16) > 0) {
-                    DWORD secs = (DWORD)wcstoul(env, nullptr, 10);
-                    if (secs) follow_ms = secs * 1000;
-                }
-                wprintf(L"[*] waiting for the re-launched process (up to %lus; "
-                        L"MGMP_FOLLOW_TIMEOUT=<seconds> to change)...\n", follow_ms / 1000);
-                new_pid = wait_for_relaunch(game, pi.dwProcessId, since, follow_ms);
-            }
-
+            DWORD code=0;
+            GetExitCodeProcess(pi.hProcess,&code);
+            FILETIME c{}, e{}, k{}, u{};
+            const uint64_t since = GetProcessTimes(pi.hProcess,&c,&e,&k,&u) ? as_u64(c) : 0;
             CloseHandle(pi.hThread);
             CloseHandle(pi.hProcess);
-
-            if (!new_pid) {
-                fwprintf(stderr,
-                    L"[!] no re-launched process appeared, so the game is NOT injected.\n"
-                    L"    Fixes: put a steam_appid.txt containing the app id next to "
-                    L"Mewgenics.exe\n"
-                    L"    (the id is the number in steamapps\\appmanifest_<id>.acf), which stops\n"
-                    L"    the re-launch happening at all -- or start the game normally and use:\n"
-                    L"        mgmp_loader.exe --attach <pid>\n");
-                return 1;
-            }
-
-            wprintf(L"[*] following the re-launch into pid %lu\n", new_pid);
-            if (!wait_modules_ready(new_pid, 30000))
-                fwprintf(stderr, L"[!] kernel32 never showed up in pid %lu's module list; "
-                                 L"injecting anyway\n", new_pid);
-
-            HANDLE np = OpenProcess(PROCESS_CREATE_THREAD | PROCESS_QUERY_INFORMATION |
-                                    PROCESS_VM_OPERATION | PROCESS_VM_WRITE | PROCESS_VM_READ,
-                                    FALSE, new_pid);
-            if (!np) {
-                fwprintf(stderr, L"[!] could not open pid %lu (%lu) -- attach by hand with: "
-                                 L"mgmp_loader.exe --attach %lu\n",
-                         new_pid, GetLastError(), new_pid);
-                return 1;
-            }
-            bool nok = inject(np, dll);
-            CloseHandle(np);
-            if (!nok) {
-                fwprintf(stderr, L"[!] injection into the re-launched process failed.\n");
-                return 1;
-            }
-            // Deliberately NOT the pre-frame-1 path: this process was started by
-            // Steam and is already running, so hooks land mid-startup or later.
-            // Nothing the mod hooks runs before frame 1, so this is equivalent in
-            // practice -- but it is the less-exercised route, and saying so here
-            // is what makes an odd log afterwards interpretable.
-            wprintf(L"[+] injected into the re-launched game (late attach). "
-                    L"trace -> %s\\mgmp_trace.log\n", dir);
-            return 0;
+            wprintf(L"[*] first process exited before frame 1 (0x%08lX)\n",code);
+            if (!follow || !since || (code && !steam_install(game))) return 1;
+            return follow_game(game,dll,dir,pi.dwProcessId,since,wait_exit);
         }
         if (!parked) {
             // Two very different failures land here and they need different

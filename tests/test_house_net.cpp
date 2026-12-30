@@ -50,8 +50,13 @@ bool send_drag(SOCKET client, uint32_t generation, uint32_t capture, uint32_t se
 }
 
 bool verify_stream(SOCKET client) {
+    uint8_t greeting[120];
+    if (!send_frame(client, greeting, enc_hello(greeting,sizeof(greeting),Hello{}))) return false;
     const uint64_t roster_deadline = GetTickCount64() + 3000;
     while (net_stats().received == 0 && GetTickCount64() < roster_deadline) Sleep(1);
+    NetMsg incoming{};
+    if (!net_poll(incoming) || incoming.type != MSG_HELLO || net_peer_count() ||
+        !net_send_welcome_to(incoming.from,Welcome{})) return false;
     NetMsg roster{};
     if (!net_poll(roster) || roster.type != MSG_PEERS) return false;
     net_msg_release(roster);
@@ -66,8 +71,8 @@ bool verify_stream(SOCKET client) {
         return false;
 
     const uint64_t deadline = GetTickCount64() + 3000;
-    // Seven samples/control frames plus the host's locally enqueued roster.
-    while (net_stats().received < 8 && GetTickCount64() < deadline) Sleep(1);
+    // Seven samples/control frames, HELLO and the host's locally enqueued roster.
+    while (net_stats().received < 9 && GetTickCount64() < deadline) Sleep(1);
     if (net_stats().house_samples_coalesced != 2) return false;
 
     const uint8_t types[] = {MSG_HOUSE_DRAG_MOVE, MSG_HOUSE_DROP_REQ, MSG_HOUSE_DRAG_MOVE,

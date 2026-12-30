@@ -18,7 +18,7 @@
 // event roller and the node itself actually read -- see mgmp_runhist.h for the
 // reverse engineering behind the first two:
 //
-//   rng[4]     TLS+0x178, the simulation stream.
+//   rng[4]     The first MapNode's seed, then TLS+0x178, the simulation stream.
 //   hist_hash  the run history -- the used-event list the pool draw skips over.
 //   cats_hash  the run's cat ids IN ORDER, because sub_1400AACD0 indexes that
 //              list with one xoshiro step to choose the event's subject cat. A
@@ -61,7 +61,8 @@ void nodehash_shutdown();
 
 // Called by mgmp_follow from both peers' paths into a node, immediately before
 // EnterNode runs. See kNodePointEnter.
-void nodehash_on_node(uint64_t node_seed, uint32_t node_index);
+// Only pass first_node when there was no previous shared node in this run.
+void nodehash_on_node(uint64_t node_seed, uint32_t node_index, const void* first_node);
 
 // Called from the WorldEvent::update hook. Samples once per screen, on the
 // first tick at which the event's name can be read.

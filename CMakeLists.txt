@@ -27,11 +27,26 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 option(MGMP_BUILD_TESTS "build the pure-logic unit tests in tests/" ON)
+option(MGMP_LIVE_INSPECT "Build the lab-only read-only local observer into mgmp.dll" OFF)
 
 # third_party/minhook ships its own CMakeLists.txt (BUILD_SHARED_LIBS is OFF
 # by default there, which is what we want: a static lib folded into mgmp.dll,
 # same as build.ps1 compiling its .c files directly into the DLL link).
 add_subdirectory(third_party/minhook)
+
+add_library(mgmp_expedition STATIC
+    src/session/mgmp_expedition_cat.cpp
+    src/session/mgmp_expedition_store.cpp
+    src/session/mgmp_expedition_progress.cpp
+    src/session/mgmp_expedition_disk.cpp
+    src/session/mgmp_journal.cpp
+    src/session/mgmp_resume_wire.cpp
+    src/session/mgmp_expedition_model.cpp
+    src/session/mgmp_box.cpp
+)
+target_compile_definitions(mgmp_expedition PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_include_directories(mgmp_expedition PUBLIC src/net src/session)
+target_link_libraries(mgmp_expedition PUBLIC winsqlite3 bcrypt)
 
 add_library(mgmp SHARED
     res/mgmp_dll.rc
@@ -49,8 +64,13 @@ add_library(mgmp SHARED
     src/determinism/mgmp_ability.cpp
     src/determinism/mgmp_rng.cpp
     src/net/mgmp_net.cpp
+    src/net/mgmp_steam.cpp
     src/session/mgmp_lockstep.cpp
     src/session/mgmp_session.cpp
+    src/session/mgmp_expedition.cpp
+    src/session/mgmp_continuity.cpp
+    src/session/mgmp_continue.cpp
+    src/session/mgmp_checkpoint.cpp
     src/session/mgmp_follow.cpp
     src/session/mgmp_draft.cpp
     src/session/mgmp_savefile.cpp
@@ -68,8 +88,16 @@ add_library(mgmp SHARED
     src/session/mgmp_house_physics.cpp
     src/session/mgmp_interstitials.cpp
     src/session/mgmp_prep.cpp
+    src/session/mgmp_native_box.cpp
     src/session/mgmp_reload.cpp
     src/ui/mgmp_ui.cpp
+    src/ui/mgmp_menu.cpp
+    src/ui/mgmp_menu_skin.cpp
+    src/ui/mgmp_menu_lobby.cpp
+    src/ui/mgmp_menu_party.cpp
+    src/ui/mgmp_menu_inspect.cpp
+    src/ui/mgmp_menu_rewards.cpp
+    src/ui/mgmp_partner_render.cpp
     src/ui/mgmp_gameui.cpp
     # Dear ImGui, compiled straight into mgmp.dll -- same rule as minhook and
     # stb_image: the payload runs inside the game's process and cannot pull in
@@ -95,6 +123,9 @@ target_compile_definitions(mgmp PRIVATE
     WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS NOMINMAX
 )
 target_compile_options(mgmp PRIVATE /W3)
+set_source_files_properties(src/ui/mgmp_ui.cpp src/ui/mgmp_menu.cpp src/ui/mgmp_menu_skin.cpp src/ui/mgmp_partner_render.cpp
+    src/ui/mgmp_menu_lobby.cpp src/ui/mgmp_menu_party.cpp src/ui/mgmp_menu_inspect.cpp src/ui/mgmp_menu_rewards.cpp
+    PROPERTIES COMPILE_OPTIONS "/utf-8")
 # Flat quoted includes (#include "mgmp_hooks.h") resolve across folders via
 # these four dirs, so moving a file between layers never touches an #include.
 target_include_directories(mgmp PRIVATE
@@ -106,15 +137,25 @@ target_include_directories(mgmp PRIVATE
     # their directory prefix so this one entry covers both.
     third_party/imgui
 )
-target_link_libraries(mgmp PRIVATE minhook kernel32 user32 shell32)
+target_link_libraries(mgmp PRIVATE minhook kernel32 user32 shell32 mgmp_expedition)
+if(MGMP_LIVE_INSPECT)
+    target_sources(mgmp PRIVATE src/session/mgmp_inspect.cpp)
+    target_compile_definitions(mgmp PRIVATE MGMP_LIVE_INSPECT)
+    target_link_libraries(mgmp PRIVATE advapi32)
+endif()
 
+add_library(mgmp_update STATIC loader/mgmp_update.cpp)
+target_include_directories(mgmp_update PRIVATE src/core third_party PUBLIC loader)
+target_compile_options(mgmp_update PRIVATE /utf-8 /W3)
+target_compile_definitions(mgmp_update PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(mgmp_update PUBLIC winhttp bcrypt user32 shell32 version)
 add_executable(mgmp_loader loader/mgmp_loader.cpp res/mgmp_loader.rc)
 target_compile_definitions(mgmp_loader PRIVATE _CRT_SECURE_NO_WARNINGS)
 target_compile_options(mgmp_loader PRIVATE /W3)
 # third_party for json.hpp: the loader parses mgmp.json for the game path,
 # which is the one setting it needs and the DLL cannot supply.
 target_include_directories(mgmp_loader PRIVATE src/core third_party)
-target_link_libraries(mgmp_loader PRIVATE kernel32 user32)
+target_link_libraries(mgmp_loader PRIVATE kernel32 user32 advapi32 shell32 mgmp_update)
 
 # Ship a default config next to mgmp_loader.exe, but never clobber one the user
 # has since edited (game, net.role, net.control) -- same rule build.ps1 followed.
@@ -125,7 +166,17 @@ add_custom_command(TARGET mgmp_loader POST_BUILD
             -P "${CMAKE_SOURCE_DIR}/cmake/copy_if_missing.cmake"
 )
 
+add_executable(mgmp_recover tools/mgmp_recover.cpp)
+target_compile_definitions(mgmp_recover PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(mgmp_recover PRIVATE /utf-8 /W3)
+target_include_directories(mgmp_recover PRIVATE third_party)
+target_link_libraries(mgmp_recover PRIVATE mgmp_expedition bcrypt advapi32 user32 shell32)
+
 if(MGMP_BUILD_TESTS)
+    add_executable(mgmp_preflight WIN32 tools/mgmp_preflight.cpp res/mgmp_preflight.rc)
+    target_compile_definitions(mgmp_preflight PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_include_directories(mgmp_preflight PRIVATE third_party)
+    target_link_libraries(mgmp_preflight PRIVATE mgmp_expedition bcrypt advapi32 user32 shell32)
     enable_testing()
     add_subdirectory(tests)
 endif()

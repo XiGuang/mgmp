@@ -21,100 +21,83 @@ constexpr uint32_t kMaxEntries   = 1u << 20;              // 19900 in this build
 constexpr uint16_t kMaxNameLen   = 1024;
 
 // resources.gpak sits beside the game executable, which is where GPak looks.
-bool archive_path(char* out, size_t cap) {
-    char exe[MAX_PATH] = {};
-    DWORD n = GetModuleFileNameA(nullptr, exe, MAX_PATH);
-    if (!n || n >= MAX_PATH) return false;
-
-    char* slash = strrchr(exe, '\\');
-    if (!slash) return false;
-    *(slash + 1) = 0;
-
-    if (strlen(exe) + strlen("resources.gpak") + 1 > cap) return false;
-    strcpy_s(out, cap, exe);
-    strcat_s(out, cap, "resources.gpak");
-    return true;
+bool archive_path(wchar_t* out,size_t cap) {
+    const DWORD n=GetModuleFileNameW(nullptr,out,DWORD(cap));
+    if (!n || n>=cap) return false;
+    auto slash=wcsrchr(out,L'\\');
+    if (!slash || size_t(slash+1-out)+sizeof(L"resources.gpak")/sizeof(wchar_t)>cap) return false;
+    return wcscpy_s(slash+1,cap-(slash+1-out),L"resources.gpak")==0;
 }
-
 } // namespace
 
-bool gpak_read(const char* name, uint8_t** out, uint32_t* out_size) {
-    *out = nullptr;
-    *out_size = 0;
-
-    char path[MAX_PATH * 2] = {};
-    if (!archive_path(path, sizeof(path))) return false;
-
-    FILE* f = nullptr;
-    if (fopen_s(&f, path, "rb") != 0 || !f) {
-        log_line("GPAK", "!! cannot open %s", path);
-        return false;
+GpakReader::GpakReader(const wchar_t* path,const char* only) {
+    wchar_t local[MAX_PATH*2]{};
+    if (!path) {
+        if (!archive_path(local,sizeof(local)/sizeof(*local))) return;
+        path=local;
     }
-
-    bool ok = false;
-    uint32_t count = 0;
-    if (fread(&count, 4, 1, f) != 1 || count == 0 || count > kMaxEntries) {
-        log_line("GPAK", "!! %s does not begin with a plausible entry count", path);
-        fclose(f);
-        return false;
+    FILE* f=nullptr;
+    if (_wfopen_s(&f,path,L"rb")!=0 || !f) {
+        log_line("GPAK","!! cannot open resources.gpak");
+        return;
     }
-
-    // One pass over the index, keeping only the entry we came for. The whole
-    // index is ~700 KB of names in this build; building a map of it to answer
-    // one question would cost more than the read does.
-    uint64_t offset = 0, want_off = 0;
-    uint32_t want_size = 0;
-    bool found = false;
-    char entry[kMaxNameLen + 1];
-
-    for (uint32_t i = 0; i < count; ++i) {
-        uint16_t len = 0;
-        if (fread(&len, 2, 1, f) != 1 || len > kMaxNameLen) break;
-        if (fread(entry, 1, len, f) != len) break;
-        entry[len] = 0;
-
-        uint32_t size = 0;
-        if (fread(&size, 4, 1, f) != 1) break;
-
-        if (!found && strcmp(entry, name) == 0) {
-            want_off  = offset;
-            want_size = size;
-            found     = true;
-            // Deliberately NOT breaking: the data section begins after the
-            // WHOLE index, so the walk has to finish before the base is known.
-        }
-        offset += size;
+    file_.reset(f);
+    uint32_t count=0;
+    if (fread(&count,4,1,f)!=1 || count==0 || count>kMaxEntries) return;
+    uint64_t offset=0;
+    char entry[kMaxNameLen+1];
+    for (uint32_t i=0;i<count;++i) {
+        uint16_t len=0;
+        uint32_t size=0;
+        if (fread(&len,2,1,f)!=1 || !len || len>kMaxNameLen ||
+            fread(entry,1,len,f)!=len || fread(&size,4,1,f)!=1) return;
+        entry[len]=0;
+        if (only ? strcmp(entry,only)==0 : strncmp(entry,"data/",5)==0)
+            index_.emplace(std::string(entry,len),Entry{offset,size});
+        offset+=size;
     }
-
-    if (!found) {
-        log_line("GPAK", "!! '%s' is not in the archive", name);
-        fclose(f);
-        return false;
-    }
-    if (want_size == 0 || want_size > kMaxEntrySize) {
-        log_line("GPAK", "!! '%s' has an implausible size (%u bytes)", name, want_size);
-        fclose(f);
-        return false;
-    }
-
-    const long base = ftell(f);   // GPak stores this at GPak+0x304
-    if (base < 0) { fclose(f); return false; }
-
-    uint8_t* buf = (uint8_t*)malloc(want_size);
-    if (!buf) { fclose(f); return false; }
-
-    if (_fseeki64(f, (int64_t)base + (int64_t)want_off, SEEK_SET) == 0 &&
-        fread(buf, 1, want_size, f) == want_size) {
-        *out = buf;
-        *out_size = want_size;
-        ok = true;
-    } else {
-        free(buf);
-        log_line("GPAK", "!! short read on '%s'", name);
-    }
-
-    fclose(f);
-    return ok;
+    // Nothing can be read until the entire index and payload are accounted
+    // for. A partial walk would interpret index bytes as the first entries.
+    const int64_t base=_ftelli64(f);
+    if (base<0 || _fseeki64(f,0,SEEK_END)!=0 || _ftelli64(f)<base+int64_t(offset)) return;
+    base_=base;
 }
 
+uint32_t GpakReader::seek(const std::string& name) {
+    if (base_<0) return 0;
+    const auto it=index_.find(name);
+    if (it==index_.end() || it->second.size>kMaxEntrySize || !it->second.size) return 0;
+    if (_fseeki64(file_.get(),base_+int64_t(it->second.offset),SEEK_SET)!=0) return 0;
+    return it->second.size;
+}
+
+std::string GpakReader::text(const std::string& name) {
+    const auto n=seek(name);
+    if (!n) return {};
+    std::string s(n,'\0');
+    if (fread(s.data(),1,n,file_.get())!=n) return {};
+    return s;
+}
+
+bool gpak_read(const char* name,uint8_t** out,uint32_t* out_size) {
+    *out=nullptr;
+    *out_size=0;
+    if (!name) return false;
+    GpakReader reader(nullptr,name);
+    const auto n=reader.seek(name);
+    if (!n) {
+        log_line("GPAK","!! cannot locate '%s' in archive",name);
+        return false;
+    }
+    auto* buf=static_cast<uint8_t*>(malloc(n));
+    if (!buf) return false;
+    if (fread(buf,1,n,reader.file_.get())!=n) {
+        log_line("GPAK","!! short read on '%s'",name);
+        free(buf);
+        return false;
+    }
+    *out=buf;
+    *out_size=n;
+    return true;
+}
 } // namespace mgmp

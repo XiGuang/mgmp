@@ -330,6 +330,8 @@ static const SigTargetDesc kCallSigs[] = {
       "40 55 41 54 48 8B EC 48 83 EC 58 48 83 79 58 00" },
     { 0x002048D0, "glaiel::HouseDrawerPanel::close",
       "48 89 5C 24 08 57 48 83 EC 20 48 8B F9 48 8B 49 18" },
+    { 0x007393E0, "CatHeadPlacements",
+      "40 53 55 56 41 56 41 57 48 83 EC 60" },
 };
 
 // Globals, recovered from a referencing instruction's own

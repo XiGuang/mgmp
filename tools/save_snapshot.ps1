@@ -10,15 +10,14 @@
 #   .\tools\save_snapshot.ps1 -List
 #   .\tools\save_snapshot.ps1 -Restore runE       # between every replay
 #
-# Restoring always snapshots what it is about to overwrite (as `_overwritten`)
-# first. This file moves real campaign progress around; it must never be the
-# reason some of it is gone.
+# Use -Save <absolute path> to select a specific slot when several exist.
+# Restoring always makes a new, timestamped backup of the existing target.
 [CmdletBinding(DefaultParameterSetName = 'List')]
 param(
-    [Parameter(ParameterSetName = 'Snap', Mandatory)][string]$Snapshot,
-    [Parameter(ParameterSetName = 'Rest', Mandatory)][string]$Restore,
+    [Parameter(ParameterSetName = 'Snap', Mandatory)][ValidatePattern('^[\w-][\w.-]{0,99}$')][string]$Snapshot,
+    [Parameter(ParameterSetName = 'Rest', Mandatory)][ValidatePattern('^[\w-][\w.-]{0,99}$')][string]$Restore,
     [Parameter(ParameterSetName = 'List')][switch]$List,
-    [string]$Save = "$env:APPDATA\Glaiel Games\Mewgenics\76561197960271872\saves\steamcampaign01.sav"
+    [string]$Save
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,22 +33,51 @@ function Assert-GameClosed {
     }
 }
 
+if ($PSCmdlet.ParameterSetName -ne 'List') {
+    if (-not $Save) {
+        $root = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Glaiel Games\Mewgenics'
+        $slots = @(Get-ChildItem -Path (Join-Path $root '*\saves\*campaign??.sav') -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^(steam)?campaign[0-9]{2}\.sav$' })
+        if ($slots.Count -ne 1) { throw "Found $($slots.Count) campaign slots. Specify -Save <path>." }
+        $Save = $slots[0].FullName
+    }
+    $Save = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Save)
+    if ([IO.Path]::GetExtension($Save) -ne '.sav') { throw 'Select a .sav file.' }
+    foreach ($suffix in '-wal','-shm','-journal') {
+        if (Test-Path -LiteralPath "$Save$suffix") { throw 'Pending SQLite sidecar. Close the game and check this save.' }
+    }
+}
+
+function Copy-VerifiedSnapshot([string]$Source, [string]$Destination) {
+    [IO.File]::Copy($Source, $Destination, $false)
+    if ((Get-FileHash -LiteralPath $Source).Hash -ne (Get-FileHash -LiteralPath $Destination).Hash) {
+        throw "The copy did not match the original. Check $Destination"
+    }
+}
+
 switch ($PSCmdlet.ParameterSetName) {
     'Snap' {
-        if (-not (Test-Path $Save)) { throw "No save at $Save" }
+        if (-not (Test-Path -LiteralPath $Save -PathType Leaf)) { throw "No save at $Save" }
         $dst = Join-Path $store "$Snapshot.sav"
-        Copy-Item $Save $dst -Force
-        "snapshot -> $dst  ($((Get-Item $dst).Length) bytes)"
+        Copy-VerifiedSnapshot $Save $dst
+        "snapshot -> $dst  ($((Get-Item -LiteralPath $dst).Length) bytes)"
     }
     'Rest' {
         Assert-GameClosed
         $src = Join-Path $store "$Restore.sav"
-        if (-not (Test-Path $src)) { throw "No snapshot named '$Restore' in $store" }
-        if (Test-Path $Save) {
-            Copy-Item $Save (Join-Path $store '_overwritten.sav') -Force
+        if (-not (Test-Path -LiteralPath $src -PathType Leaf)) { throw "No snapshot named '$Restore' in $store" }
+        if (Test-Path -LiteralPath $Save) {
+            $backup = Join-Path $store ("_overwritten-{0}.sav" -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+            Copy-VerifiedSnapshot $Save $backup
+            "previous version saved as $backup"
+            $staged = "$Save.$([guid]::NewGuid()).tmp"
+            Copy-VerifiedSnapshot $src $staged
+            # PowerShell converts ordinary $null to an empty path for this overload.
+            [IO.File]::Replace($staged, $Save, [System.Management.Automation.Language.NullString]::Value)
+        } else {
+            Copy-VerifiedSnapshot $src $Save
         }
-        Copy-Item $src $Save -Force
-        "restored '$Restore' -> $Save  (previous saved as _overwritten)"
+        "restored '$Restore' -> $Save"
     }
     default {
         $snaps = Get-ChildItem "$store\*.sav" -ErrorAction SilentlyContinue

@@ -20,6 +20,10 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <cstdio>
+#include <memory>
+#include <string>
+#include <unordered_map>
 
 namespace mgmp {
 
@@ -31,8 +35,21 @@ namespace mgmp {
 // reason to draw a fallback rather than to fail loudly: the pointer is cosmetic.
 //
 // The archive is located beside the game executable, which is where GPak itself
-// looks. Nothing is cached between calls -- this is used a handful of times at
-// most, once per cursor state that actually gets displayed.
+// looks. One-off cursor reads only keep the requested index entry.
 bool gpak_read(const char* name, uint8_t** out, uint32_t* out_size);
+
+// Scope one reader to the catalog build. Dozens of small .gon files share
+// a single index walk and file handle. No handle survives scene changes.
+class GpakReader {
+    struct Entry { uint64_t offset; uint32_t size; };
+    std::unique_ptr<FILE,decltype(&std::fclose)> file_{nullptr,&std::fclose};
+    std::unordered_map<std::string,Entry> index_;
+    int64_t base_=-1;
+    uint32_t seek(const std::string& name);
+    friend bool gpak_read(const char*,uint8_t**,uint32_t*);
+public:
+    explicit GpakReader(const wchar_t* path=nullptr,const char* only=nullptr);
+    std::string text(const std::string& name);
+};
 
 } // namespace mgmp

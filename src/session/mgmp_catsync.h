@@ -75,14 +75,18 @@ void catsync_shutdown();
 // Game-thread serialization for a resolved native CatData. The caller owns
 // the packed buffer and supplies the identity fields in the message.
 bool catsync_pack_cat(void* cat, CatDataMsg& m);
+// Resolve a registry key with the same guarded lookup as catsync_publish.
+// On success the caller owns m.data and must free it.
+bool catsync_pack_by_id(uint64_t id, CatDataMsg& m);
 bool catsync_unpack_cat(void* cat, const CatDataMsg& m);
+bool catsync_unpack_display(void* fresh_cat,uint8_t* raw,uint32_t size);
 
 // HOST: serialize every cat in the run, send the ones whose bytes changed since
 // the last push. Called where the host enters a map node -- the point both peers
 // already synchronize on, and the last moment before a battle can be built out
 // of a stale cat. Cheap and idempotent: unchanged cats cost a serialize and a
 // hash compare, and send nothing.
-void catsync_publish(const char* why);
+bool catsync_publish(const char* why); // true if any cat was sent
 
 // HOST: forget what was already sent, so the next catsync_publish is a FULL
 // push. For a reconnecting peer -- see the comment on the definition.

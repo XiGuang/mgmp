@@ -1,0 +1,2 @@
+#define MGMP_RC_PREFLIGHT
+#include "mgmp_version.rc"

@@ -1,6 +1,8 @@
 // mgmp_leave.cpp -- see mgmp_leave.h.
 
 #include "mgmp_leave.h"
+#include "mgmp_expedition.h"
+#include "mgmp_continuity.h"
 #include "mgmp_net.h"
 #include "mgmp_lockstep.h"   // lockstep_in_battle -- a marker on the press, not a gate
 #include "mgmp_savefile.h"   // savefile_adventure_is_loaded -- the second opinion
@@ -10,6 +12,9 @@
 #include "mgmp_addresses.h"
 #include "mgmp_resolve.h"
 #include "mgmp_tuning.h"
+#if defined(MGMP_LIVE_INSPECT) || defined(MGMP_SESSION_TEST)
+#include "mgmp_inspect.h"
+#endif
 
 #include <cstring>
 #include <cstdio>
@@ -66,6 +71,11 @@ struct State {
     void  (*button_click)(void*, bool) = nullptr;
 
     uint32_t tick = 0;
+
+    // Own cats: either player can abandon the private run while keeping
+    // their TCP socket or Steam channel open, including during House prep.
+    bool saw_sandbox = false;
+    uint32_t menu_polls = 0;
 
     // --- host ---
     bool     was_in_run = false;   // has this peer been inside a run at all
@@ -286,6 +296,8 @@ void report_broken() {
 
 void leave_init() {
     ensure_state();
+    g.saw_sandbox = false;
+    g.menu_polls = 0;
     g.was_in_run = false;
     g.out_polls  = 0;
     g.announced  = false;
@@ -303,7 +315,12 @@ void leave_init() {
                      : "armed -- will tell the client when this peer leaves the run");
 }
 
-void leave_shutdown() {
+void leave_shutdown(bool reached_menu) {
+    if (reached_menu) {
+        if (g.pending) {g.pending=false;++g.left;}
+        g.was_in_run=g.saw_sandbox=false;
+        g.menu_polls=g.out_polls=0;
+    }
     if (g.on) {
         // A client that was told to leave and never managed it is the failure
         // worth seeing: it is still sitting in a dead run. Everything else here
@@ -353,6 +370,57 @@ bool leave_scene_attached(const char* name) {
     return false;
 }
 
+static bool item_screen(const char* name) {
+    return strstr(name,"Inventory") || strstr(name,"Storage") || strstr(name,"Backpack") ||
+           strstr(name,"Equipment");
+}
+bool leave_map_equipment_open() {
+    SceneList scenes{};
+    if (!read_scenes(scenes)) return false;
+    bool map=false,items=false;
+    for (uint32_t i=0;i<scenes.count;++i) {
+        const char* name=scenes.name[i];
+        if (!*name || strstr(name,"Battle") || strstr(name,"Event") ||
+            strstr(name,"Shop") || strstr(name,"Treasure") || strstr(name,"LevelUp")) return false;
+        if (scenes.dying[i]) continue;
+        if (!strcmp(name,"Map")) map=true;
+        if (item_screen(name) && !scenes.suspended[i]) items=true;
+    }
+    return map && items;
+}
+
+bool leave_map_inventory_safe() {
+    SceneList scenes{};
+    if (!read_scenes(scenes)) return false;
+    bool map=false;
+    for (uint32_t i=0;i<scenes.count;++i) {
+        const char* name=scenes.name[i];
+        if (!*name || item_screen(name) || !strcmp(name,"PauseMenu") ||
+            strstr(name,"Shop") || strstr(name,"Event") || strstr(name,"LevelUp") ||
+            strstr(name,"Treasure") || strstr(name,"Battle")) return false;
+        if (!strcmp(name,"Map") && !scenes.dying[i] && !scenes.suspended[i]) {
+            // A pause overlay can leave the Map attached and unsuspended.
+            // Neither intercept the sidebar's input nor reload under it.
+            uint8_t paused=0;
+            const auto* ptr=static_cast<const uint8_t*>(scenes.ptr[i]);
+            if (!ptr || !mem_read(ptr+kScene_Paused,&paused,1) || paused) return false;
+            map=true;
+        }
+    }
+    return map;
+}
+
+#if defined(MGMP_LIVE_INSPECT) || defined(MGMP_SESSION_TEST)
+std::vector<inspect::Scene> inspect::scenes() {
+    ensure_state();
+    SceneList s{};
+    std::vector<Scene> result;
+    if (read_scenes(s)) for (uint32_t i=0;i<s.count;++i)
+        if (!s.dying[i] && s.name[i][0]) result.push_back({s.name[i],s.suspended[i]});
+    return result;
+}
+#endif
+
 bool leave_find_scene(const char* name,
                       const void** out_scene,
                       bool* out_suspended) {
@@ -393,6 +461,11 @@ void leave_pump() {
     // or in a battle either". A counter that gates the only action a module
     // takes must be counted unconditionally.
     if (g.cooldown) --g.cooldown;
+    // P51 owns the whole quit -> Play -> card sequence for a retry. Do
+    // not interpret that intentional menu transition as a unilateral quit.
+    // ensure_state() derives its role from config even after shutdown.
+    // The menu can remain visible while a verified mirror is loading.
+    if (continuity::leaving() || continuity::awaiting_map()) return;
 
     // Nothing armed and no role: there is nothing to watch for. `g.pending` is
     // in the test because leave_request_local arms a peer that may have no
@@ -411,6 +484,25 @@ void leave_pump() {
     const char* out = nullptr;
     const Where here = refresh_where(&out);
     const char* where_name = out ? out : "somewhere this peer cannot name";
+
+    // The initial party is staged while both players are still choosing a
+    // save. Require positive evidence of entering House or a run first.
+    // Suspended menus, reload gaps, and returning to House are not a quit.
+    const auto& trip = expedition::trip();
+    if (trip.in_sandbox() && trip.stage() != expedition::Stage::Applied) {
+        bool house = false, menu = false;
+        for (uint32_t i=0; i<s.count; ++i) {
+            if (s.dying[i] || s.suspended[i]) continue;
+            if (!strcmp(s.name[i], kScene_House)) house = true;
+            if (!strcmp(s.name[i], kScene_MainMenu) ||
+                !strcmp(s.name[i], kScene_SaveSelect)) menu = true;
+        }
+        if (house || here == Where::InRun) g.saw_sandbox = true;
+        if (g.saw_sandbox && menu && !house && here == Where::OutOfRun) {
+            if (++g.menu_polls >= kConfirmPolls)
+                expedition::interrupt("Left before settlement. Original preserved.");
+        } else g.menu_polls = 0;
+    }
 
     // --- we were leaving, and we got out ----------------------------------
     //
@@ -477,6 +569,7 @@ void leave_pump() {
     ++g.sent;
 
     HostLeftMsg m{};
+    expedition::interrupt("Left before settlement. Original preserved.");
     strncpy_s(m.scene, out ? out : "", _TRUNCATE);
     if (net_send_hostleft(m))
         log_line("LEAVE", "-> the host has left the run and is on '%s' -- telling "
@@ -567,6 +660,10 @@ void leave_status(char* out, size_t out_size) {
                                : "  [pause menu NOT seen yet]");
 }
 
+bool leave_sidebar_seen() {
+    return g.pending && (g.said_sidebar || g.presses);
+}
+
 void leave_request_local() {
     ensure_state();
     g.pending      = true;
@@ -642,7 +739,8 @@ void leave_on_button_update(void* button) {
     // destroyed, so if a press is ever followed by a fault, the first question
     // is whether it was this press or a quiet one from the map -- and that
     // question has to be answerable from the log rather than from memory.
-    log_line("LEAVE", "the host left the run -- pressing '%s' for you%s%s", name,
+    log_line("LEAVE", "%s -- pressing '%s' for you%s%s",
+             continuity::leaving()?"leaving co-op mirror":"the host left the run", name,
              g.presses > 1 ? " (again; the first press did not take)" : "",
              lockstep_in_battle() ? "  [a battle is live -- this tears it down]" : "");
 

@@ -1,4 +1,4 @@
-// mgmp_ui.h -- the ImGui debug panel. Layer 5, diagnostics.
+// mgmp_ui.h -- the local player menu and F1 diagnostics.
 //
 // WHY THIS IS A SECOND OVERLAY AND NOT PART OF mgmp_overlay.cpp
 //
@@ -6,8 +6,8 @@
 // nothing to show until a peer connects, it is gated on net_cursors, and every
 // pixel it draws describes somebody else.
 //
-// This draws for the person at this keyboard, and its most useful moment is
-// when there is no session at all -- the connect controls are on it. Sharing a
+// This draws for the person at this keyboard, including before a session
+// exists, when the title menu and home entry are needed. Sharing a
 // module would mean one `on` flag standing for two unrelated questions, and the
 // first bug would be the panel disappearing because the peer cursors were
 // turned off.
@@ -34,9 +34,8 @@
 //
 // WHAT IT MAY AND MAY NOT DO
 //
-// May: show. The panel is a view onto state the mod already computes, and it is
-// as safe as the log file it mirrors -- one peer may have it open and the other
-// closed with no consequence, exactly like the peer cursors.
+// The paper reads existing state and queues explicit player requests. Opening
+// or folding a panel cannot change a session, a pending decision or a save.
 //
 // May not: change anything the SIMULATION reads. A runtime toggle for
 // hook_timedelay, replay_brains or a fence would make the debug UI a desync
@@ -61,9 +60,11 @@ void ui_shutdown();
 // SDL_GL_SwapWindow. Lazily creates the ImGui context on the first call, which
 // is the first moment a GL context is guaranteed current.
 //
-// Does nothing when ui = 0, when the panel is hidden, or when init failed.
+// Does nothing when ui = 0, no UI needs a frame, or init failed.
 void ui_on_swap(void* window);
-
+void ui_partner_tick();
+bool ui_partner_visible();
+bool& ui_show_partner();
 // Whether the panel currently owns the mouse or the keyboard. The WndProc uses
 // it to decide whether to pass a message on to the game; exposed because a
 // click that lands on a button must not also land on the board behind it.

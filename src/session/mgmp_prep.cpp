@@ -10,6 +10,8 @@
 #include "mgmp_resolve.h"
 #include "mgmp_rng.h"
 #include "mgmp_savefile.h"
+#include "mgmp_expedition.h"
+#include "mgmp_catsync.h"
 
 #include <cstdio>
 #include <cstring>
@@ -510,6 +512,44 @@ void prep_host_pump(bool has_house, bool suspended) {
     }
 }
 
+void enter_classes(void* client_md,const HousePrepMsg& pm) {
+    uint8_t map_s[32];
+    memset(map_s, 0, sizeof(map_s));
+    uint64_t sso = 15;
+    memcpy(map_s + 24, &sso, 8);
+    g.str_assign(map_s, pm.map_name, strlen(pm.map_name));
+
+    uint8_t collars_vec[24];
+    memset(collars_vec, 0, sizeof(collars_vec));
+    for (uint8_t i = 0; i < pm.collar_count; ++i) {
+        uint8_t cs[32];
+        memset(cs, 0, sizeof(cs));
+        memcpy(cs + 24, &sso, 8);
+        g.str_assign(cs, pm.collars[i], strlen(pm.collars[i]));
+        g.vec_str_push(collars_vec, cs);
+        g.str_dtor(cs);
+    }
+
+    uint8_t cat_ids[16];
+    memset(cat_ids, 0, sizeof(cat_ids));
+    if (pm.count > 0) {
+        g.podbuf_resize(cat_ids, pm.count);
+        uint32_t cnt = pm.count;
+        memcpy(cat_ids + 4, &cnt, 4);
+        int64_t* ptr = nullptr;
+        memcpy(&ptr, cat_ids + 8, 8);
+        if (!ptr) return;
+        {
+            for (uint8_t i = 0; i < pm.count; ++i)
+                ptr[i] = pm.cats[i].cat_id;
+        }
+    }
+
+    log_line("HOUSE", "entering ClassChooser (map=%s, cats=%u, collars=%u)",
+             pm.map_name, (unsigned)pm.count, (unsigned)pm.collar_count);
+    g.go_on_adv(client_md, map_s, collars_vec, cat_ids);
+}
+
 void prep_client_pump() {
     // Client: lock all interactive buttons/item boxes in prep scenes so only
     // the host selects collars, items, and acts.
@@ -539,40 +579,7 @@ void prep_client_pump() {
             if (client_md && g.go_on_adv && g.str_assign && g.str_dtor &&
                 g.vec_str_push && g.podbuf_resize) {
                 const auto& pm = g.pending_class_chooser;
-                uint8_t map_s[32];
-                memset(map_s, 0, sizeof(map_s));
-                uint64_t sso = 15;
-                memcpy(map_s + 24, &sso, 8);
-                g.str_assign(map_s, pm.map_name, strlen(pm.map_name));
-
-                uint8_t collars_vec[24];
-                memset(collars_vec, 0, sizeof(collars_vec));
-                for (uint8_t i = 0; i < pm.collar_count; ++i) {
-                    uint8_t cs[32];
-                    memset(cs, 0, sizeof(cs));
-                    memcpy(cs + 24, &sso, 8);
-                    g.str_assign(cs, pm.collars[i], strlen(pm.collars[i]));
-                    g.vec_str_push(collars_vec, cs);
-                    g.str_dtor(cs);
-                }
-
-                uint8_t cat_ids[16];
-                memset(cat_ids, 0, sizeof(cat_ids));
-                if (pm.count > 0) {
-                    g.podbuf_resize(cat_ids, pm.count);
-                    uint32_t cnt = pm.count;
-                    memcpy(cat_ids + 4, &cnt, 4);
-                    int64_t* ptr = nullptr;
-                    memcpy(&ptr, cat_ids + 8, 8);
-                    if (ptr) {
-                        for (uint8_t i = 0; i < pm.count; ++i)
-                            ptr[i] = pm.cats[i].cat_id;
-                    }
-                }
-
-                log_line("HOUSE", "client entering ClassChooser (map=%s, cats=%u, collars=%u)",
-                         pm.map_name, (unsigned)pm.count, (unsigned)pm.collar_count);
-                g.go_on_adv(client_md, map_s, collars_vec, cat_ids);
+                enter_classes(client_md,pm);
                 g.has_pending_class_chooser = false;
                 g.entered_class_chooser_gen = g.client_gen;
             }
@@ -736,6 +743,38 @@ void prep_on_message(uint8_t from, const NetMsg& m) {
 }
 
 } // namespace house_detail
+
+bool house_box_preview(HousePrepMsg& out,expedition::Cat* visuals) {
+    using namespace house_detail;
+    const auto* reg=current_cat_registry();
+    if (!reg || !g.cat_by_id || has_active_transition()) return false;
+    if (leave_scene_attached("ActSelection")) out.stage=uint8_t(PrepStage::ActSelection);
+    else if (leave_scene_attached("StorageItems")) out.stage=uint8_t(PrepStage::StorageItems);
+    else if (leave_scene_attached("ClassChooser")) out.stage=uint8_t(PrepStage::ClassChooser);
+    else return false;
+    out.count=2;
+    for (int i=0;i<2;++i) {
+        auto& c=out.cats[i];
+        c.cat_id=int64_t(expedition::trip().selected()[i].key);
+        const auto* cat=static_cast<const uint8_t*>(g.cat_by_id(reg,c.cat_id));
+        if (!cat) return false;
+        mem_read_std_string(cat+kCatData_Class,c.cat_class,sizeof(c.cat_class));
+        read_prep_equipment(cat,c);
+        CatDataMsg packed{};
+        if (visuals && catsync_pack_cat(const_cast<uint8_t*>(cat),packed)) {
+            expedition::Bytes raw(packed.data,packed.data+packed.size);
+            free(packed.data);
+            expedition::Bytes record;
+            if (expedition::preview_record(raw,record)) visuals[i]={uint64_t(c.cat_id),std::move(record)};
+        }
+    }
+    if (out.stage==uint8_t(PrepStage::ClassChooser)) {
+        out.focused_index=-1;
+        read_prep_class_tags(out);
+    }
+    if (out.stage==uint8_t(PrepStage::StorageItems)) read_prep_storage_focus(out);
+    return true;
+}
 
 const HousePrepMsg* house_spectator_prep() {
     auto& g = house_detail::g;

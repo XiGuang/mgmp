@@ -1,8 +1,7 @@
-// mgmp_net.h -- TCP transport. Phase 4, layer 2.
+// mgmp_net.h -- TCP (2-4 players) and Steam friends (2 players).
 //
-// One connection, two roles, behind an interface. SteamNetworkingMessages002 is
-// already linked into the game if this ever needs NAT punch or relay; the cost
-// of TCP is losing those, so a first milestone is direct-IP or port-forward.
+// The Steam path pumps reliable messages on the game thread, reusing the
+// framed TCP send queue, decoder and roster. The thread notes below describe TCP.
 //
 // THE ONE HARD RULE: nothing here may block the game's frame thread.
 //
@@ -50,6 +49,7 @@ struct NetMsg {
     // arrived" is not enough, you need to know whose.
     uint8_t   from;
     uint64_t  received_ms;
+    uint64_t  connection;  // local only, binds a polled HELLO to one connection
     union {
         Hello     hello;
         PeersMsg  peers;
@@ -65,6 +65,7 @@ struct NetMsg {
         // whoever pops the frame. EVERY net_poll caller must pass the frame to
         // net_msg_release when done with it.
         SaveFileMsg savefile;
+        ExpeditionMsg expedition;
         CatDataMsg  catdata;
         InventoryMsg inventory;   // owns up to kInvBuckets buffers
         RunHistMsg   runhist;     // owns its buffer, same contract as catdata
@@ -105,8 +106,10 @@ void net_msg_release(NetMsg& m);
 // --- lifecycle (game thread) ------------------------------------------------
 
 // port is the TCP port; host binds it, client dials <addr>:<port>.
-bool net_host(uint16_t port, bool loopback_only = false);
+bool net_host(uint16_t port, bool loopback_only = false, bool two_players = false);
 bool net_join(const char* addr, uint16_t port);
+bool net_steam_start(bool host, uint64_t friend_id, const char* room_code = nullptr);
+void net_steam_pump();
 void net_shutdown();
 
 NetState    net_state();
@@ -129,6 +132,7 @@ bool net_send(const uint8_t* payload, uint32_t len);
 // Send to one peer. Used where a message is genuinely point to point: WELCOME
 // and REFUSE, and the per-peer PEERS copies.
 bool net_send_peer(uint8_t peer, const uint8_t* payload, uint32_t len);
+bool net_send_expedition(const ExpeditionMsg& m);
 
 // This peer's own id, kHostPeer on the host and kNoPeer on a client until the
 // first PEERS arrives. Peer 0 is always the host.
@@ -136,6 +140,9 @@ uint8_t net_self();
 
 // Members of the session, host included. 0 before the first PEERS.
 uint8_t net_peer_count();
+// One-hop connections only. The last roster can outlive a socket while its
+// sender shuts down. Never use that snapshot alone to authorize a local save.
+bool net_link_active(uint8_t peer);
 
 // This peer's INDEX in the sorted membership list. Differs from its id once
 // anyone has disconnected, and it is the index -- never the id -- that the
@@ -168,7 +175,7 @@ bool net_send_savefile_to(uint8_t peer, const SaveFileMsg& m);
 // Same contract as net_send_savefile, but small: a serialized cat is well under
 // a kilobyte, so this one is cheap enough to send several of in a row.
 bool net_send_catdata(const CatDataMsg& m, uint8_t peer = kNoPeer);
-void net_disconnect_peer(uint8_t peer);
+void net_disconnect_peer(uint8_t peer, uint64_t connection = 0);
 // The run inventory, whole. Same contract again; sent alongside the cats at
 // each map node, and skipped entirely when nothing in it changed.
 bool net_send_inventory(const InventoryMsg& m);
@@ -195,6 +202,8 @@ bool net_send_hello_to(uint8_t peer, const Hello& h);
 bool net_send_action_to(uint8_t peer, const ActionMsg& a);
 bool net_send_control_from(uint8_t to_peer, uint8_t from_peer, const ControlMsg& c);
 bool net_send_enter_node_to(uint8_t peer, const EnterNodeMsg& m);
+// Hosts only. Admit the exact connection whose HELLO was just verified,
+// publish membership first, then enqueue its WELCOME before gameplay frames.
 bool net_send_welcome_to(uint8_t peer, const Welcome& w);
 bool net_send_refuse_to(uint8_t peer, const char* reason);
 

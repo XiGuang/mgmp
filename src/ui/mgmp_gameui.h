@@ -28,6 +28,7 @@ struct GameUiOverlay {
     void*    blocked[kMaxBlockedScenes] = {};
     uint32_t blocked_count = 0;
     bool     open      = false;
+    char spectator_name[40]{}; // scene addresses can be reused by the next screen
 };
 
 struct GameUiClip {
@@ -86,7 +87,7 @@ bool gameui_available();
 // Open a native overlay Scene on top of the current game scenes and block
 // input on underlying scenes until gameui_close() is called.
 bool gameui_open(GameUiOverlay& ov, const char* scene_name,
-                 double sort_depth = 999990.0);
+                 double sort_depth = 999990.0, bool modal = true);
 
 // Close the overlay Scene, mark it for destruction, and restore input on the
 // underlying scenes that were blocked by gameui_open().
@@ -94,6 +95,8 @@ void gameui_close(GameUiOverlay& ov);
 
 // True if ov.open is set and ov.scene is still alive in Director's scene list.
 bool gameui_is_alive(const GameUiOverlay& ov);
+// Includes a scene awaiting native destruction, unlike gameui_is_alive().
+bool gameui_attached(const GameUiOverlay& ov);
 
 // Spawn any SWF clip from swfs/ui.swf (or loaded SWFs) on the overlay scene.
 bool gameui_add_clip(GameUiOverlay& ov, const char* clip_name,
@@ -109,6 +112,12 @@ bool gameui_add_label(GameUiOverlay& ov, const wchar_t* text,
 bool gameui_add_cat(GameUiOverlay& ov, void* cat_data,
                     double x, double y, double scale, int32_t layer,
                     GameUiCat& out);
+// Standalone ItemIcon. No MenuPanel, buttons, tooltip or inventory owner.
+bool gameui_add_equipped_icon(GameUiOverlay& ov,void* cat_data,unsigned slot,
+                              double scale,GameUiClip& out);
+// Game-thread only. Copy the instance-specific tooltip out of a detached
+// resident. Never persist the native string or attach a hoverable game button.
+bool gameui_equipped_tip(void* cat_data,unsigned slot,wchar_t* text,uint32_t capacity);
 
 // Spawn a single AbilityTooltip component on the overlay scene so hovering
 // any MenuPanel/Button icon in the overlay displays native game tooltips.

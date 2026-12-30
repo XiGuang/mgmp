@@ -13,7 +13,8 @@
 #   .\tools\net_test.ps1                            deploy + launch (no rebuild)
 #   .\tools\net_test.ps1 -HostCats 19,20 -ClientCats 21,22   (manual override)
 #   .\tools\net_test.ps1 -Summary                   read the newest log pair
-#   .\tools\net_test.ps1 -Stop                      kill both instances
+#   .\tools\net_test.ps1 -OwnCats -PrepareOnly      prepare two independent-save configs
+#   .\tools\net_test.ps1 -Stop                      stop only these test instances
 #
 # THE CAT SPLIT IS AUTOMATIC by default (net_control = auto): each peer finds
 # the human-brained cats in the battle's own roster and takes half, host first.
@@ -31,21 +32,13 @@ param(
     [switch]$Build,
     [switch]$Stop,
     [switch]$Summary,
+    [switch]$PrepareOnly,
+    [switch]$OwnCats,
     # Stop the client following the host through the map screen, i.e. drive
     # both instances to the same battle by hand. That is how phase 4 was
     # tested, and it is still the way to tell a battle-layer problem from a
     # map-layer one.
     [switch]$NoFollow,
-    # Share the host's save file with the client, and drive the client past its
-    # save-selection screen. Off by default because the two instances share one
-    # save directory, so this is a transfer between two files on the same disk
-    # rather than between two machines -- it exercises the plumbing (publish,
-    # frame, hash, write, redirect, auto-click), not the case where the two
-    # peers really did start from different saves.
-    #
-    # It is non-destructive either way: the client's run is written to
-    # saves\mgmp_coop.sav and the load is redirected there, so neither
-    # instance's steamcampaignNN.sav is written by the mod.
     # Make the CLIENT lag every map node by this many milliseconds, so the host
     # walks into a battle alone and the client turns up late. That is the
     # late-join gap on demand -- the scenario net_join_barrier exists to survive,
@@ -68,7 +61,7 @@ param(
     # Empty = auto: derive the split from the roster. See the header.
     [int[]] $HostCats   = @(),
     [int[]] $ClientCats = @(),
-    [int]   $Port       = 27600,
+    [ValidateRange(1,65535)][int]$Port = 27600,
     [string]$Addr       = '127.0.0.1',
     # Seconds to let the host bind and start listening before the client dials.
     # The client does not retry: a refused connect is fatal to that run.
@@ -94,9 +87,12 @@ function Get-CmakeOutDir {
 }
 
 function Stop-Peers {
-    $p = Get-Process Mewgenics -ErrorAction SilentlyContinue
-    if ($p) { $p | Stop-Process -Force; Write-Host "stopped $($p.Count) instance(s)" -ForegroundColor Yellow }
-    else    { Write-Host 'no instances running' }
+    $expected = @($peers.Values | ForEach-Object { Join-Path $root "$_\mgmp.dll" })
+    foreach ($process in Get-Process -Name Mewgenics -ErrorAction SilentlyContinue) {
+        $module = $process.Modules | Where-Object { $expected -contains $_.FileName }
+        if ($module) { Stop-Process -InputObject $process -Force }
+        else { Write-Warning "Skipping unrelated game process $($process.Id)." }
+    }
 }
 
 # Newest timestamped log for a peer. The plain mgmp_<peer>.log name is a
@@ -199,8 +195,12 @@ if ($HostCats.Count -and $ClientCats.Count -and ($HostCats | Where-Object { $Cli
           'Two players driving one cat desyncs on the first turn it acts.'
 }
 
-Stop-Peers
-Start-Sleep -Seconds 2
+if ($OwnCats -and ($HostCats.Count -or $ClientCats.Count -or $NoFollow -or $NoHalt)) {
+    throw 'OwnCats requires auto control, follow and desync protection.'
+}
+if (-not $PrepareOnly -and (Get-Process -Name Mewgenics -ErrorAction SilentlyContinue)) {
+    throw 'A game is already running. Close it before a local test. No processes were stopped.'
+}
 
 if ($Build) {
     Write-Host '==> configuring (cmake)' -ForegroundColor Cyan
@@ -222,7 +222,7 @@ $outDir = Get-CmakeOutDir
 # with a matching "...and append the key if it was not there", because a line
 # that does not exist cannot be replaced. Against an object none of that is
 # needed: a key that is absent is simply assigned.
-$baseConfig = Get-Content (Join-Path $outDir 'mgmp.json') -Raw
+$baseConfig = Get-Content -LiteralPath (Join-Path $outDir 'mgmp.json') -Raw -Encoding UTF8
 foreach ($peer in 'host', 'client') {
     $dir = Join-Path $root $peers[$peer]
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -240,6 +240,9 @@ foreach ($peer in 'host', 'client') {
     $cfg.net.role = $peer
     $cfg.net.addr = $Addr
     $cfg.net.port = $Port
+    $cfg.net | Add-Member -NotePropertyName 'loopback_only' -NotePropertyValue $true -Force
+    $cfg.net | Add-Member -NotePropertyName 'own_cats' -NotePropertyValue ([bool]$OwnCats) -Force
+    if ($OwnCats) { $cfg.ui.enabled = $true }
     # "auto" is a string and an explicit split is an array of numbers -- the two
     # legal shapes of net.control, which the parser tells apart by type.
     #
@@ -270,14 +273,18 @@ foreach ($peer in 'host', 'client') {
     # Both instances also share ONE save directory: the game resolves it through
     # SDL_GetPrefPath -> SHGetFolderPathW(CSIDL_APPDATA), which no environment
     # variable can redirect.
-    $cfg | ConvertTo-Json -Depth 6 |
-        Set-Content (Join-Path $dir 'mgmp.json') -Encoding UTF8
+    [IO.File]::WriteAllText((Join-Path $dir 'mgmp.json'), ($cfg | ConvertTo-Json -Depth 6),
+                           [Text.UTF8Encoding]::new($false))
     $note = "cats [$cats]"
     if ($delay)    { $note += ", follow delayed ${delay}ms" }
     if ($NoBarrier){ $note += ", JOIN BARRIER OFF" }
     if ($NoHalt)   { $note += ", DESYNC HALT OFF" }
     Write-Host "  $peer -> $note" -ForegroundColor DarkGray
 }
+
+if ($PrepareOnly) { Write-Host 'Prepared both configs. No game started.'; return }
+Write-Warning 'Both instances share AppData. Back up test slots before playing. Steam may only allow one instance.'
+if ($OwnCats) { Write-Warning 'Choose two DIFFERENT test slots on this PC for independent settlement.' }
 
 if ($LateClient -and -not $NoBarrier) {
     Write-Host "==> late-join test: client lags each node by ${LateClient}ms, barrier ON." -ForegroundColor Yellow
@@ -291,12 +298,12 @@ if ($LateClient -and -not $NoBarrier) {
 
 Write-Host "==> launching host (listening on $Port)" -ForegroundColor Cyan
 $hd = Join-Path $root $peers['host']
-Start-Process -FilePath (Join-Path $hd 'mgmp_loader.exe') -WorkingDirectory $hd
+Start-Process -FilePath (Join-Path $hd 'mgmp_loader.exe') -WorkingDirectory $hd -WindowStyle Hidden
 Start-Sleep -Seconds $HostLead
 
 Write-Host "==> launching client (dialling ${Addr}:${Port})" -ForegroundColor Cyan
 $cd = Join-Path $root $peers['client']
-Start-Process -FilePath (Join-Path $cd 'mgmp_loader.exe') -WorkingDirectory $cd
+Start-Process -FilePath (Join-Path $cd 'mgmp_loader.exe') -WorkingDirectory $cd -WindowStyle Hidden
 Start-Sleep -Seconds 10
 
 Write-Host ''
@@ -312,9 +319,13 @@ foreach ($peer in 'host', 'client') {
     } else { Write-Host '  (no log yet)' -ForegroundColor DarkGray }
 }
 
+if ($OwnCats) {
+    Write-Host 'Once both are ready, select a different home on each side, lock two cats each, then launch all four together.'
+    return
+}
 Write-Host @"
 
-Both instances are up. Now:
+Once both instances show Ready:
   1. $(if ($NoFollow) { 'Drive BOTH windows to the same battle by hand (net_follow = 0).' } else { 'Drive the HOST only. The client follows it into every map node it enters,' })
      $(if ($NoFollow) { '' } else { 'and its own map clicks are swallowed -- the host owns the run.' })
   2. Cat split: host [$(if ($HostCats.Count) { $HostCats -join ',' } else { 'auto: first half' })];

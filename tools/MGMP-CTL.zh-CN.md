@@ -1,0 +1,123 @@
+# mgmp_ctl 游戏只读观察与双端模拟
+
+在 Windows x64 上打开 PowerShell，进入解压后的工具目录。加 `--live` 可查询已经启动的诊断版游戏。不加该参数时使用双端模拟。两种模式都不会由命令行工具启动游戏。
+
+## 用一个游戏客户端记录原版选章
+
+1. 退出游戏，将 P57-R1 inspect-lab 包解压到新的可写目录，保留旧目录。若要沿用测试进度，在首次预检前把自己的整个 `mgmp-lab` 复制到新目录，已有同名文件夹时请勿合并或覆盖。新建副本会使用本机 1 号档。详见包内的 `STEAM.zh-CN.md`。
+2. 使用支持的 Steam 版 1.1.21239，登录 Steam，运行 `mgmp_preflight.exe`。确认同时出现 **VERIFIED** 和 **LAB** 后再运行 `mgmp_loader.exe`。在游戏里选 1 号位进入测试住宅。可以先不建房。
+3. 在同一 Windows 登录会话的终端查询。先用 `cats list` 找到本地编号，再把示例的 1 换成实际编号。手动放猫进冒险箱后查看队伍。
+
+```powershell
+.\mgmp_ctl.exe --live status
+.\mgmp_ctl.exe --live --json cats list
+.\mgmp_ctl.exe --live cat inspect 1
+.\mgmp_ctl.exe --live party inspect
+```
+
+4. 在点击出发前开始采样，然后手动完成职业、装备和选章。下面的命令记录 120 条结果，每次读取结束后等待 250 毫秒，通常持续半分钟以上。记录可能含有猫咪编号，分享前请检查内容。
+
+```powershell
+.\mgmp_ctl.exe --live --json --watch 120 route status | Set-Content -Encoding utf8 .\route.jsonl
+Get-Content .\route.jsonl | ForEach-Object { ($_ | ConvertFrom-Json).state } |
+    Select-Object tick_ms, scene, act_active, stage, actual
+```
+
+### 怎样看结果
+
+- `state.source` 为 `game` 表示游戏诊断版，为 `fixture` 表示测试进程。单机时 `stage=off` 只表示合作会话未开启。用 `scene` 看当前优先显示的场景，用 `scenes` 看各场景及其挂起状态。`act_active` 表示采样时有未挂起的原版选章页，采样间隔内的短暂页面可能漏掉。
+- `last_start` 保留本进程最近一次出发回调前后的场景，`sequence` 随回调增加。时间以系统启动后的毫秒数计。回调返回时地图可能尚未载入。合作模式还提供 `act_seen`、`start_callbacks` 和双方约定的 `route`。难度 `preference` 仅代表约定。合作出发包验证后，`actual` 与 `peer_chapter` 才能分别用于核对两端章节。
+- 住宅猫卡在 `data` 中。单机取最近保存的测试副本快照，合作取会话住宅快照。未保存的变化可能尚未反映。最多显示 128 只符合条件的猫，超出时有 `cats_truncated`。属性包括基础、成长、伤病，战斗中的临时效果未计入。单机尚未观察到箱子时没有 `local.ids`，此时空列表无法证明箱子为空。
+- `party inspect` 返回装箱或出发时的猫卡。合作整备期间可查看 `preview_job` 和 `preview_equipment` 等预览字段。每张卡的 `source` 区分住宅存档、装箱、预览和已核验的出发数据。进入战斗后这些字段不会跟踪战场变化。
+
+### 自动化查询
+
+单个观察端可自动发现。多个观察端用 `--live --pid 1234 status` 指定游戏进程。连续采样和交互会话锁定第一次成功读取的进程。`--watch` 支持 1 到 2400 次，省略查询时使用 `status`。`--live --json` 可从标准输入持续读命令，每行返回一条 JSON。指定单条命令或使用 `--batch` 时，查询失败返回 1。
+
+游戏端仅通过本地单向管道发出快照，同一登录会话的其他进程也能读取。诊断版仅在测试副本、原生冒险箱和观察开关同时启用时开放接口。命令行工具在外部筛选数据，无法操作游戏或要求游戏存档。游戏和加载器仍按测试副本的正常流程读写。找不到观察端时会报错，不会切到模拟数据。
+
+## 双端模拟示范
+
+以下命令使用模拟模式。每次运行会创建两个独立的模拟进程，用 127.0.0.1 上的临时端口进行 TCP 联机。工具自行准备两份临时 SQLite 住宅，在正常退出和重置时清理。无需安装游戏或登录 Steam，也无需运行加载器或预检程序。
+
+```powershell
+.\mgmp_ctl.exe --demo
+```
+
+示范会自动装箱、准备、提议、建议、撤回、改选、确认、模拟出发和检查两端地图。看到最后两边都是 `adventure`，`map` 的值相同，且最后一条 `sync check` 返回 `OK`，表示四猫地图已通过核对。
+
+## 手动逐条操作
+
+运行 `.\mgmp_ctl.exe`，看到 `mgmp>` 后逐行输入。所有命令都在同一次会话中执行。
+
+```text
+status
+host cats list
+guest cat inspect 1
+both box add 1 2
+both ready
+host route propose desert hard
+guest route accept 1
+guest launch
+host launch
+both sync check
+host party inspect
+quit
+```
+
+| 输入 | 用途 |
+| --- | --- |
+| `help`、`status` | 查看命令、查看两端的场景和同步情况 |
+| `reset` | 丢弃当前临时会话，开启新的默认双端会话 |
+| `reset mixed` | 仅房主解锁沙漠，双方只能约定小巷普通 |
+| `reset direct` | 双方都只解锁小巷，准备后自动约定小巷普通 |
+| `reset all` | 双方都解锁三个章节。默认配置下仅房主解锁实验室，双方均可选小巷和沙漠 |
+| `host box add 1`、`guest box clear` | 添加本地猫、清空本端冒险箱。两个住宅的本地编号相同，持久身份不同 |
+| `host ready`、`host unready` | 单边准备，在双方都准备好前可撤回 |
+| `host route propose desert hard` | 房主提议。章节有 alley、desert、lab，难度有 normal、hard、crazy、impossible |
+| `guest route suggest alley normal` | 加入方建议其他方案。房主可以重新提议 |
+| `host route withdraw` | 撤回提议，下一次提议会产生新的轮次 |
+| `guest route accept 2` | 只接受第 2 轮提议。自动化脚本建议总是传轮次，省略轮次表示接受当前提议 |
+| `guest route cancel` | 取消本次出发，双方中止。使用 reset 开始新会话 |
+| `both launch` | 生成约定章节的双猫临时地图。也可分两次分别出发 |
+| `both launch alley` | 强制模拟原版实际进入小巷，用于验证章节偏离时的保护 |
+| `guest disconnect` | 模拟加入方断线 |
+| `both sync check` | 检查网络、名单、轮次和装箱状态。合队完成后还会核对四猫身份、实际文件哈希与出发哈希 |
+| `both party inspect` | 从双方视角查询已入箱或带出的猫及其装备 |
+| `quit` | 结束当前会话。标准输入结束也会退出 |
+
+## 自动化回放
+
+```powershell
+Get-Content .\scenarios\route.txt | .\mgmp_ctl.exe --json --batch
+$LASTEXITCODE
+Get-Content .\scenarios\wrong-chapter.txt | .\mgmp_ctl.exe --json --batch
+$LASTEXITCODE
+```
+
+第一组应返回 0。第二组故意让双方进入相同的错误章节，应返回 1，末条结果的两端都应为 `aborted` 且 `original_unchanged` 为 true。这一项比较的是模拟住宅与启动时的原始字节。
+
+- `--json` 每个有效输入行输出一行 JSON，支持普通命令行或 `{"id":"case-7","command":"status"}`。忽略空行和以 # 开头的注释。一次发送一条并读取回复，避免写满管道。
+- `--batch` 在第一条失败命令处停止并返回 1。交互模式允许出错后继续，需检查每条的 `ok`。正常取消和主动断开可以返回 `ok=true` 且 `synced=false`。
+- `host` 和 `guest` 分别报告 `stage`、`local`、`remote`、`route`、`actual`。通过 `data` 读取猫卡。身份相同的猫才可比较，跨端优先使用 `identity`。属性数组依次为力量、敏捷、体质、智力、速度、魅力、幸运。装备数组依次为头部、脸部、颈部、武器、饰品。
+- `synced=true` 表示双方对当前进度的记录相符。先出发的一端处于 `launching`，另一端仍为 `prep` 时可以同步。判定合队成功还须检查双方均为 `adventure`。
+- 联机握手、TCP 传输、选路协商、出发包验证、SQLite 合队和载入回执使用项目逻辑。游戏选档、职业、装备和地图生成由测试数据模拟。职业与装备使用固定样本，难度只检查双方约定。工具在四猫地图停止，无法操作实际游戏、Steam、战斗或返程。
+
+## 从源码构建
+
+在仓库根目录执行下列命令。示例场景位于 `tools/scenarios`。正式游戏 DLL 不包含命令控制接口。
+
+```powershell
+cmake -S . -B build -DMGMP_BUILD_TESTS=ON
+cmake --build build --config Release --target mgmp_ctl
+.\build\Release\mgmp_ctl.exe --demo
+ctest --test-dir build -C Release -R test_mgmp_ctl --output-on-failure
+```
+
+诊断 DLL 使用单独的构建目录。测试包的 `mgmp.json` 中 `debug.test_copy`、`debug.live_inspect`、`net.own_cats`、`net.native_box` 和 `ui.enabled` 均设为 true。默认构建关闭观察端。
+
+```powershell
+cmake -S . -B build_inspect -A x64 -DMGMP_LIVE_INSPECT=ON -DMGMP_BUILD_TESTS=ON
+cmake --build build_inspect --config Release --target mgmp mgmp_ctl mgmp_preflight mgmp_loader test_ctl_observer
+ctest --test-dir build_inspect -C Release -R test_ctl_live --output-on-failure
+```

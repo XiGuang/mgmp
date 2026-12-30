@@ -1,0 +1,247 @@
+// Lab-only observer. No commands cross into the game. A reader receives
+// one frame on an outbound-only, per-logon pipe and closes its handle.
+#include "mgmp_inspect.h"
+#include "mgmp_inspect_json.h"
+#include "mgmp_inspect_wire.h"
+#include "mgmp_config.h"
+#include "mgmp_leave.h"
+#include "mgmp_net.h"
+#include "mgmp_session.h"
+#include "mgmp_savefile.h"
+#include "mgmp_log.h"
+#include <windows.h>
+#include <sddl.h>
+#include <algorithm>
+
+namespace mgmp::inspect {
+namespace {
+using namespace expedition;
+bool enabled() {return config().test_copy && config().live_inspect && config().net_native_box;}
+struct Edge {
+    ULONGLONG tick=0;
+    std::vector<Scene> observed;
+};
+Edge before_start,after_start;
+unsigned starts=0;
+Json visible(const std::vector<Scene>& observations) {
+    auto result=Json::array();
+    for (const auto& s:observations)
+        result.push_back({{"name",s.name},{"suspended",s.suspended}});
+    return result;
+}
+
+const char* stage_name(Stage s) {
+    switch (s) {
+        case Stage::Off: return "off";
+        case Stage::Picking: return "picking";
+        case Stage::Locked: return "locked";
+        case Stage::Staging: return "staging";
+        case Stage::House: return "house";
+        case Stage::Local: return "home";
+        case Stage::Prep: return route_view().active()?"route":"prep";
+        case Stage::Loading: return "loading";
+        case Stage::Adventure: return "adventure";
+        case Stage::Prepared: return "prepared";
+        case Stage::Confirming: return "confirming";
+        case Stage::Review: return "review";
+        case Stage::Applied: return "applied";
+        case Stage::Aborted: return "aborted";
+    }
+    return "unknown";
+}
+
+const char* prep_name(PrepStage stage) {
+    switch (stage) {
+        case PrepStage::ActSelection: return "ActSelection";
+        case PrepStage::StorageItems: return "StorageItems";
+        case PrepStage::ClassChooser: return "ClassChooser";
+        default: return "";
+    }
+}
+
+void residence(Json& out,bool solo) {
+    // Only committed in-memory snapshots. Never force a save, WAL flush,
+    // native selector update or slot selection to answer a query.
+    Home saved;
+    const Home* home=&trip().home();
+    if (solo) {
+        const auto* bytes=inspect_solo_home();
+        if (!bytes || read_home(*bytes,saved,true)) return;
+        home=&saved;
+        out["home_source"]="last_lab_save";
+    } else out["home_source"]="session_home";
+    out["day"]=home->day;
+    auto& cats=out["cats"]=Json::array();
+    for (auto& c:home->cats) {
+        if (cats.size()==128) {out["cats_truncated"]=true;break;}
+        cats.push_back(cat_details(c.cat));
+    }
+    if (!solo) return;
+    uint64_t ids[4]{};
+    size_t count=0;
+    if (!inspect_solo_box(ids,count)) return;
+    auto& local=out["local"]["ids"]=Json::array();
+    for (size_t i=0;i<count;++i) {
+        local.push_back(ids[i]);
+        Json row={{"id",ids[i]},{"unavailable",true}};
+        for (auto& c:home->cats) if (c.cat.key==ids[i]) row=cat_details(c.cat);
+        row["owner"]="solo";
+        row["source"]="last_lab_save";
+        out["party"].push_back(std::move(row));
+    }
+}
+void party(Json& out) {
+    const auto& b=box();
+    out["local"]=side(b.local());
+    out["remote"]=side(b.remote());
+    for (bool remote:{false,true}) {
+        const bool guest=trip().guest()!=remote;
+        const auto& preview=b.equipment(remote);
+        for (int i=0;i<2;++i) {
+            const auto& c=b.display_cat(remote,i);
+            if (!c.key) continue;
+            Json row=cat_details(c);
+            row["owner"]=guest?"guest":"host";
+            row["source"]=b.packed(remote)?"verified_launch":b.has_visual(remote,i)?"preview":"boxed";
+            if (!b.packed(remote) && preview.count==2 && preview.cats[i].cat_id==int64_t(c.key)) {
+                row["preview_stage"]=prep_name(PrepStage(preview.stage));
+                row["preview_job"]=preview.cats[i].cat_class;
+                row["preview_equipment"]=preview.cats[i].eq_summary;
+            }
+            out["party"].push_back(std::move(row));
+        }
+        if (b.packed(remote)) out[remote?"peer_chapter":"actual"]=b.kits()[guest].route;
+    }
+}
+Json snapshot() {
+    const auto& t=trip();
+    const auto d=last_departure();
+    Json out={{"schema",version},{"build",kBuildLabel},{"pid",GetCurrentProcessId()},
+              {"tick_ms",GetTickCount64()},{"stage",stage_name(t.stage())},
+              {"role",net_role()==NetRole::Host?"host":net_role()==NetRole::Client?"guest":"solo"},
+              {"connected",session_ready()},{"switching",savefile_switching()},
+              {"scene","unknown"},{"scenes",Json::array()},{"party",Json::array()},
+              {"home_source","unavailable"},{"route",vote_json(d.vote)},
+              {"last_preview",prep_name(d.last)},{"start_callbacks",d.callbacks},
+              {"act_seen",d.saw_act},{"act_active",false}};
+#ifdef MGMP_SESSION_TEST
+    out["source"]="fixture";
+#else
+    out["source"]="game";
+#endif
+    if (before_start.tick) {
+        out["last_start"]={{"sequence",starts},{"before_ms",before_start.tick},
+                           {"before",visible(before_start.observed)}};
+        if (after_start.tick) {
+            out["last_start"]["after_ms"]=after_start.tick;
+            out["last_start"]["after"]=visible(after_start.observed);
+        }
+    }
+    const auto attached=scenes();
+    out["scenes"]=visible(attached);
+    bool house=false;
+    for (const char* name:{"PauseMenu","Inventory","ActSelection","StorageItems","ClassChooser",
+                           "WorldEvent","Shop","NPCOffice","Battle","Map","House",
+                           "SaveSelectionScreen","MainMenu"}) {
+        if (std::none_of(attached.begin(),attached.end(),[=](const Scene& s){
+            return !s.suspended && s.name==name;
+        })) continue;
+        if (out["scene"]=="unknown") out["scene"]=name;
+        if (!strcmp(name,"ActSelection")) out["act_active"]=true;
+        if (!strcmp(name,"House")) house=true;
+    }
+    if (house && !savefile_switching() && (t.stage()==Stage::Off || t.stage()==Stage::Local))
+        residence(out,t.stage()==Stage::Off);
+    if (t.stage()!=Stage::Off && session_native_box()) party(out);
+    if (t.launch_hash()) out["launch_hash"]=std::to_string(t.launch_hash());
+    return out;
+}
+
+// Restrict reads to the interactive logon. Deny remote access, never adopt
+// an existing pipe and never fall back to a default descriptor on failure.
+HANDLE create_pipe() {
+    HANDLE token=nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)) return INVALID_HANDLE_VALUE;
+    alignas(TOKEN_GROUPS) BYTE storage[sizeof(TOKEN_GROUPS)+SECURITY_MAX_SID_SIZE+64]{};
+    DWORD n=0;
+    const bool ok=GetTokenInformation(token,TokenLogonSid,storage,sizeof(storage),&n)!=FALSE;
+    CloseHandle(token);
+    auto* groups=reinterpret_cast<const TOKEN_GROUPS*>(storage);
+    LPWSTR sid=nullptr;
+    if (!ok || groups->GroupCount!=1 || !ConvertSidToStringSidW(groups->Groups[0].Sid,&sid))
+        return INVALID_HANDLE_VALUE;
+    auto dacl=std::wstring(L"D:P(A;;GR;;;")+sid+L")";
+    LocalFree(sid);
+    PSECURITY_DESCRIPTOR desc=nullptr;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(dacl.c_str(),SDDL_REVISION_1,&desc,nullptr))
+        return INVALID_HANDLE_VALUE;
+    SECURITY_ATTRIBUTES sa{sizeof(sa),desc,FALSE};
+    HANDLE pipe=CreateNamedPipeW(pipe_name(GetCurrentProcessId()).c_str(),
+        PIPE_ACCESS_OUTBOUND|FILE_FLAG_FIRST_PIPE_INSTANCE,
+        PIPE_TYPE_MESSAGE|PIPE_READMODE_MESSAGE|PIPE_NOWAIT|PIPE_REJECT_REMOTE_CLIENTS,
+        1,max_bytes,0,0,&sa);
+    LocalFree(desc);
+    return pipe;
+}
+
+struct Publisher {
+    HANDLE pipe=INVALID_HANDLE_VALUE;
+    ULONGLONG next=0,sent=0;
+    ~Publisher() { if (pipe!=INVALID_HANDLE_VALUE) CloseHandle(pipe); }
+    void poll() {
+        const auto now=GetTickCount64();
+        if (now<next) return;
+        next=now+15;
+        if (pipe==INVALID_HANDLE_VALUE) {
+            pipe=create_pipe();
+            if (pipe==INVALID_HANDLE_VALUE) {
+                log_line("INSPECT","local read-only pipe unavailable, code=%lu",GetLastError());
+                next=now+10000;
+                return;
+            }
+            log_line("INSPECT","read-only lab observer pid=%lu",GetCurrentProcessId());
+        }
+        // In NOWAIT mode the first successful call starts listening. A
+        // connected reader is reported as ERROR_PIPE_CONNECTED on polls.
+        if (ConnectNamedPipe(pipe,nullptr)) return;
+        const auto err=GetLastError();
+        if (err==ERROR_PIPE_LISTENING) return;
+        if (err==ERROR_NO_DATA || (sent && now-sent>2000)) {
+            DisconnectNamedPipe(pipe);
+            sent=0;
+            return;
+        }
+        if (err!=ERROR_PIPE_CONNECTED || sent) return;
+        auto data=snapshot().dump(-1,' ',false,Json::error_handler_t::replace);
+        if (data.size()>max_bytes) data=R"({"error":"snapshot exceeds size limit"})";
+        DWORD written=0;
+        if (!WriteFile(pipe,data.data(),DWORD(data.size()),&written,nullptr) || written!=data.size()) {
+            DisconnectNamedPipe(pipe);
+            return;
+        }
+        sent=now;
+        next=now+100;
+    }
+};
+}
+// Retain only copied names and flags. This also works in solo lab play,
+// where the cooperative departure trace deliberately stays inactive.
+void start_edge(bool before) noexcept {
+    if (!enabled()) return;
+    if (before) { ++starts; before_start={}; after_start={}; }
+    try {
+        Edge current{GetTickCount64(),scenes()};
+        (before?before_start:after_start)=std::move(current);
+    } catch (...) {} // diagnostic failure must never alter the native callback
+}
+void tick() noexcept {
+    if (!enabled()) return;
+    static Publisher publisher;
+    try { publisher.poll(); }
+    catch (...) {
+        publisher.next=GetTickCount64()+10000;
+        if (publisher.pipe!=INVALID_HANDLE_VALUE) DisconnectNamedPipe(publisher.pipe);
+        publisher.sent=0;
+    }
+}
+} // namespace mgmp::inspect

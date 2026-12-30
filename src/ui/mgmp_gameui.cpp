@@ -340,7 +340,7 @@ bool gameui_available() {
     return ensure_resolved() && get_live_director() != nullptr;
 }
 
-bool gameui_open(GameUiOverlay& ov, const char* scene_name, double sort_depth) {
+bool gameui_open(GameUiOverlay& ov, const char* scene_name, double sort_depth, bool modal) {
     gameui_close(ov);
     if (!ensure_resolved()) return false;
 
@@ -388,6 +388,15 @@ bool gameui_open(GameUiOverlay& ov, const char* scene_name, double sort_depth) {
         mem_write((uint8_t*)cam_tr + kTransform_Pos, pos, sizeof(pos));
     }
 
+    if (!modal) {
+        // A spectator scene has visuals only. Never block the real local
+        // house/chooser or leave a restoration list for somebody else's scene.
+        uint8_t blocked=1;
+        mem_write((uint8_t*)scene+kScene_ControlsPrevented,&blocked,1);
+        ov={};ov.director=director;ov.scene=scene;ov.camera=cam;ov.open=true;
+        if (scene_name) strncpy_s(ov.spectator_name,scene_name,_TRUNCATE);
+        return true;
+    }
     // Block controls on underlying scenes (skipping Director::shared and our own).
     ov.blocked_count = 0;
     void* shared_scene = nullptr;
@@ -423,6 +432,17 @@ bool gameui_open(GameUiOverlay& ov, const char* scene_name, double sort_depth) {
     return true;
 }
 
+static bool overlay_attached(const GameUiOverlay& ov, bool keep_uncertain) {
+    if (!ov.scene || !ov.director || get_live_director()!=ov.director ||
+        !scene_is_in_director(ov.director,ov.scene)) return false;
+    if (!ov.spectator_name[0]) return true;
+    char actual[64]{};
+    // A new chooser/transition can reuse the old overlay's allocation.
+    if (!mem_read_std_string(static_cast<const uint8_t*>(ov.scene)+kScene_Name,actual,sizeof(actual)))
+        return keep_uncertain;
+    return !strcmp(actual,ov.spectator_name);
+}
+
 void gameui_close(GameUiOverlay& ov) {
     if (!ov.open) return;
 
@@ -436,7 +456,7 @@ void gameui_close(GameUiOverlay& ov) {
             mem_write((uint8_t*)s + kScene_ControlsPrevented, &zero, 1);
         }
         // Mark our overlay scene for native teardown.
-        if (ov.scene && scene_is_in_director(director, ov.scene)) {
+        if (overlay_attached(ov,false)) {
             uint8_t one = 1;
             mem_write((uint8_t*)ov.scene + kScene_Destroying, &one, 1);
         }
@@ -449,11 +469,13 @@ void gameui_close(GameUiOverlay& ov) {
     ov.open          = false;
 }
 
+bool gameui_attached(const GameUiOverlay& ov) {
+    // Uncertain ownership keeps backing data alive but grants no write access.
+    return overlay_attached(ov,true);
+}
+
 bool gameui_is_alive(const GameUiOverlay& ov) {
-    if (!ov.open || !ov.scene || !ov.director) return false;
-    void* director = get_live_director();
-    if (!director || director != ov.director) return false;
-    if (!scene_is_in_director(director, ov.scene)) return false;
+    if (!ov.open || !overlay_attached(ov,false)) return false;
     uint8_t destroying = 0;
     if (mem_read((const uint8_t*)ov.scene + kScene_Destroying, &destroying, 1) && destroying)
         return false;
@@ -493,6 +515,7 @@ bool gameui_add_label(GameUiOverlay& ov, const wchar_t* text,
     GameUiClip clip{};
     if (!gameui_add_clip(ov, "HouseNametag", x, y, scale, scale, layer, 1.0, clip))
         return false;
+    gameui_goto_frame(clip.renderer,nullptr,0);
 
     void* tb = seh_find_child(clip.renderer, "catname");
     if (tb) {
@@ -976,6 +999,57 @@ bool populate_item_slot(void* btn, void* spawndb, uint8_t* equip) {
 }
 
 } // namespace
+
+static uint8_t* equipped_item(void* cat_data,unsigned slot) {
+    if (!cat_data || slot>=kCatData_EquipmentSlots) return nullptr;
+    auto* equip=static_cast<uint8_t*>(cat_data)+kCatData_Equipment+slot*kEquipment_Size;
+    int64_t uid=-1;
+    char name[96]{};
+    if (!mem_read(equip+kEquipment_Uid,&uid,sizeof(uid)) || uid==-1 ||
+        !gameui_read_string(equip+kEquipment_Name,name,sizeof(name)) || !*name) return nullptr;
+    return equip;
+}
+
+bool gameui_equipped_tip(void* cat_data,unsigned slot,wchar_t* text,uint32_t capacity) {
+    if (!text || !capacity) return false;
+    text[0]=0;
+    if (!g_fn.item_tooltip || !g_fn.wstr_dtor) return false;
+    auto* db=get_live_spawndb();
+    auto* equip=equipped_item(cat_data,slot);
+    if (!db || !equip) return false;
+    // Match populate_item_slot's ABI, but the game never takes ownership of
+    // this result. Only destroy a successfully constructed return value.
+    GameStr tip{};
+    if (!init_game_wstr(tip,L"")) return false;
+    __try {
+        g_fn.item_tooltip(db,tip.raw,equip);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {return false;}
+    uint64_t length=0;
+    memcpy(&length,tip.raw+16,sizeof(length));
+    const bool ok=length && length<capacity && gameui_read_wstring(tip.raw,text,capacity) &&
+                  wcslen(text)==length;
+    destroy_game_wstr(tip.raw);
+    if (!ok) text[0]=0;
+    return ok;
+}
+
+bool gameui_add_equipped_icon(GameUiOverlay& ov,void* cat_data,unsigned slot,
+                              double scale,GameUiClip& out) {
+    out={};
+    if (!g_fn.setup_item_icon) return false;
+    auto* db=get_live_spawndb();
+    auto* equip=equipped_item(cat_data,slot);
+    if (!db || !equip) return false;
+    GameUiClip icon{};
+    if (!gameui_add_clip(ov,"ItemIcon",-4096,-4096,scale,scale,32,1.,icon)) return false;
+    gameui_goto_frame(icon.renderer,nullptr,0);
+    void* item=seh_find_child(icon.renderer,"item");
+    if (!item) return false;
+    __try {g_fn.setup_item_icon(db,equip+kEquipment_Name,equip,item);}
+    __except (EXCEPTION_EXECUTE_HANDLER) {return false;}
+    out=icon;
+    return true;
+}
 
 void* gameui_add_ability_tooltip(GameUiOverlay& ov) {
     if (!gameui_is_alive(ov) || !ensure_resolved() || !g_fn.combat_bar_ok)

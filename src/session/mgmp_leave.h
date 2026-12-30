@@ -66,7 +66,7 @@ namespace mgmp {
 struct HostLeftMsg;
 
 void leave_init();
-void leave_shutdown();
+void leave_shutdown(bool reached_menu=false);
 void leave_set_base(uintptr_t base);
 
 // Every frame, from the session's Ready tick. Polls the scene list on a divisor
@@ -96,6 +96,7 @@ void leave_on_button_update(void* button);
 // Deliberately not role-gated. It is a test of a local mechanism, and refusing
 // it on a host would remove the one machine a developer is usually sitting at.
 void leave_request_local();
+bool leave_sidebar_seen();
 
 // PANEL: one line of live state -- armed or not, where this peer thinks it is,
 // how many presses are left and whether the cooldown is holding one off.
@@ -115,6 +116,8 @@ bool leave_in_run();
 // Reuse the scene reader to query whether a non-dying scene with `name` is
 // currently loaded, optionally returning its Scene* and suspended flag.
 bool leave_scene_attached(const char* name);
+bool leave_map_inventory_safe();
+bool leave_map_equipment_open();
 bool leave_find_scene(const char* name,
                       const void** out_scene = nullptr,
                       bool* out_suspended = nullptr);

@@ -1,12 +1,14 @@
 // mgmp_net.cpp -- Winsock TCP transport. See mgmp_net.h for the design rule.
 
 #include "mgmp_net.h"
+#include "mgmp_steam.h"
 #include "mgmp_log.h"
 
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <cstdio>
+#include <deque>
 #include <vector>
 
 #pragma comment(lib, "ws2_32.lib")
@@ -21,6 +23,9 @@ namespace {
 // A House checkpoint can be followed by one record per live cat before
 // the game thread finishes reloading.
 constexpr uint32_t kQueueCap = kMaxHouseCats + 256;
+// SAVEFILE and a few other messages own variable-size buffers. Bound their
+// aggregate wire size independently of the number of small input messages.
+constexpr uint32_t kMaxQueuedBytes = 4u * kMaxSaveBytes;
 
 // A save can use the entire SAVEFILE limit plus its header and envelope.
 constexpr uint32_t kMaxFrame = kMaxSaveBytes + 256;
@@ -38,11 +43,33 @@ static_assert(kMaxFrame <= kMaxPayload, "frame cap must fit the protocol cap");
 // that link rather than growing memory unboundedly or blocking other peers.
 constexpr size_t kMaxSendQueueBytes = 8u << 20;
 
+// Steam accepts a send before the other game has queued it. Cover CONTROL,
+// ACTION and HASH together, in one ordered sequence per direction per Steam
+// connection. Two identical casts are distinct. Replaying a lost receipt
+// never repeats either cast. The outer Steam wire checks both session epochs.
+constexpr uint8_t kBattleData = 0xfc, kBattleReceipt = 0xfd;
+constexpr size_t kBattleWindow = 128;
+constexpr uint32_t kBattlePrefix = 5; // tag + little-endian sequence
+bool battle_frame(uint8_t type) {
+    return type==MSG_CONTROL || type==MSG_ACTION || type==MSG_HASH;
+}
+struct BattleDelivery {
+    uint32_t sent=0, confirmed=0, received=0;
+    uint64_t last_progress=0, last_retry=0;
+    bool receipt_due=false;
+    std::deque<std::vector<uint8_t>> unconfirmed;
+};
+
 struct Link {
+    bool          steam_link = false;
     SOCKET        sock   = INVALID_SOCKET;
     HANDLE        thread = nullptr;
     uint8_t       id     = kNoPeer;
     volatile LONG live   = 0;
+    volatile LONG admitted = 0;  // host side: pending 0, accepted 1, refused -1
+    volatile LONG hello_seen = 0;
+    uint64_t      connection = 0;
+    ULONGLONG     connected_at = 0;
 
     CRITICAL_SECTION     send_cs{};
     bool                 send_cs_ready = false;
@@ -50,6 +77,7 @@ struct Link {
     HANDLE               send_thread   = nullptr;
     volatile LONG        send_stop     = 0;
     std::vector<uint8_t> send_buf;
+    BattleDelivery battle; // outbound state protected by send_cs
 };
 
 struct State {
@@ -57,6 +85,9 @@ struct State {
     volatile LONG state = (LONG)NetState::Idle;
 
     SOCKET   listener = INVALID_SOCKET;
+    uint8_t  player_limit = kMaxPeers;
+    uint64_t next_connection = 0;
+    uint64_t hello_connection[kMaxPeers]{};
 
     Link     links[kMaxPeers];
     uint8_t  self     = kNoPeer;     // our own peer id; kHostPeer on the host
@@ -72,6 +103,7 @@ struct State {
     bool     cs_ready = false;
 
     NetMsg   queue[kQueueCap];
+    uint32_t wire_bytes[kQueueCap]{}, queued_bytes = 0;
     uint32_t head = 0, count = 0;
 
     // Membership, host-side. Rebroadcast to everyone whenever it changes.
@@ -85,6 +117,38 @@ struct State {
 };
 
 State g;
+
+bool admitted(Link& link) { return InterlockedCompareExchange(&link.admitted,0,0) == 1; }
+
+void begin_connection(Link& link) {
+    link.connection = ++g.next_connection;
+    link.connected_at = GetTickCount64();
+    InterlockedExchange(&link.hello_seen, 0);
+    InterlockedExchange(&link.admitted, g.role == NetRole::Host ? 0 : 1);
+}
+
+// A transport connection is not a seat in the game. Before the session has
+// checked the build, resources and game mode, only negotiation may pass.
+bool may_receive(Link& link, uint8_t type) {
+    if (g.role == NetRole::Client) return true;
+    // Reject host-authored state at the transport boundary, including while
+    // playing. Choices, drag moves, furniture, phase ACKs and draft picks
+    // really do travel from a guest, even in a host-authoritative campaign.
+    switch (type) {
+        case MSG_PEERS: case MSG_SAVEFILE: case MSG_WELCOME: case MSG_HOSTLEFT:
+        case MSG_ENTERNODE: case MSG_CATDATA: case MSG_INVENTORY: case MSG_RUNHIST:
+        case MSG_HOUSE_BASELINE: case MSG_HOUSE_POSE: case MSG_HOUSE_PREP:
+        case MSG_HOUSE_GRAB_RESP: case MSG_HOUSE_DROP_RESP:
+        case MSG_HOUSE_INTERSTITIALS: case MSG_DRAFT_STATE: return false;
+        default: break;
+    }
+    if (type == MSG_HELLO) return InterlockedExchange(&link.hello_seen,1) == 0;
+    return type == MSG_REFUSE || admitted(link);
+}
+
+bool may_send(Link& link, uint8_t type) {
+    return admitted(link) || type == MSG_HELLO || type == MSG_REFUSE;
+}
 
 void set_state(NetState s) { InterlockedExchange(&g.state, (LONG)s); }
 
@@ -117,8 +181,9 @@ bool same_house_stream(const NetMsg& queued, const NetMsg& incoming) {
            a.capture_id == b.capture_id;
 }
 
-void queue_push(const NetMsg& m) {
+bool queue_push(const NetMsg& m, uint32_t bytes = 0) {
     EnterCriticalSection(&g.cs);
+    g.stats.bytes_received += bytes;
     if (replaceable_house_sample(m.type)) {
         // Keep motion on its original side of reliable control messages.
         for (uint32_t i = g.count; i > 0; --i) {
@@ -131,10 +196,10 @@ void queue_push(const NetMsg& m) {
             ++g.stats.received;
             ++g.stats.house_samples_coalesced;
             LeaveCriticalSection(&g.cs);
-            return;
+            return true;
         }
     }
-    if (g.count >= kQueueCap) {
+    if (g.count >= kQueueCap || bytes > kMaxQueuedBytes - g.queued_bytes) {
         // Drop the newest rather than the oldest. Losing the oldest would
         // reorder the action stream, and an out-of-order ACTION is a desync;
         // a dropped one is at least detectable as a stall at the turn barrier.
@@ -145,19 +210,22 @@ void queue_push(const NetMsg& m) {
         // nothing to say so.
         NetMsg dead = m;
         net_msg_release(dead);
-        return;
+        return false;
     }
-    g.queue[(g.head + g.count) % kQueueCap] = m;
+    const auto tail = (g.head + g.count) % kQueueCap;
+    g.queue[tail] = m;
+    g.wire_bytes[tail] = bytes;
+    g.queued_bytes += bytes;
     ++g.count;
     ++g.stats.received;
     LeaveCriticalSection(&g.cs);
+    return true;
 }
 
 // --- link table -------------------------------------------------------------
 //
-// Guarded by link_cs. Held only around table reads and writes, never across a
-// send or a recv: a slow peer must not be able to stall the accept thread or
-// another peer's relay.
+// Live flags are published atomically. Membership snapshots and admission
+// decisions are serialized with g.cs. Only the sender touches blocking send().
 
 int link_slot_of(uint8_t peer) {
     for (int i = 0; i < kMaxPeers; ++i)
@@ -189,14 +257,23 @@ const char* wsa_err_name(int e) {
 }
 
 // Read exactly n bytes, or fail. Returns false on close/error/stop.
-bool recv_exact(SOCKET s, uint8_t* p, uint32_t n, char* reason, size_t reason_cap) {
+bool recv_exact(Link& link, uint8_t* p, uint32_t n, char* reason, size_t reason_cap) {
     uint32_t got = 0;
     while (got < n) {
-        if (InterlockedCompareExchange(&g.stop, 0, 0)) {
+        if (InterlockedCompareExchange(&g.stop, 0, 0) ||
+            InterlockedCompareExchange(&link.send_stop, 0, 0)) {
             if (reason) _snprintf_s(reason, reason_cap, _TRUNCATE, "local shutdown");
             return false;
         }
-        int r = recv(s, (char*)(p + got), (int)(n - got), 0);
+        // On Winsock shutdown(SD_BOTH) need not wake a pending synchronous
+        // recv. A bounded readiness wait also handles a stalled partial frame.
+        fd_set readable;
+        FD_ZERO(&readable);
+        FD_SET(link.sock,&readable);
+        timeval limit{0,100000};
+        const int ready = select(0,&readable,nullptr,nullptr,&limit);
+        if (!ready) continue;
+        int r = ready < 0 ? SOCKET_ERROR : recv(link.sock, (char*)(p + got), (int)(n - got), 0);
         if (r == 0) {
             if (reason) _snprintf_s(reason, reason_cap, _TRUNCATE, "peer closed connection cleanly (EOF)");
             return false;
@@ -231,6 +308,7 @@ bool decode_into(const uint8_t* buf, uint32_t len, NetMsg& m) {
         case MSG_ENTERNODE: return dec_enter_node(r, m.enter_node);
         case MSG_CHOICE:    return dec_choice(r, m.choice);
         case MSG_SAVEFILE: return dec_savefile(r, m.savefile);
+        case MSG_EXPEDITION: return dec_expedition(r, m.expedition);
         case MSG_CATDATA:  return dec_catdata(r, m.catdata);
         case MSG_INVENTORY: return dec_inventory(r, m.inventory);
         case MSG_RUNHIST:   return dec_runhist(r, m.runhist);
@@ -263,7 +341,12 @@ bool decode_into(const uint8_t* buf, uint32_t len, NetMsg& m) {
         case MSG_SCREEN_PING: return dec_screen_ping(r, m.screen_ping);
         case MSG_DRAFT_PICK:  return dec_draft_pick(r, m.draft_pick);
         case MSG_DRAFT_STATE: return dec_draft_state(r, m.draft_state);
-        case MSG_PEERS:   return dec_peers(r, m.peers);
+        case MSG_PEERS:
+            // Only client-bound rosters travel on the wire. A host's
+            // single-seat roster is enqueued locally in host_publish_roster.
+            return dec_peers(r, m.peers) && m.peers.count >= 2 &&
+                   m.peers.ids[0] == kHostPeer && m.peers.you != kHostPeer &&
+                   m.peers.ids[m.peers.count - 1] < kMaxPeers;
         case MSG_HALT:    return dec_halt(r, m.halt);
         case MSG_REFUSE:  r.str(m.refuse, sizeof(m.refuse)); return r.ok;
         case MSG_PING:    return true;
@@ -296,17 +379,27 @@ bool send_framed_link(Link& l, uint8_t from, const uint8_t* payload, uint32_t le
     if (len == 0 || !l.send_cs_ready) return false;
     if (!InterlockedCompareExchange(&l.live, 0, 0)) return false;
 
-    const uint32_t n = len + kEnvelopeBytes;
-    const size_t total = 4u + (size_t)kEnvelopeBytes + (size_t)len;
+    const bool tracked = l.steam_link && battle_frame(*payload);
+    const uint32_t n = len + kEnvelopeBytes + (tracked ? kBattlePrefix : 0);
+    const size_t total = 4u + size_t(n);
 
     EnterCriticalSection(&l.send_cs);
-    if (!InterlockedCompareExchange(&l.live, 0, 0) ||
+    if (!InterlockedCompareExchange(&l.live, 0, 0) || !may_send(l, *payload) ||
         InterlockedCompareExchange(&l.send_stop, 0, 0) ||
-        l.sock == INVALID_SOCKET) {
+        (!l.steam_link && l.sock == INVALID_SOCKET)) {
         LeaveCriticalSection(&l.send_cs);
         return false;
     }
+    auto& delivery=l.battle;
+    if (tracked && (len>256 || delivery.unconfirmed.size()>=kBattleWindow ||
+                    delivery.sent==UINT32_MAX)) {
+        InterlockedExchange(&l.send_stop,1);
+        LeaveCriticalSection(&l.send_cs);
+        log_line("NET","Steam battle delivery window exhausted");
+        return false;
+    }
     if (l.send_buf.size() + total > kMaxSendQueueBytes) {
+        InterlockedExchange(&l.send_stop, 1);
         SOCKET s = l.sock;
         LeaveCriticalSection(&l.send_cs);
         log_line("NET", "!! send queue overflow (>%u B) for peer %u -- closing",
@@ -319,7 +412,19 @@ bool send_framed_link(Link& l, uint8_t from, const uint8_t* payload, uint32_t le
     uint8_t* dst = l.send_buf.data() + old;
     std::memcpy(dst, &n, 4);
     dst[4] = from;
-    std::memcpy(dst + 4 + kEnvelopeBytes, payload, len);
+    auto* body=dst+4+kEnvelopeBytes;
+    if (tracked) {
+        ++delivery.sent;
+        body[0]=kBattleData;
+        std::memcpy(body+1,&delivery.sent,4);
+        body+=kBattlePrefix;
+    }
+    std::memcpy(body,payload,len);
+    if (tracked) {
+        if (delivery.unconfirmed.empty())
+            delivery.last_progress=delivery.last_retry=GetTickCount64();
+        delivery.unconfirmed.emplace_back(dst,dst+total);
+    }
     if (l.send_event) SetEvent(l.send_event);
     LeaveCriticalSection(&l.send_cs);
 
@@ -342,6 +447,9 @@ DWORD WINAPI send_thread_proc(LPVOID param) {
         }
         const bool stopping = InterlockedCompareExchange(&l.send_stop, 0, 0) != 0 ||
                               InterlockedCompareExchange(&g.stop, 0, 0) != 0;
+        // Sample admission with the queue. A REFUSE enqueued just after an
+        // empty swap still has to be drained on the next iteration.
+        const auto admission = InterlockedCompareExchange(&l.admitted, 0, 0);
         LeaveCriticalSection(&l.send_cs);
 
         if (!batch.empty()) {
@@ -371,27 +479,42 @@ DWORD WINAPI send_thread_proc(LPVOID param) {
             }
             batch.clear();
             if (!ok) {
+                InterlockedExchange(&l.send_stop, 1);
                 if (l.sock != INVALID_SOCKET) shutdown(l.sock, SD_BOTH);
                 break;
             }
             continue;
         }
         if (stopping) break;
+        // Drain REFUSE before closing the socket. A silent client should not
+        // occupy the last seat in a two-player session forever either.
+        if (admission < 0 || (admission == 0 && GetTickCount64()-l.connected_at > 90000)) {
+            InterlockedExchange(&l.send_stop, 1);
+            break;
+        }
         if (l.send_event) WaitForSingleObject(l.send_event, 100);
         else break;
     }
     return 0;
 }
 
+// A timeout is diagnostic, not permission to reuse a live worker's socket,
+// events or critical section. The worker must stop before they can be freed.
+void join_worker(HANDLE& worker, const char* label) {
+    if (!worker) return;
+    if (WaitForSingleObject(worker, 2500) == WAIT_TIMEOUT) {
+        log_line("NET", "!! waiting for %s to exit", label);
+        CancelSynchronousIo(worker);
+        WaitForSingleObject(worker, INFINITE);
+    }
+    CloseHandle(worker);
+    worker = nullptr;
+}
+
 void stop_link_sender(Link& l) {
     InterlockedExchange(&l.send_stop, 1);
     if (l.send_event) SetEvent(l.send_event);
-    if (l.send_thread) {
-        if (WaitForSingleObject(l.send_thread, 2000) == WAIT_TIMEOUT)
-            log_line("NET", "!! send thread for peer %u did not exit in 2 s", (unsigned)l.id);
-        CloseHandle(l.send_thread);
-        l.send_thread = nullptr;
-    }
+    join_worker(l.send_thread, "send thread");
     if (l.send_event) {
         CloseHandle(l.send_event);
         l.send_event = nullptr;
@@ -450,17 +573,18 @@ void host_relay(uint8_t from, const uint8_t* payload, uint32_t len) {
 // locally so the session layer learns the membership through exactly the same
 // path on both sides rather than by reaching into the transport.
 //
-// Called on the accept thread when a peer arrives and on a link's own thread
-// when it leaves. Both are transport threads, never the game thread.
+// Called on the game thread after a successful HELLO and on the receive
+// thread after departure. Serialize them so rosters cannot overtake each other.
 void host_publish_roster() {
     if (g.role != NetRole::Host) return;
+    EnterCriticalSection(&g.cs);
 
     PeersMsg roster{};
     roster.ids[roster.count++] = kHostPeer;
-    for (uint8_t want = 0; want < 255 && roster.count < kMaxPeers; ++want) {
+    for (uint8_t want = 1; want < kMaxPeers; ++want) {
         for (int i = 0; i < kMaxPeers; ++i) {
             Link& l = g.links[i];
-            if (!InterlockedCompareExchange(&l.live, 0, 0)) continue;
+            if (!InterlockedCompareExchange(&l.live, 0, 0) || !admitted(l)) continue;
             if (l.id != want || l.id == kHostPeer) continue;
             roster.ids[roster.count++] = l.id;   // ascending by construction
         }
@@ -471,7 +595,7 @@ void host_publish_roster() {
 
     for (int i = 0; i < kMaxPeers; ++i) {
         Link& l = g.links[i];
-        if (!InterlockedCompareExchange(&l.live, 0, 0)) continue;
+        if (!InterlockedCompareExchange(&l.live, 0, 0) || !admitted(l)) continue;
         PeersMsg mine = roster;
         mine.you = l.id;
         uint8_t p[64];
@@ -485,6 +609,7 @@ void host_publish_roster() {
     self.peers     = roster;
     self.peers.you = kHostPeer;
     queue_push(self);
+    LeaveCriticalSection(&g.cs);
 }
 
 // The receive loop for ONE link. Owns that link's socket for its lifetime.
@@ -504,14 +629,14 @@ void recv_loop(Link& link) {
         }
 
         uint32_t len = 0;
-        if (!recv_exact(link.sock, (uint8_t*)&len, 4, reason, sizeof(reason))) break;
+        if (!recv_exact(link, (uint8_t*)&len, 4, reason, sizeof(reason))) break;
         if (len < kEnvelopeBytes || len > kMaxFrame) {
             log_line("NET", "!! bad frame length %u from peer %u -- closing",
                      len, (unsigned)link.id);
             _snprintf_s(reason, sizeof(reason), _TRUNCATE, "bad frame length %u", len);
             break;
         }
-        if (!recv_exact(link.sock, buf, len, reason, sizeof(reason))) break;
+        if (!recv_exact(link, buf, len, reason, sizeof(reason))) break;
 
         uint8_t         from    = buf[0];
         const uint8_t*  payload = buf + kEnvelopeBytes;
@@ -521,12 +646,16 @@ void recv_loop(Link& link) {
         // A client may only speak for itself. Believing a forged `from` would
         // let one peer inject another's decisions, so the host overwrites it
         // with the id it handed that socket rather than trusting what arrived.
-        if (g.role == NetRole::Host) from = link.id;
-
-        // Relay BEFORE decoding and queuing. Decoding can allocate and the game
-        // thread may be mid-frame; the other clients should not wait on either.
-        if (g.role == NetRole::Host && relayed(payload[0]))
-            host_relay(from, payload, plen);
+        if (g.role == NetRole::Host) {
+            from = link.id;
+            if (!may_receive(link, *payload)) {
+                strcpy_s(reason, "client sent an unexpected frame");
+                break;
+            }
+        } else if (from >= kMaxPeers || (from != kHostPeer && !relayed(*payload))) {
+            strcpy_s(reason, "invalid frame sender");
+            break;
+        }
 
         NetMsg m{};
         if (!decode_into(payload, plen, m)) {
@@ -536,18 +665,23 @@ void recv_loop(Link& link) {
             break;
         }
         m.from = from;
+        m.connection = link.connection;
+        if (g.role == NetRole::Host && relayed(m.type))
+            host_relay(from, payload, plen);
         if (replaceable_house_sample(m.type)) m.received_ms = GetTickCount64();
-        g.stats.bytes_received += len + 4;
-        queue_push(m);
+        queue_push(m, len + 4);
     }
 
     free(buf);
 
     const uint8_t departed = link.id;
+    EnterCriticalSection(&g.cs);
+    const bool member = admitted(link);
     InterlockedExchange(&link.live, 0);
+    LeaveCriticalSection(&g.cs);
     if (link.sock != INVALID_SOCKET) shutdown(link.sock, SD_BOTH);
     stop_link_sender(link);
-    if (g.role == NetRole::Host && !InterlockedCompareExchange(&g.stop, 0, 0)) {
+    if (member && g.role == NetRole::Host && !InterlockedCompareExchange(&g.stop, 0, 0)) {
         NetMsg event{};
         event.type = kNetPeerDisconnected;
         event.from = departed;
@@ -561,7 +695,7 @@ void recv_loop(Link& link) {
             // One client leaving is not the end of the session for the others.
             // Whether the RUN can continue is the session layer's call; the
             // transport only reports the membership change.
-            host_publish_roster();
+            if (member) host_publish_roster();
         } else {
             _snprintf_s(g.error, sizeof(g.error), _TRUNCATE, "%s", reason);
             set_state(NetState::Closed);
@@ -589,11 +723,7 @@ void nodelay_on(SOCKET s) {
 bool start_link(int slot, SOCKET s, uint8_t id) {
     Link& l = g.links[slot];
     // Reap a previous link's exited thread handle if this slot is being reused.
-    if (l.thread) {
-        WaitForSingleObject(l.thread, 2000);
-        CloseHandle(l.thread);
-        l.thread = nullptr;
-    }
+    join_worker(l.thread, "previous receive thread");
     l.sock = s;
     l.id   = id;
     InterlockedExchange(&l.send_stop, 0);
@@ -610,6 +740,7 @@ bool start_link(int slot, SOCKET s, uint8_t id) {
         return false;
     }
     nodelay_on(s);
+    begin_connection(l);
     InterlockedExchange(&l.live, 1);
     l.send_thread = CreateThread(nullptr, 0, send_thread_proc, &l, 0, nullptr);
     if (!l.send_thread) {
@@ -635,7 +766,7 @@ bool start_link(int slot, SOCKET s, uint8_t id) {
 
 DWORD WINAPI accept_thread(LPVOID) {
     set_state(NetState::Listening);
-    log_line("NET", "listening for up to %u peer(s) on the host", (unsigned)(kMaxPeers - 1));
+    log_line("NET", "listening for up to %u peer(s) on the host", (unsigned)(g.player_limit - 1));
 
     for (;;) {
         if (InterlockedCompareExchange(&g.stop, 0, 0)) break;
@@ -653,7 +784,7 @@ DWORD WINAPI accept_thread(LPVOID) {
         // on every membership change, and because position -- not id -- is what
         // the control split is derived from.
         uint8_t id = kNoPeer;
-        for (uint8_t cand = kHostPeer + 1; cand < kMaxPeers; ++cand) {
+        for (uint8_t cand = kHostPeer + 1; cand < g.player_limit; ++cand) {
             if (link_slot_of(cand) < 0) { id = cand; break; }
         }
 
@@ -666,7 +797,7 @@ DWORD WINAPI accept_thread(LPVOID) {
             uint32_t n = enc_refuse(p, sizeof(p), "session is full");
             if (n) send_framed_direct(c, kHostPeer, p, n);
             log_line("NET", "!! refused a connection -- the session already has "
-                            "%u peer(s), the maximum", (unsigned)kMaxPeers);
+                            "%u peer(s), the maximum", (unsigned)g.player_limit);
             closesocket(c);
             continue;
         }
@@ -675,7 +806,6 @@ DWORD WINAPI accept_thread(LPVOID) {
 
         log_line("NET", "peer %u connected", (unsigned)id);
         set_state(NetState::Connected);
-        host_publish_roster();
     }
     return 0;
 }
@@ -715,7 +845,8 @@ DWORD WINAPI connect_thread_proc(LPVOID) {
     int last_err = 0;
     for (addrinfo* ai = res; ai; ai = ai->ai_next) {
         if (InterlockedCompareExchange(&g.stop, 0, 0)) break;
-        SOCKET s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        SOCKET s = WSASocketW(ai->ai_family,ai->ai_socktype,ai->ai_protocol,nullptr,0,
+                              WSA_FLAG_OVERLAPPED|WSA_FLAG_NO_HANDLE_INHERIT);
         if (s == INVALID_SOCKET) { last_err = WSAGetLastError(); continue; }
 
         EnterCriticalSection(&g.cs);
@@ -753,9 +884,11 @@ DWORD WINAPI connect_thread_proc(LPVOID) {
         return 0;
     }
 
-    set_state(NetState::Connected);
-    log_line("NET", "connected");
-    start_link(0, connected, kHostPeer);
+    if (start_link(0, connected, kHostPeer)) {
+        // Connected promises that the first HELLO can be queued immediately.
+        InterlockedCompareExchange(&g.state,(LONG)NetState::Connected,(LONG)NetState::Connecting);
+        log_line("NET", "connected");
+    }
     return 0;
 }
 
@@ -763,12 +896,155 @@ DWORD WINAPI connect_thread_proc(LPVOID) {
 
 // ---------------------------------------------------------------------------
 
-bool net_host(uint16_t port, bool loopback_only) {
+bool net_steam_start(bool host, uint64_t friend_id, const char* room_code) {
+    if (g.role != NetRole::None) return false;
+    if (room_code && (friend_id || host != !room_code[0])) {
+        strcpy_s(g.error, "Enter a room code first.");
+        set_state(NetState::Failed);
+        return false;
+    }
+    if (const char* error = room_code ? steam::start_room(room_code)
+                                       : steam::start(host, friend_id)) {
+        strcpy_s(g.error, error);
+        set_state(NetState::Failed);
+        return false;
+    }
+    ensure_cs();
+    g.error[0] = 0;
+    g.role = host ? NetRole::Host : NetRole::Client;
+    g.self = host ? kHostPeer : kNoPeer;
+    auto& link = g.links[0];
+    link.id = host ? 1 : kHostPeer;
+    link.steam_link = true;
+    link.battle = {};
+    begin_connection(link);
+    InterlockedExchange(&link.send_stop, 0);
+    InterlockedExchange(&g.stop, 0);
+    set_state(NetState::Connecting);
+    return true;
+}
+
+// A single authenticated remote peer. Never trust the envelope sender ID.
+// We use the same frame decoder, send queue and membership messages as TCP.
+static bool steam_frame(const uint8_t* frame, uint32_t n) {
+    if (n <= kEnvelopeBytes || n > kMaxFrame) return false;
+    auto data = frame + kEnvelopeBytes;
+    auto& link=g.links[0];
+    auto& delivery=link.battle;
+    if (!may_receive(link,*data) || battle_frame(*data)) return false;
+    uint32_t length=n-kEnvelopeBytes;
+    const bool tracked=*data==kBattleData;
+    if (tracked || *data==kBattleReceipt) {
+        if (length<kBattlePrefix || !admitted(link)) return false;
+        uint32_t seq;
+        std::memcpy(&seq,data+1,4);
+        length-=kBattlePrefix;
+        data+=kBattlePrefix;
+        if (!tracked) {
+            if (length) return false;
+            EnterCriticalSection(&link.send_cs);
+            const bool valid=seq<=delivery.sent;
+            if (valid && seq>delivery.confirmed) {
+                while (delivery.confirmed<seq) {
+                    delivery.unconfirmed.pop_front();
+                    ++delivery.confirmed;
+                }
+                delivery.last_progress=GetTickCount64();
+            }
+            LeaveCriticalSection(&link.send_cs);
+            return valid;
+        }
+        if (!seq || !length || length>256 || !battle_frame(*data)) return false;
+        // Go-back-N: never deliver a later end-turn or hash past a gap.
+        // Re-ack duplicates even if the sender has nothing else to send.
+        delivery.receipt_due=true;
+        if (seq<=delivery.received || seq-delivery.received!=1) return true;
+    }
+    NetMsg msg{};
+    if (!decode_into(data, length, msg)) return false;
+    msg.from = g.links[0].id;
+    msg.connection = g.links[0].connection;
+    if (replaceable_house_sample(msg.type)) msg.received_ms = GetTickCount64();
+    if (queue_push(msg,n+4) && tracked) ++delivery.received;
+    return true;
+}
+
+// Called on the game thread under send_cs, including idle polls. Receipts
+// use the ordinary stream but never require a receipt of their own.
+static const char* steam_delivery_tick(Link& link) {
+    auto& d=link.battle;
+    auto& buf=link.send_buf;
+    if (d.receipt_due) {
+        constexpr uint32_t n=kEnvelopeBytes+kBattlePrefix;
+        if (buf.size()+4+n>kMaxSendQueueBytes) return "Steam receipt queue full";
+        const auto pos=buf.size();
+        buf.resize(pos+4+n);
+        auto* p=buf.data()+pos;
+        std::memcpy(p,&n,4);
+        p[4]=g.self;
+        p[4+kEnvelopeBytes]=kBattleReceipt;
+        std::memcpy(p+5+kEnvelopeBytes,&d.received,4);
+        d.receipt_due=false;
+    }
+    if (d.unconfirmed.empty()) return nullptr;
+    const auto now=GetTickCount64();
+    if (now-d.last_progress>=45000) return "Steam battle acknowledgement timed out";
+    if (now-d.last_retry<750) return nullptr;
+    d.last_retry=now;
+    log_line("NET","Steam battle retry seq=%u..%u received=%u",d.confirmed+1,d.sent,d.received);
+    for (const auto& bytes:d.unconfirmed) {
+        if (buf.size()+bytes.size()>kMaxSendQueueBytes) return "Steam retry queue full";
+        buf.insert(buf.end(),bytes.begin(),bytes.end());
+    }
+    return nullptr;
+}
+
+void net_steam_pump() {
+    steam::drain_closing_channels(GetTickCount64());
+    if (!steam::active()) return;
+    auto& link = g.links[0];
+    const char* error = steam::pump(steam_frame);
+    if (!error && steam::ready() && net_state() == NetState::Connecting) {
+        InterlockedExchange(&link.live, 1);
+        set_state(NetState::Connected);
+        link.connected_at = GetTickCount64();
+    }
+    if (!error && InterlockedCompareExchange(&link.send_stop, 0, 0))
+        error = "Steam link closed";
+    if (!error && steam::ready()) {
+        EnterCriticalSection(&link.send_cs);
+        size_t sent = 0;
+        auto& buf = link.send_buf;
+        error = steam_delivery_tick(link);
+        if (!error) error = steam::flush(buf.data(), buf.size(), sent);
+        if (sent) buf.erase(buf.begin(), buf.begin() + sent);
+        if (!error && buf.empty() && InterlockedCompareExchange(&link.admitted,0,0) < 0)
+            error = "Steam handshake rejected";
+        if (!error && !admitted(link) && GetTickCount64()-link.connected_at > 90000)
+            error = "Steam handshake timed out";
+        LeaveCriticalSection(&link.send_cs);
+    }
+    if (error) {
+        InterlockedExchange(&link.live, 0);
+        strcpy_s(g.error, error);
+        log_line("NET", "%s", error);
+        steam::stop(true);
+        g.roster_valid = false;
+        set_state(NetState::Failed);
+    }
+}
+
+bool net_host(uint16_t port, bool loopback_only, bool two_players) {
     if (g.role != NetRole::None) return false;
     ensure_cs();
+    g.player_limit = two_players ? 2 : kMaxPeers;
+    g.error[0] = 0;
     if (!wsa_init()) return false;
 
-    g.listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    // A child with an inherited listener can keep a blocking accept alive
+    // after the host closes its handle. Never share a game socket implicitly.
+    g.listener = WSASocketW(AF_INET,SOCK_STREAM,IPPROTO_TCP,nullptr,0,
+                            WSA_FLAG_OVERLAPPED|WSA_FLAG_NO_HANDLE_INHERIT);
     if (g.listener == INVALID_SOCKET) { fail("socket", WSAGetLastError()); return false; }
 
     // SO_REUSEADDR so a crashed session's TIME_WAIT does not lock the port for
@@ -794,6 +1070,7 @@ bool net_host(uint16_t port, bool loopback_only) {
     log_line("NET", "hosting on port %u", (unsigned)port);
 
     InterlockedExchange(&g.stop, 0);
+    set_state(NetState::Listening);
     g.accept_thread = CreateThread(nullptr, 0, accept_thread, nullptr, 0, nullptr);
     if (!g.accept_thread) { fail("CreateThread", (int)GetLastError()); return false; }
     return true;
@@ -808,6 +1085,7 @@ bool net_join(const char* addr, uint16_t port) {
         return false;
     }
     ensure_cs();
+    g.error[0] = 0;
     if (!wsa_init()) return false;
 
     _snprintf_s(g.dial_addr, sizeof(g.dial_addr), _TRUNCATE, "%s", addr);
@@ -833,29 +1111,51 @@ bool net_join(const char* addr, uint16_t port) {
 // sees; net_poll calls this so the two can never disagree.
 void net_note_self(uint8_t id) { g.self = id; }
 uint8_t net_self() { return g.self; }
-uint8_t net_peer_count() { return g.roster_valid ? g.roster.count : 0; }
+static PeersMsg membership() {
+    if (!g.cs_ready) return {};
+    EnterCriticalSection(&g.cs);
+    const auto value = g.roster_valid ? g.roster : PeersMsg{};
+    LeaveCriticalSection(&g.cs);
+    return value;
+}
+uint8_t net_peer_count() { return membership().count; }
+
+bool net_link_active(uint8_t peer) {
+    if (!g.cs_ready || !net_active() || peer >= kMaxPeers) return false;
+    EnterCriticalSection(&g.cs);
+    const int slot = link_slot_of(peer);
+    const bool live = slot >= 0 && admitted(g.links[slot]) &&
+                      !InterlockedCompareExchange(&g.links[slot].send_stop, 0, 0);
+    LeaveCriticalSection(&g.cs);
+    return live;
+}
 
 // Our INDEX in the sorted membership list, not our id.
 //
-// The two differ once anyone has disconnected: ids are never reused, so a
+// The two can differ once someone has disconnected. Until that id is reused a
 // session that loses peer 1 keeps ids {0,2,3} while the positions stay {0,1,2}.
 // The control split is computed from position precisely so that the departure
 // of one player does not silently hand another player somebody else's cats.
 uint8_t net_peer_pos() {
-    if (!g.roster_valid) return 0;
-    for (uint8_t i = 0; i < g.roster.count; ++i)
-        if (g.roster.ids[i] == g.self) return i;
+    const auto roster = membership();
+    for (uint8_t i = 0; i < roster.count; ++i)
+        if (roster.ids[i] == g.self) return i;
     return 0;
 }
 
 bool net_peer_ids(uint8_t* out, uint8_t cap) {
-    if (!g.roster_valid || !out) return false;
-    for (uint8_t i = 0; i < g.roster.count && i < cap; ++i) out[i] = g.roster.ids[i];
+    const auto roster = membership();
+    if (!roster.count || !out) return false;
+    for (uint8_t i = 0; i < roster.count && i < cap; ++i) out[i] = roster.ids[i];
     return true;
 }
 
 void net_shutdown() {
-    if (g.role == NetRole::None) return;
+    if (g.role == NetRole::None && !g.cs_ready && !g.wsa_up) return;
+    // Runtime disconnect closes the channel before teardown. On process
+    // detach do not enter Steam under the loader lock.
+    steam::stop(false);
+    g.links[0].steam_link = false;
     InterlockedExchange(&g.stop, 1);
 
     // Abort any in-progress async connect().
@@ -868,38 +1168,14 @@ void net_shutdown() {
         LeaveCriticalSection(&g.cs);
     }
 
-    // Shut the sockets down before waiting: every receive thread is parked in
-    // recv() and will not notice a flag until the call returns. Closing the
-    // listener is what releases the accept thread.
+    // Stop new connections before touching individual link state. Receive
+    // workers observe g.stop on every bounded wait and own their sender.
     if (g.listener != INVALID_SOCKET) { closesocket(g.listener); g.listener = INVALID_SOCKET; }
+    join_worker(g.connect_thread, "connect thread");
+    join_worker(g.accept_thread, "accept thread");
     for (int i = 0; i < kMaxPeers; ++i) {
         Link& l = g.links[i];
-        InterlockedExchange(&l.send_stop, 1);
-        if (l.send_event) SetEvent(l.send_event);
-        if (l.sock != INVALID_SOCKET) shutdown(l.sock, SD_BOTH);
-    }
-
-    if (g.connect_thread) {
-        if (WaitForSingleObject(g.connect_thread, 2000) == WAIT_TIMEOUT)
-            log_line("NET", "!! connect thread did not exit in 2 s");
-        CloseHandle(g.connect_thread);
-        g.connect_thread = nullptr;
-    }
-    if (g.accept_thread) {
-        if (WaitForSingleObject(g.accept_thread, 2000) == WAIT_TIMEOUT)
-            log_line("NET", "!! accept thread did not exit in 2 s");
-        CloseHandle(g.accept_thread);
-        g.accept_thread = nullptr;
-    }
-    for (int i = 0; i < kMaxPeers; ++i) {
-        Link& l = g.links[i];
-        if (l.thread) {
-            if (WaitForSingleObject(l.thread, 2000) == WAIT_TIMEOUT)
-                log_line("NET", "!! receive thread for peer %u did not exit in 2 s",
-                         (unsigned)l.id);
-            CloseHandle(l.thread);
-            l.thread = nullptr;
-        }
+        join_worker(l.thread, "receive thread");
         stop_link_sender(l);
         if (l.sock != INVALID_SOCKET) { closesocket(l.sock); l.sock = INVALID_SOCKET; }
         InterlockedExchange(&l.live, 0);
@@ -919,6 +1195,7 @@ void net_shutdown() {
             g.head = (g.head + 1) % kQueueCap;
             --g.count;
         }
+        g.queued_bytes = 0;
         LeaveCriticalSection(&g.cs);
     }
 
@@ -934,6 +1211,7 @@ void net_shutdown() {
     g.role = NetRole::None;
     g.self = kNoPeer;
     g.roster_valid = false;
+    g.stats = {};
     set_state(NetState::Idle);
 }
 
@@ -962,6 +1240,7 @@ bool net_send(const uint8_t* payload, uint32_t len) {
     for (int i = 0; i < kMaxPeers; ++i) {
         Link& l = g.links[i];
         if (!InterlockedCompareExchange(&l.live, 0, 0)) continue;
+        if (!may_send(l, *payload)) continue;
         if (send_framed_link(l, g.self, payload, len)) any = true;
         else failed = true;
     }
@@ -969,19 +1248,33 @@ bool net_send(const uint8_t* payload, uint32_t len) {
     return any;
 }
 
-void net_disconnect_peer(uint8_t peer) {
+void net_disconnect_peer(uint8_t peer, uint64_t connection) {
     if (g.role != NetRole::Host) return;
+    EnterCriticalSection(&g.cs);
     const int slot = link_slot_of(peer);
-    if (slot >= 0) {
+    if (slot >= 0 && (!connection || g.links[slot].connection == connection)) {
         log_line("NET", "disconnecting peer %u locally", (unsigned)peer);
-        shutdown(g.links[slot].sock, SD_BOTH);
+        InterlockedExchange(&g.links[slot].send_stop, 1);
     }
+    LeaveCriticalSection(&g.cs);
 }
 
 bool net_send_peer(uint8_t peer, const uint8_t* payload, uint32_t len) {
     int slot = link_slot_of(peer);
     if (slot < 0) return false;
     return send_framed_link(g.links[slot], g.self, payload, len);
+}
+
+bool net_send_expedition(const ExpeditionMsg& m) {
+    if (!expedition_valid(m) || net_peer_count() != 2) return false;
+    const bool host = g.role == NetRole::Host;
+    if (!expedition_allowed(m.op, host)) return false;
+    const auto extra = expedition_payload(m.op) ? m.size[0] :
+                       m.op == ExpeditionOp::Offer ? m.size[0] + m.size[1] :
+                       m.op == ExpeditionOp::Return ? sizeof(m.worn) : 0;
+    std::vector<uint8_t> p(64 + extra);
+    const auto n = enc_expedition(p.data(), uint32_t(p.size()), m);
+    return n && net_send_peer(host ? 1 : kHostPeer, p.data(), n);
 }
 
 // Every encoder writes into a stack buffer and hands the result to net_send.
@@ -1042,15 +1335,47 @@ bool net_send_enter_node_to(uint8_t peer, const EnterNodeMsg& m) {
 }
 
 bool net_send_welcome_to(uint8_t peer, const Welcome& w) {
+    if (g.role != NetRole::Host || !peer || peer >= kMaxPeers) return false;
     uint8_t p[512];
     uint32_t n = enc_welcome(p, sizeof(p), w);
-    return n && net_send_peer(peer, p, n);
+    if (!n) return false;
+    bool ok = false;
+    EnterCriticalSection(&g.cs);
+    const auto slot = link_slot_of(peer);
+    if (slot >= 0) {
+        auto& l = g.links[slot];
+        // A disconnected socket can leave its HELLO in the queue. Do not
+        // let it admit a new owner of the same numeric player ID.
+        EnterCriticalSection(&l.send_cs);
+        if (l.connection == g.hello_connection[peer] &&
+            InterlockedCompareExchange(&l.admitted,1,0) == 0) {
+            host_publish_roster();
+            ok = send_framed_link(l,kHostPeer,p,n);
+        }
+        LeaveCriticalSection(&l.send_cs);
+    }
+    LeaveCriticalSection(&g.cs);
+    return ok;
 }
 
 bool net_send_refuse_to(uint8_t peer, const char* reason) {
     uint8_t p[512];
     uint32_t n = enc_refuse(p, sizeof(p), reason);
-    return n && net_send_peer(peer, p, n);
+    if (g.role != NetRole::Host) return n && net_send_peer(peer, p, n);
+    if (!n || !peer || peer >= kMaxPeers) return false;
+    EnterCriticalSection(&g.cs);
+    const auto slot = link_slot_of(peer);
+    bool sent = false;
+    if (slot >= 0) {
+        auto& l = g.links[slot];
+        if (l.connection == g.hello_connection[peer] && !admitted(l)) {
+            sent = send_framed_link(l, kHostPeer, p, n);
+            InterlockedExchange(&l.admitted,-1);
+            if (l.send_event) SetEvent(l.send_event);
+        }
+    }
+    LeaveCriticalSection(&g.cs);
+    return sent;
 }
 
 bool net_send_house_baseline(const HouseBaselineMsg& m) {
@@ -1336,6 +1661,10 @@ bool net_send_inventory(const InventoryMsg& m) {
 
 void net_msg_release(NetMsg& m) {
     switch (m.type) {
+        case MSG_EXPEDITION:
+            free(m.expedition.data);
+            m.expedition.data = nullptr;
+            break;
         case MSG_SAVEFILE:
             if (m.savefile.data) { free(m.savefile.data); m.savefile.data = nullptr; }
             break;
@@ -1386,19 +1715,21 @@ bool net_poll(NetMsg& out) {
         // Hand ownership over to `out`; clearing `type` ensures net_shutdown
         // will never double-free a slot that has already been popped.
         g.queue[g.head].type = 0;
+        g.queued_bytes -= g.wire_bytes[g.head];
         g.head = (g.head + 1) % kQueueCap;
         --g.count;
     }
-    LeaveCriticalSection(&g.cs);
-
+    if (got && out.type == MSG_HELLO && g.role == NetRole::Host && out.from < kMaxPeers)
+        g.hello_connection[out.from] = out.connection;
     // Learn our own id here rather than in the session layer, so the transport's
     // idea of `self` -- which it stamps into every outgoing envelope -- can
     // never lag behind what the rest of the mod believes.
-    if (got && out.type == MSG_PEERS && out.peers.you != kNoPeer) {
+    if (got && out.type == MSG_PEERS && g.role == NetRole::Client && out.peers.you != kNoPeer) {
         g.self = out.peers.you;
         g.roster = out.peers;
         g.roster_valid = true;
     }
+    LeaveCriticalSection(&g.cs);
     return got;
 }
 

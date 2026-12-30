@@ -62,7 +62,11 @@ int main() {
         check(_stricmp(c.net_role, "off") == 0, "role defaults to off");
         check(c.net_port == 27600,              "port defaults to 27600");
         check(c.net_control_auto,               "control defaults to auto");
+        check(!c.net_own_cats,                  "existing TCP configs stay shared");
+        check(!c.net_loopback_only,             "existing TCP hosts still accept LAN clients");
         check(c.ui,                             "the panel defaults on");
+        check(!c.ui_visible && c.hook[T_ButtonUpdate] && c.hook[T_FrameBegin],
+              "title entry works offline with the paper initially folded");
         check(warned(),                         "and the absence is reported");
     }
 
@@ -85,6 +89,13 @@ int main() {
     }
 
     printf("-- net.control has exactly two legal shapes --\n");
+    {
+        const Config& c = load(R"({ "net": { "role":"client", "own_cats":true, "loopback_only":true } })");
+        check(c.net_own_cats && c.net_control_auto, "independent saves opt-in");
+        check(c.net_loopback_only, "loopback scope for local tests");
+        config_clear_role();
+        check(!strcmp(c.net_role,"off"), "a disconnect leaves solo slot selection enabled");
+    }
     {
         const Config& c = load(R"({ "net": { "control": [0, 2] } })");
         check(!c.net_control_auto,      "an array is an explicit split");
@@ -174,6 +185,8 @@ int main() {
               "the panel alone forces it too -- its connect buttons open a socket");
         check(!c.hook[T_DirectorUpdate] && !c.hook[T_SceneUnlockedUpdate],
               "solo play leaves battle unlocked_update hooks off");
+        check(c.hook[T_SaveSelUpdate] && c.hook[T_SaveSlotClick] && c.hook[T_MewDirectorInit] &&
+              c.hook[T_ButchBoxPlace], "save and box observation must be available before connecting");
     }
 
     printf(g_fail ? "\n%d FAILED\n" : "\nall good\n", g_fail);

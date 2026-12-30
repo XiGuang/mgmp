@@ -41,6 +41,13 @@ void session_update();
 void session_on_hello(uint8_t from, const Hello& h);
 
 bool        session_ready();
+bool        session_native_box();
+namespace expedition { struct Partners; }
+expedition::Partners session_partners();
+void        session_gameplay(bool active);
+bool        session_own_cats(); // active or connecting in this mode
+bool        session_wants_own_cats();
+void        session_set_own_cats(bool value); // pre-connection only
 const char* session_status();   // one line for the banner / diagnostics
 
 // --- starting and stopping a session at RUNTIME ------------------------------
@@ -65,6 +72,9 @@ const char* session_status();   // one line for the banner / diagnostics
 // player clicked is what they meant.
 void session_request_host(uint16_t port);
 void session_request_join(const char* addr, uint16_t port);
+void session_request_steam(bool host, uint64_t friend_id);
+void session_request_room(const char* code); // nullptr creates, text joins
+void session_room_decide(uint64_t id, uint64_t attempt, bool approve);
 void session_request_disconnect();
 
 // Whether a request is waiting to be applied. The panel greys its buttons on

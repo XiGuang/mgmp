@@ -22,6 +22,9 @@ struct Config {
     char     net_role[16]  = "off";
     char     net_addr[64]  = "127.0.0.1";   // client only
     uint16_t net_port      = 27600;
+    bool     net_native_box = true;
+    bool     net_own_cats  = false; // opt-in, 2 players, matching local setting required
+    bool     net_loopback_only = false; // local TCP tests must not expose the host to the LAN
 
     // net.control = "auto", or an array of cat indices into the battle's own
     // character list. auto derives the split from the roster and is the only
@@ -65,11 +68,16 @@ struct Config {
     // those are conditions where continuing means injecting an action into the
     // wrong cat rather than watching two numbers drift. (-NoHalt)
     bool     net_desync_halt = true;
+    // Opt-in QA build profile. The path is relative to this DLL, never
+    // supplied by a remote player or by an arbitrary configuration string.
+    bool     test_copy = false;
+    bool     live_inspect = false; // only in an explicitly enabled lab build
+    wchar_t  test_root[512] = {};
 
     // --- the debug panel -----------------------------------------------------
 
     bool     ui         = true;    // ui.enabled
-    bool     ui_visible = true;    // whether it starts open; ui.key toggles
+    bool     ui_visible = false;   // open the co-op paper once at the title. ui.key toggles diagnostics.
     uint32_t ui_key     = 0x70;    // ui.key, "F1" or a raw VK code
 
     // --- derived, not parsed -------------------------------------------------
@@ -108,5 +116,6 @@ const Config& config();
 // Called by session begin(). Returns true if the role actually changed, which
 // is the caller's cue to install the hooks that were skipped at load time.
 bool        config_set_role(bool host);
+void        config_clear_role(); // leave already installed hooks dormant
 
 } // namespace mgmp

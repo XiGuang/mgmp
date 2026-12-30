@@ -123,6 +123,9 @@ uint64_t follow_here_seed();
 // validated against the node vector before being reported, so a wrong offset
 // returns false rather than a confident wrong index.
 bool follow_marker_node(uint32_t& index);
+// Only populated after validation against the local map and its full seed.
+struct RouteHint { uint32_t index=0, type=0; int dx=0,dy=0; };
+bool follow_route_hint(RouteHint& out);
 bool follow_selected_node(uint32_t& index);
 
 // PANEL: ask to enter node `index` on the next MapScreen::update tick.

@@ -33,6 +33,19 @@ void house_set_base(uintptr_t base);
 
 // Called every frame on the game thread from lockstep_pump (or session_update).
 void house_pump();
+int house_local_count();
+bool house_box_can_place(void* area);
+void house_box_placed(void* area);
+void house_box_poll();
+void house_box_clear();
+bool house_box_switch();
+bool house_box_start(const HousePrepMsg& request);
+bool house_box_map();
+bool house_box_home();
+namespace expedition { struct Cat; }
+bool house_box_preview(HousePrepMsg& state, expedition::Cat* visuals);
+bool house_box_free_seats(float (&x)[2],float (&y)[2]);
+bool house_box_click(void* map,void* collars,void* cats);
 
 // Route any MSG_HOUSE_* message received from `from`.
 void house_on_message(uint8_t from, const NetMsg& m);

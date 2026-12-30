@@ -4,17 +4,217 @@
 # and the in-game run is left to prove only the parts that need a game. See
 # the header comment in each .cpp for which hook/wire-format it pins.
 
+add_executable(test_menu_flow test_menu_flow.cpp)
+target_include_directories(test_menu_flow PRIVATE ${CMAKE_SOURCE_DIR}/src/ui)
+add_test(NAME test_menu_flow COMMAND test_menu_flow)
+
+set(imgui_dir ${CMAKE_SOURCE_DIR}/third_party/imgui)
+set(menu_imgui ${imgui_dir}/imgui.cpp ${imgui_dir}/imgui_draw.cpp
+    ${imgui_dir}/imgui_tables.cpp ${imgui_dir}/imgui_widgets.cpp)
+add_library(menu_test_imgui STATIC ${menu_imgui})
+target_compile_definitions(menu_test_imgui PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+add_executable(test_menu_skin test_menu_skin.cpp
+    ${CMAKE_SOURCE_DIR}/src/ui/mgmp_menu_skin.cpp
+    ${CMAKE_SOURCE_DIR}/src/ui/mgmp_menu_lobby.cpp ${menu_imgui})
+# Only this target intercepts item rectangles through Dear ImGui's test hooks.
+target_compile_definitions(test_menu_skin PRIVATE IMGUI_ENABLE_TEST_ENGINE)
+add_executable(test_menu_navigation test_menu_navigation.cpp ${CMAKE_SOURCE_DIR}/src/ui/mgmp_menu.cpp)
+add_executable(test_menu_rewards test_menu_rewards.cpp ${CMAKE_SOURCE_DIR}/src/ui/mgmp_menu_rewards.cpp)
+target_link_libraries(test_menu_navigation PRIVATE menu_test_imgui)
+target_link_libraries(test_menu_rewards PRIVATE menu_test_imgui)
+add_executable(test_menu_inspect test_menu_inspect.cpp
+    ${CMAKE_SOURCE_DIR}/src/ui/mgmp_menu_skin.cpp ${CMAKE_SOURCE_DIR}/src/ui/mgmp_menu_inspect.cpp)
+target_link_libraries(test_menu_inspect PRIVATE menu_test_imgui mgmp_expedition)
+foreach(t test_menu_skin test_menu_navigation test_menu_rewards test_menu_inspect)
+    target_include_directories(${t} PRIVATE ${imgui_dir}
+        ${CMAKE_SOURCE_DIR}/src/core ${CMAKE_SOURCE_DIR}/src/ui ${CMAKE_SOURCE_DIR}/src/net
+        ${CMAKE_SOURCE_DIR}/src/session ${CMAKE_SOURCE_DIR}/src/determinism ${CMAKE_SOURCE_DIR}/third_party)
+    target_compile_options(${t} PRIVATE /utf-8)
+    target_compile_definitions(${t} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX _CRT_SECURE_NO_WARNINGS)
+    target_link_libraries(${t} PRIVATE user32 gdi32 imm32)
+    add_test(NAME ${t} COMMAND ${t})
+endforeach()
+
+add_executable(test_update test_update.cpp)
+target_link_libraries(test_update PRIVATE mgmp_update)
+add_test(NAME test_update COMMAND test_update)
+
 add_executable(test_proto test_proto.cpp)
 target_include_directories(test_proto PRIVATE ${CMAKE_SOURCE_DIR}/src/net)
 add_test(NAME test_proto COMMAND test_proto)
 
-add_executable(test_house_net test_house_net.cpp ${CMAKE_SOURCE_DIR}/src/net/mgmp_net.cpp)
+add_executable(test_nodehash test_nodehash.cpp
+    ${CMAKE_SOURCE_DIR}/src/session/mgmp_nodehash.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/mgmp_mem.cpp)
+target_include_directories(test_nodehash PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/core ${CMAKE_SOURCE_DIR}/src/net
+    ${CMAKE_SOURCE_DIR}/src/session ${CMAKE_SOURCE_DIR}/src/determinism)
+target_compile_definitions(test_nodehash PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+add_test(NAME test_nodehash COMMAND test_nodehash)
+
+add_executable(test_house_net test_house_net.cpp ${CMAKE_SOURCE_DIR}/src/net/mgmp_net.cpp
+    ${CMAKE_SOURCE_DIR}/src/net/mgmp_steam.cpp)
 target_include_directories(test_house_net PRIVATE
     ${CMAKE_SOURCE_DIR}/src/net ${CMAKE_SOURCE_DIR}/src/core)
 target_compile_definitions(test_house_net PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(test_house_net PRIVATE ws2_32)
 add_test(NAME test_house_net COMMAND test_house_net)
 
+add_executable(test_admission test_admission.cpp ${CMAKE_SOURCE_DIR}/src/net/mgmp_net.cpp
+    ${CMAKE_SOURCE_DIR}/src/net/mgmp_steam.cpp)
+target_include_directories(test_admission PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/net ${CMAKE_SOURCE_DIR}/src/core)
+target_compile_definitions(test_admission PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(test_admission PRIVATE ws2_32)
+add_test(NAME test_admission COMMAND test_admission)
+set_tests_properties(test_admission PROPERTIES TIMEOUT 20)
+
+add_executable(test_steam test_steam.cpp
+    ${CMAKE_SOURCE_DIR}/src/net/mgmp_net.cpp
+    ${CMAKE_SOURCE_DIR}/src/net/mgmp_steam.cpp)
+target_include_directories(test_steam PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/net ${CMAKE_SOURCE_DIR}/src/core)
+target_compile_definitions(test_steam PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX MGMP_STEAM_TEST)
+add_test(NAME test_steam COMMAND test_steam)
+
+add_executable(test_room test_room.cpp)
+target_include_directories(test_room PRIVATE ${CMAKE_SOURCE_DIR}/src/net)
+add_test(NAME test_room COMMAND test_room)
+
+add_executable(test_expedition test_expedition.cpp expedition_replay.cpp)
+target_compile_definitions(test_expedition PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(test_expedition PRIVATE mgmp_expedition)
+add_test(NAME test_expedition COMMAND test_expedition)
+
+add_executable(test_preflight test_preflight.cpp)
+target_compile_definitions(test_preflight PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_include_directories(test_preflight PRIVATE ${CMAKE_SOURCE_DIR}/third_party)
+target_link_libraries(test_preflight PRIVATE mgmp_expedition bcrypt advapi32 user32 shell32)
+add_test(NAME test_preflight COMMAND test_preflight)
+
+add_executable(test_item_text test_item_text.cpp)
+target_compile_options(test_item_text PRIVATE /utf-8)
+target_include_directories(test_item_text PRIVATE ${CMAKE_SOURCE_DIR}/src/ui)
+add_test(NAME test_item_text COMMAND test_item_text)
+
+add_executable(test_route_label test_route_label.cpp ${CMAKE_SOURCE_DIR}/src/core/mgmp_gpak.cpp)
+target_compile_options(test_route_label PRIVATE /utf-8)
+target_compile_definitions(test_route_label PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_include_directories(test_route_label PRIVATE ${CMAKE_SOURCE_DIR}/src/ui ${CMAKE_SOURCE_DIR}/src/core)
+add_test(NAME test_route_label COMMAND test_route_label)
+
+add_executable(test_route_agreement test_route_agreement.cpp)
+target_include_directories(test_route_agreement PRIVATE ${CMAKE_SOURCE_DIR}/src/session ${CMAKE_SOURCE_DIR}/src/net)
+add_test(NAME test_route_agreement COMMAND test_route_agreement)
+
+add_executable(test_partner_view test_partner_view.cpp)
+target_compile_definitions(test_partner_view PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_include_directories(test_partner_view PRIVATE ${CMAKE_SOURCE_DIR}/src/ui)
+target_link_libraries(test_partner_view PRIVATE mgmp_expedition)
+add_test(NAME test_partner_view COMMAND test_partner_view)
+add_executable(test_cat_profile test_cat_profile.cpp)
+target_compile_definitions(test_cat_profile PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(test_cat_profile PRIVATE mgmp_expedition)
+add_test(NAME test_cat_profile COMMAND test_cat_profile)
+add_executable(test_journal test_journal.cpp)
+target_compile_definitions(test_journal PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(test_journal PRIVATE mgmp_expedition)
+add_test(NAME test_journal COMMAND test_journal)
+add_test(NAME test_journal_bonus COMMAND test_journal --bonus)
+add_test(NAME test_journal_prior_review COMMAND test_journal --prior-review)
+
+add_executable(test_expedition_progress test_expedition_progress.cpp)
+target_compile_definitions(test_expedition_progress PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(test_expedition_progress PRIVATE mgmp_expedition)
+add_test(NAME test_expedition_progress COMMAND test_expedition_progress)
+
+add_executable(test_recovery test_recovery.cpp)
+target_compile_definitions(test_recovery PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(test_recovery PRIVATE mgmp_expedition)
+add_test(NAME test_recovery COMMAND test_recovery)
+
+add_executable(test_recovery_install test_recovery_install.cpp)
+target_compile_definitions(test_recovery_install PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX MGMP_RECOVERY_TEST)
+target_compile_options(test_recovery_install PRIVATE /utf-8)
+target_include_directories(test_recovery_install PRIVATE ${CMAKE_SOURCE_DIR}/third_party)
+target_link_libraries(test_recovery_install PRIVATE mgmp_expedition bcrypt advapi32 user32 shell32)
+add_test(NAME test_recovery_install COMMAND test_recovery_install)
+
+add_executable(test_expedition_loot test_expedition_loot.cpp)
+target_compile_definitions(test_expedition_loot PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(test_expedition_loot PRIVATE mgmp_expedition)
+add_test(NAME test_expedition_loot COMMAND test_expedition_loot)
+
+add_executable(test_expedition_wire test_expedition_wire.cpp)
+target_include_directories(test_expedition_wire PRIVATE ${CMAKE_SOURCE_DIR}/src/net)
+add_test(NAME test_expedition_wire COMMAND test_expedition_wire)
+
+# Both drivers exercise the same production TCP + expedition code and the
+# same isolated game/Steam boundary. Neither is linked into the game DLL.
+add_library(mgmp_link_fixture OBJECT
+    test_session_game.cpp
+    test_session_steam.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/mgmp_config.cpp
+    ${CMAKE_SOURCE_DIR}/src/core/mgmp_mem.cpp
+    ${CMAKE_SOURCE_DIR}/src/session/mgmp_session.cpp
+    ${CMAKE_SOURCE_DIR}/src/session/mgmp_leave.cpp
+    ${CMAKE_SOURCE_DIR}/src/session/mgmp_savefile.cpp
+    ${CMAKE_SOURCE_DIR}/src/session/mgmp_expedition.cpp
+    ${CMAKE_SOURCE_DIR}/src/session/mgmp_continuity.cpp
+    ${CMAKE_SOURCE_DIR}/src/session/mgmp_continue.cpp
+    ${CMAKE_SOURCE_DIR}/src/session/mgmp_checkpoint.cpp
+    ${CMAKE_SOURCE_DIR}/src/session/mgmp_follow.cpp
+    ${CMAKE_SOURCE_DIR}/src/net/mgmp_net.cpp
+    ${CMAKE_SOURCE_DIR}/src/net/mgmp_steam.cpp)
+target_include_directories(mgmp_link_fixture PUBLIC ${CMAKE_SOURCE_DIR}/src/core
+    ${CMAKE_SOURCE_DIR}/src/determinism ${CMAKE_SOURCE_DIR}/third_party)
+target_compile_definitions(mgmp_link_fixture PUBLIC
+    WIN32_LEAN_AND_MEAN NOMINMAX MGMP_SESSION_TEST MGMP_STEAM_TEST _CRT_SECURE_NO_WARNINGS)
+target_link_libraries(mgmp_link_fixture PUBLIC mgmp_expedition ws2_32 bcrypt)
+add_executable(test_expedition_link test_expedition_link.cpp)
+target_link_libraries(test_expedition_link PRIVATE mgmp_link_fixture)
+add_executable(mgmp_ctl ${CMAKE_SOURCE_DIR}/tools/mgmp_ctl.cpp
+    ${CMAKE_SOURCE_DIR}/tools/mgmp_ctl_live.cpp mgmp_ctl_peer.cpp)
+target_link_libraries(mgmp_ctl PRIVATE mgmp_link_fixture)
+target_compile_options(mgmp_ctl PRIVATE /utf-8 /W3)
+set_target_properties(mgmp_ctl PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_executable(test_ctl_observer test_ctl_observer.cpp mgmp_ctl_peer.cpp
+    ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect.cpp)
+target_compile_definitions(test_ctl_observer PRIVATE MGMP_OBSERVER_FIXTURE)
+target_link_libraries(test_ctl_observer PRIVATE mgmp_link_fixture advapi32)
+set(tcp_outcomes box_bonus box_inventory_wait box_event_wait box_busy box_pause_map box_disconnect box_failed box_rng box_timeout box_moved box_unlock
+                 box box_solo box_lost_ack box_abort box_mismatch box_change success fail halt drop drop_review drop_draft wrong_turn no_loot slot_changed stage_fail changed_mirror
+                 guest_drop host_saved guest_saved slot_panel guest_quit host_quit slow_guest early_return
+                 mismatch missing_redirect lost_return lost_snapshot lost_prepared lost_confirm
+                 lost_receipt lost_review lost_pick lost_delivery lost_approval lost_applied bad_summary)
+set(steam_outcomes box_bonus_steam box_inventory_wait_steam box_event_wait_steam box_busy_steam box_steam box_lab box_solo_lab box_solo_code steam_invite steam_code lab_copy lost_selection lost_selection_ack selection_timeout slow_selection
+                   steam_lost_snapshot steam_lost_prepared steam_lost_review steam_lost_pick steam_lost_approval)
+list(APPEND tcp_outcomes box_intro_host box_route box_route_cancel box_route_drop box_route_wrong box_route_mixed box_pause_map_drop)
+list(APPEND steam_outcomes box_intro_steam box_route_steam)
+foreach(outcome IN LISTS tcp_outcomes steam_outcomes)
+    add_test(NAME test_expedition_${outcome} COMMAND test_expedition_link ${outcome})
+    set_tests_properties(test_expedition_${outcome} PROPERTIES TIMEOUT 25)
+endforeach()
+
+foreach(connection tcp invite code)
+    add_test(NAME test_shared_${connection} COMMAND test_expedition_link shared_${connection})
+    set_tests_properties(test_shared_${connection} PROPERTIES TIMEOUT 25)
+endforeach()
+
+# Isolate the real Winsock tests from the in-process Steam API double.
+add_test(NAME test_resume_tcp COMMAND test_expedition_link cycle_tcp)
+add_test(NAME test_resume_steam COMMAND test_expedition_link cycle_steam)
+add_test(NAME test_resume_lab COMMAND test_expedition_link cycle_lab)
+set_tests_properties(test_resume_tcp PROPERTIES TIMEOUT 95 LABELS tcp)
+set_tests_properties(test_resume_steam test_resume_lab PROPERTIES TIMEOUT 95 LABELS steam_mock)
+set_tests_properties(test_house_net test_admission test_shared_tcp PROPERTIES LABELS tcp)
+foreach(outcome IN LISTS tcp_outcomes)
+    set_tests_properties(test_expedition_${outcome} PROPERTIES LABELS tcp)
+endforeach()
+set_tests_properties(test_steam test_shared_invite test_shared_code PROPERTIES LABELS steam_mock)
+foreach(outcome IN LISTS steam_outcomes)
+    set_tests_properties(test_expedition_${outcome} PROPERTIES LABELS steam_mock)
+endforeach()
 add_executable(test_hashring test_hashring.cpp)
 target_include_directories(test_hashring PRIVATE ${CMAKE_SOURCE_DIR}/src/net)
 add_test(NAME test_hashring COMMAND test_hashring)
@@ -60,6 +260,20 @@ target_include_directories(test_config PRIVATE
 target_compile_definitions(test_config PRIVATE
     WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS NOMINMAX)
 add_test(NAME test_config COMMAND test_config)
+
+find_program(MGMP_TEST_PYTHON NAMES python)
+add_test(NAME test_mgmp_ctl_demo COMMAND mgmp_ctl --demo)
+set_tests_properties(test_mgmp_ctl_demo PROPERTIES TIMEOUT 25 LABELS tcp)
+if(MGMP_TEST_PYTHON)
+    add_test(NAME test_ctl_live COMMAND "${MGMP_TEST_PYTHON}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_ctl_live.py" "$<TARGET_FILE:mgmp_ctl>" "$<TARGET_FILE:test_ctl_observer>")
+    set_tests_properties(test_ctl_live PROPERTIES TIMEOUT 60 LABELS tcp)
+    add_test(NAME test_mgmp_ctl COMMAND "${MGMP_TEST_PYTHON}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_mgmp_ctl.py" "$<TARGET_FILE:mgmp_ctl>")
+    set_tests_properties(test_mgmp_ctl PROPERTIES TIMEOUT 65 LABELS tcp)
+    add_test(NAME test_coop_trace
+        COMMAND "${MGMP_TEST_PYTHON}" -B "${CMAKE_CURRENT_SOURCE_DIR}/test_coop_trace.py")
+endif()
 
 foreach(t test_proto test_hashring test_timedelay test_barrier test_split test_spawn_control test_draft test_battleid test_config)
     target_compile_options(${t} PRIVATE /W3)

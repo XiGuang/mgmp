@@ -4,6 +4,7 @@
 // RVAs and trace the turn/command boundaries. No networking, no determinism
 // work, no state changes.
 #include "mgmp_addresses.h"
+#include "mgmp_build.h"
 #include "mgmp_crash.h"
 #include "mgmp_config.h"
 #include "mgmp_tuning.h"
@@ -63,6 +64,7 @@ DWORD WINAPI init_thread(LPVOID) {
     uintptr_t base     = (uintptr_t)main_mod;
 
     log_raw("=== mgmp ===");
+    log_raw("version: %s", kBuildLabel);
     log_raw("host   : %S", exe);
     log_raw("base   : %p  (pinned imagebase 0x140000000)", (void*)base);
     log_raw("pid    : %lu", GetCurrentProcessId());

@@ -181,7 +181,7 @@ int main() {
         a.battle_id = 0xABCDEF0123456789ull;
         a.cat = 0x01020304; a.active = 1; a.slot_kind = 4; a.slot_index = 2;
         a.tx = 6; a.ty = -3; a.dx = -1; a.dy = 0;
-        strcpy(a.gon, "FireballSpell");
+        strcpy_s(a.gon, "FireballSpell");
         uint32_t n = enc_aim(buf, sizeof(buf), a);
         check(n > 0, "encodes");
         Reader r(buf, n);
@@ -201,7 +201,7 @@ int main() {
         // swallowed/carried and uses LennyStruggle) must decode without closing
         // the connection; grid-indexing calls guard bounds at the use site.
         AimMsg a{}; a.cat = 8; a.active = 1; a.tx = -4000; a.ty = -4000; a.dx = 0; a.dy = -1;
-        strcpy(a.gon, "LennyStruggle");
+        strcpy_s(a.gon, "LennyStruggle");
         uint32_t n = enc_aim(buf, sizeof(buf), a);
         Reader r(buf, n); r.u8v();
         AimMsg o{};
@@ -210,7 +210,7 @@ int main() {
     }
     {
         AimMsg a{}; a.cat = 1; a.active = 1; a.tx = 2; a.ty = 3;
-        strcpy(a.gon, "DefaultMove");
+        strcpy_s(a.gon, "DefaultMove");
         uint32_t n = enc_aim(buf, sizeof(buf), a);
         for (uint32_t cut = 1; cut < n; ++cut) {
             Reader r(buf, cut); r.u8v();
@@ -523,7 +523,7 @@ int main() {
         out.size = (uint32_t)sizeof(save);
         out.hash = savefile_hash(save, out.size);
         out.fresh = 1;
-        strcpy(out.name, "steamcampaign03.sav");
+        strcpy_s(out.name, "steamcampaign03.sav");
         out.data = save;
 
         uint32_t cap = savefile_frame_size(out);
@@ -562,7 +562,7 @@ int main() {
             out.size  = (uint32_t)sizeof(save);
             out.hash  = savefile_hash(save, out.size);
             out.fresh = (uint8_t)want;
-            strcpy(out.name, "steamcampaign02.sav");
+            strcpy_s(out.name, "steamcampaign02.sav");
             out.data = save;
 
             uint32_t cap = savefile_frame_size(out);
@@ -592,7 +592,7 @@ int main() {
         const char* names[] = { "House", "MainMenu", "" };
         for (const char* want : names) {
             HostLeftMsg out{};
-            strcpy(out.scene, want);
+            strcpy_s(out.scene, want);
 
             uint8_t  frame[128];
             uint32_t n = enc_hostleft(frame, sizeof(frame), out);
@@ -612,7 +612,7 @@ int main() {
         SaveFileMsg out{};
         out.slot = 0; out.size = sizeof(payload);
         out.hash = savefile_hash(payload, out.size);
-        strcpy(out.name, "steamcampaign01.sav");
+        strcpy_s(out.name, "steamcampaign01.sav");
         out.data = payload;
 
         uint8_t frame[512];
@@ -657,6 +657,7 @@ int main() {
 
         InventoryMsg out{};
         out.coins = -3; out.food = 41; out.boxes = 0;   // negative: it is an int
+        out.map_seed = 0x7134bcdef1234567ULL;
         out.hash  = 0x0123456789ABCDEFull;
         out.size[0] = sizeof(back);  out.data[0] = back;
         out.size[1] = sizeof(store); out.data[1] = store;
@@ -672,6 +673,7 @@ int main() {
         InventoryMsg in{};
         check(dec_inventory(r, in), "decodes");
         check(in.coins == -3 && in.food == 41 && in.boxes == 0, "scalars survive");
+        check(in.map_seed==out.map_seed, "post-event inventory remains tied to its map node");
         check(in.hash == out.hash, "hash survives");
         check(in.size[0] == sizeof(back) && in.size[1] == sizeof(store), "sizes");
         check(in.size[2] == 0 && in.data[2] == nullptr, "an empty bucket stays empty");
@@ -689,6 +691,7 @@ int main() {
         Reader r2(frame_empty, n2); r2.u8v();
         InventoryMsg in2{};
         check(dec_inventory(r2, in2), "and decodes");
+        check(!in2.map_seed, "pre-entry inventory is not a map preview");
         check(in2.size[0] == 0 && in2.size[1] == 0 && in2.size[2] == 0, "as empty");
 
         // Truncation and absurd lengths must be refused before any malloc.
@@ -700,7 +703,7 @@ int main() {
 
         Writer w(frame, sizeof(frame));
         w.u8v(MSG_INVENTORY);
-        w.i32v(0); w.i32v(0); w.i32v(0); w.u64v(0);
+        w.i32v(0); w.i32v(0); w.i32v(0); w.u64v(0); w.u64v(0);
         w.u32v(8); w.u32v(kMaxInvBytes + 1); w.u32v(0);
         Reader r4(frame, w.len); r4.u8v();
         InventoryMsg in4{};

@@ -1,0 +1,7 @@
+# Negative example. The last command must fail and leave both homes intact.
+reset default
+both box add 1 2
+both ready
+host route propose desert normal
+guest route accept 1
+both launch alley

@@ -5,6 +5,11 @@
 #include "mgmp_overlay.h"
 #include "mgmp_session.h"
 #include "mgmp_net.h"
+#include "mgmp_steam.h"
+#include "mgmp_expedition.h"
+#include "mgmp_continuity.h"
+#include "mgmp_addresses.h"
+#include "mgmp_resolve.h"
 #include "mgmp_catsync.h"
 #include "mgmp_invsync.h"
 #include "mgmp_aim.h"
@@ -23,11 +28,15 @@
 #include "mgmp_log.h"
 
 #include <windows.h>
+#include <bcrypt.h>
 #include <cstdio>
 #include <cstdarg>
 #include <cstring>
 
 namespace mgmp {
+#if defined(MGMP_SESSION_TEST)
+const wchar_t* test_session_root();
+#endif
 namespace {
 
 enum class Phase { Off, Waiting, HelloSent, Ready, Refused, Disconnected };
@@ -35,11 +44,21 @@ enum class Phase { Off, Waiting, HelloSent, Ready, Refused, Disconnected };
 // A runtime host/join/disconnect asked for by the debug panel, applied at the
 // top of session_update. See the note on session_request_host in the header for
 // why it cannot be applied where it is asked for.
-enum class Request : uint8_t { None, Host, Join, Disconnect };
+enum class Request : uint8_t {
+    None, Host, Join, SteamHost, SteamJoin, RoomHost, RoomJoin, Approve, Reject, Disconnect
+};
 
 struct State {
     Phase    phase = Phase::Off;
     bool     started = false;
+    bool     own_cats = false;
+    bool     gameplay = false;
+    uint64_t nonce = 0, peer_nonce = 0;
+    std::array<uint8_t,16> challenge{},peer_challenge{};
+    bool continuing=false;
+    bool     host_verified = false;
+    bool     checked_save_support = false;
+    ULONGLONG hello_sent_at = 0;
     char     status[192] = "off";
     uint64_t gpak_hash = 0;
     uint64_t build_hash = 0;
@@ -50,6 +69,9 @@ struct State {
     Request  request = Request::None;
     char     req_addr[64] = {};
     uint16_t req_port = 0;
+    uint64_t req_friend = 0;
+    uint64_t req_attempt = 0;
+    char     req_code[96] = {};
     char     last_action[128] = {};
 };
 
@@ -73,10 +95,14 @@ uint64_t fnv1a(const void* p, size_t n, uint64_t h = 1469598103934665603ULL) {
 // first megabyte.
 uint64_t hash_gpak() {
     wchar_t exe[MAX_PATH] = {};
+#if defined(MGMP_SESSION_TEST)
+    wcscpy_s(exe, test_session_root());
+#else
     if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) return 0;
     wchar_t* slash = wcsrchr(exe, L'\\');
     if (!slash) return 0;
     *slash = 0;
+#endif
 
     wchar_t path[MAX_PATH];
     _snwprintf_s(path, _TRUNCATE, L"%s\\resources.gpak", exe);
@@ -123,10 +149,44 @@ void set_status(const char* fmt, ...) {
     va_end(ap);
 }
 
+// Configured TCP sessions start opening their sockets before hook installation.
+// Check support once on the first live frame, before either side sends HELLO.
+// In particular never auto-click a guest card without the redirect in place.
+bool save_support() {
+    if (!g.own_cats && net_role()==NetRole::Host) return true;
+    if (!hooks_is_live(T_SaveSelUpdate) || !hooks_is_live(T_SaveSlotClick) ||
+        !hooks_is_live(T_MewDirectorInit)) return false;
+    if (!g.own_cats) return true;
+    if (config().net_native_box && (!hooks_is_live(T_ButchBoxPlace) ||
+        !hooks_is_live(T_GoOnAdventure) || !hooks_is_live(T_EnterNode) ||
+        !hooks_is_live(T_MapUpdate) || !hooks_is_live(T_ButtonUpdate) || !addr_of_call(C_ButtonClick) ||
+        !hooks_is_live(T_HousePassDay) || !addr_of_call(C_StrAssign) ||
+        !addr_of_call(C_PodBuf8Resize) || !addr_of_call(C_VecStrPushBack))) return false;
+    return hooks_is_live(T_StartAdventureCb) && hooks_is_live(T_ReturnHouseSuccess) &&
+           hooks_is_live(T_ReturnHouseFail) && addr_of_data(D_MewDirectorPtr) &&
+           addr_of_call(C_SQLiteWalCheckpoint) && addr_of_call(C_SaveAdventure) &&
+           addr_of_call(C_ComponentDestroy) && addr_of_call(C_SceneCreateEntity) &&
+           addr_of_call(C_SceneCreateMewDirector) && addr_of_call(C_MewDirectorContinueSave);
+}
+
 bool check_peer(const Hello& h, char* why, size_t why_size) {
     if (h.proto != kProtoVersion) {
         _snprintf_s(why, why_size, _TRUNCATE,
                     "protocol %u, this build speaks %u", h.proto, kProtoVersion);
+        return false;
+    }
+    if (!!h.expedition_nonce != g.own_cats || h.native_box!=(g.own_cats && config().net_native_box)) {
+        _snprintf_s(why, why_size, _TRUNCATE, "Both players must use the same Own cats setting.");
+        return false;
+    }
+    if (h.native_box && (bool(h.continuing)!=g.continuing || h.challenge==std::array<uint8_t,16>{} ||
+                         h.challenge==g.challenge)) {
+        _snprintf_s(why,why_size,_TRUNCATE,"Both players must choose the same suspended adventure first.");
+        return false;
+    }
+    if (g.own_cats && (h.expedition_nonce == g.nonce || !h.gpak_hash || !g.gpak_hash ||
+                       !h.build_hash || !g.build_hash)) {
+        _snprintf_s(why, why_size, _TRUNCATE, "Cannot verify expedition or game identity.");
         return false;
     }
     if (g.build_hash && h.build_hash && h.build_hash != g.build_hash) {
@@ -149,6 +209,9 @@ Hello our_hello() {
     h.proto      = kProtoVersion;
     h.gpak_hash  = g.gpak_hash;
     h.build_hash = g.build_hash;
+    h.expedition_nonce = g.nonce;
+    h.native_box = g.own_cats && config().net_native_box;
+    h.continuing=g.continuing; h.challenge=g.challenge;
     _snprintf_s(h.name, sizeof(h.name), _TRUNCATE, "%s",
                 net_role() == NetRole::Host ? "host" : "client");
     return h;
@@ -156,6 +219,7 @@ Hello our_hello() {
 
 void send_our_hello() {
     net_send_hello(our_hello());
+    g.hello_sent_at = GetTickCount64();
     g.phase = Phase::HelloSent;
 }
 
@@ -170,20 +234,9 @@ void go_ready(const char* how) {
     g.phase = Phase::Ready;
     set_status("ready (%s)", how);
     log_line("SESSION", "handshake complete -- %s", how);
-    lockstep_init();
-    follow_init();
-    draft_init();
     savefile_init();
-    leave_init();
-    catsync_init();
-    invsync_init();
-    runhist_init();
-    nodehash_init();
-    aim_init();
-    choice_init();
-    cursor_init();
-    overlay_init();
-    house_init();
+    if (!session_native_box()) session_gameplay(true);
+    if (g.own_cats) expedition::init(net_role() == NetRole::Client, g.nonce ^ g.peer_nonce);
 }
 
 // Refuse one peer. On the host the session survives it -- the other players keep
@@ -224,7 +277,17 @@ void handle_hello(uint8_t from, const Hello& h) {
     log_line("SESSION", "peer %u '%s' accepted (proto %u)",
              (unsigned)from, h.name[0] ? h.name : "?", h.proto);
 
-    if (net_role() != NetRole::Host) return;
+    if (g.own_cats && (g.phase == Phase::Ready || (g.peer_nonce && g.peer_nonce != h.expedition_nonce))) {
+        if (h.expedition_nonce == g.peer_nonce) return; // duplicate HELLO
+        refuse_peer(from, "Own cats requires a fresh session for both players.");
+        return;
+    }
+    g.peer_nonce = h.expedition_nonce;
+    g.peer_challenge=h.challenge;
+    if (net_role() != NetRole::Host) {
+        g.host_verified = from == kHostPeer;
+        return;
+    }
 
     // Answer with OUR hello, to this peer specifically.
     //
@@ -255,12 +318,19 @@ void handle_hello(uint8_t from, const Hello& h) {
         w.cats[w.cat_count++] = cfg.net_control[i];
     // To that peer only. A broadcast would re-welcome the players already in
     // the battle and hand them a fresh RNG state mid-run.
-    net_send_welcome_to(from, w);
+    if (!net_send_welcome_to(from, w)) {
+        log_line("SESSION", "peer %u went away before admission", (unsigned)from);
+        if (g.phase != Phase::Ready) g.peer_nonce = 0;
+        return;
+    }
 
     // Ordering matters: go_ready is what arms the savefile module on the very
     // first peer, and it is a no-op on every peer after that. Either way it has
     // to have happened before the catch-up send.
     go_ready("host");
+    // Neither independent slot, nor the campaign from a previous session,
+    // is a catch-up checkpoint. Wait for both native slot choices.
+    if (g.own_cats) return;
 
     // Route joiner catch-up by host phase: when the host is in House or
     // adventure preparation, publish the active House checkpoint + live
@@ -340,7 +410,37 @@ void note_action(const char* fmt, ...) {
 // Open a socket in one role and arm the handshake. The one path into a live
 // session, whether the ini asked for it at launch or somebody pressed a button
 // forty minutes in -- so a runtime connect cannot drift from the launch one.
-bool begin(bool host, const char* addr, uint16_t port) {
+bool begin(bool host, const char* addr, uint16_t port, uint64_t friend_id = 0,
+           const char* code = nullptr) {
+    g.host_verified = false;
+    g.checked_save_support = false;
+    g.nonce = g.peer_nonce = 0;
+    g.challenge=g.peer_challenge={};
+    g.continuing=continuity::reconnecting();
+    if (!continuity::connect_as(host,friend_id!=0 || code!=nullptr) ||
+        (g.continuing && (!g.own_cats || !config().net_native_box))) {
+        set_status("Resume requires the original role and transport.");
+        return false;
+    }
+    if (!g.continuing && g.own_cats && config().net_native_box && savefile_local_selected() && !savefile_local_ready()) {
+        set_status("Select your own save and connect from home before adventure.");
+        config_clear_role();
+        return false;
+    }
+    if (g.own_cats && (!config().ui || !config().net_control_auto ||
+                        !config().net_follow || !tune::kHouseCoop)) {
+        set_status("Own cats requires UI, follow and auto control.");
+        config_clear_role();
+        return false;
+    }
+    if (g.own_cats && (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&g.nonce),
+                       sizeof(g.nonce), BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0 || !g.nonce ||
+                       (config().net_native_box && BCryptGenRandom(nullptr,g.challenge.data(),
+                           ULONG(g.challenge.size()),BCRYPT_USE_SYSTEM_PREFERRED_RNG)!=0))) {
+        set_status("Could not generate an expedition ID.");
+        config_clear_role();
+        return false;
+    }
     g.started       = true;
     g.dropped_types = 0;   // a fresh session gets a fresh set of warnings
 
@@ -362,7 +462,7 @@ bool begin(bool host, const char* addr, uint16_t port) {
         if (late)
             log_line("SESSION", "installed %d hook(s) that role = off had skipped",
                      late);
-        else
+        else if (!hooks_is_live(T_SFStoreBlob) || !hooks_is_live(T_SFLoadBlob))
             log_line_lvl(LogLevel::Error, "SESSION",
                          "!! no hooks could be installed late -- this session will "
                          "run without the inventory serializer, the facing freeze "
@@ -379,8 +479,13 @@ bool begin(bool host, const char* addr, uint16_t port) {
                  (unsigned long long)g.gpak_hash, (unsigned long long)g.build_hash);
     }
 
-    if (!(host ? net_host(port) : net_join(addr, port))) {
+    const bool opened = (friend_id || code) ? net_steam_start(host, friend_id, code)
+                                            : (host ? net_host(port, config().net_loopback_only, g.own_cats)
+                                                    : net_join(addr, port));
+    if (!opened) {
         set_status("failed: %s", net_error());
+        net_shutdown();
+        config_clear_role();
         g.phase = Phase::Off;
         // Left started = false so another attempt is possible. A failed dial is
         // the single most likely thing to want to retry, and the reconnect
@@ -390,7 +495,9 @@ bool begin(bool host, const char* addr, uint16_t port) {
     }
 
     g.phase = Phase::Waiting;
-    if (host) set_status("hosting on port %u", (unsigned)port);
+    if (code) set_status(host ? "waiting for room requests" : "waiting for host approval");
+    else if (friend_id) set_status("waiting for Steam friend");
+    else if (host) set_status("hosting on port %u", (unsigned)port);
     else      set_status("joining %s:%u", addr, (unsigned)port);
     return true;
 }
@@ -402,11 +509,23 @@ void apply_request() {
     if (req == Request::None) return;
     g.request = Request::None;
 
+    if (req == Request::Approve || req == Request::Reject) {
+        const bool approve = req == Request::Approve;
+        if (!steam::decide(g.req_friend, g.req_attempt, approve))
+            note_action("!! Room request expired or Steam unavailable.");
+        else {
+            if (approve) set_status("connecting to approved player");
+            note_action(approve ? "Room request approved." : "Room request declined.");
+        }
+        return;
+    }
+
     // Always tear down first, whichever way round. Host-while-hosting and
     // join-while-joined both mean "start over" -- that is what the button is
     // for during a reconnect test -- and net_host would otherwise fail to bind
     // a port this process still holds.
     if (g.started || net_active()) {
+        steam::stop(true);
         session_shutdown();
         if (req == Request::Disconnect)
             note_action("disconnected on request from the panel");
@@ -417,13 +536,27 @@ void apply_request() {
 
     if (req == Request::Disconnect) return;
 
+    if (req == Request::RoomHost || req == Request::RoomJoin) {
+        const bool host = req == Request::RoomHost;
+        if (begin(host, nullptr, 0, 0, g.req_code))
+            note_action(host ? "Steam room created." : "Steam room request sent.");
+        else note_action("!! %s", g.status);
+        return;
+    }
+    if (req == Request::SteamHost || req == Request::SteamJoin) {
+        const bool host = req == Request::SteamHost;
+        if (g.req_friend && begin(host, nullptr, 0, g.req_friend))
+            note_action("Steam %s requested", host ? "host" : "join");
+        else note_action("!! Steam failed: %s", g.status);
+        return;
+    }
     const bool host = (req == Request::Host);
     if (begin(host, g.req_addr, g.req_port)) {
         if (host) note_action("hosting on port %u (from the panel)", (unsigned)g.req_port);
         else      note_action("dialling %s:%u (from the panel)", g.req_addr,
                               (unsigned)g.req_port);
     } else {
-        note_action("!! could not %s: %s", host ? "host" : "connect", net_error());
+        note_action("!! could not %s: %s", host ? "host" : "connect", g.status);
     }
 }
 
@@ -433,6 +566,7 @@ bool session_start() {
     if (g.started) return g.phase != Phase::Off;
 
     const Config& cfg = config();
+    g.own_cats = cfg.net_own_cats;
     bool host   = _stricmp(cfg.net_role, "host") == 0;
     bool client = _stricmp(cfg.net_role, "client") == 0;
     if (!host && !client) {
@@ -457,17 +591,75 @@ void session_request_join(const char* addr, uint16_t port) {
     _snprintf_s(g.req_addr, sizeof(g.req_addr), _TRUNCATE, "%s", addr ? addr : "");
 }
 
+void session_request_steam(bool host, uint64_t friend_id) {
+    if (!friend_id) return;
+    g.req_friend = friend_id;
+    g.request = host ? Request::SteamHost : Request::SteamJoin;
+}
+
+void session_request_room(const char* code) {
+    if (net_active() || session_request_pending()) return;
+    g.request = code ? Request::RoomJoin : Request::RoomHost;
+    strncpy_s(g.req_code, code ? code : "", _TRUNCATE);
+}
+
+void session_room_decide(uint64_t id, uint64_t attempt, bool approve) {
+    if (!steam::in_room() || session_request_pending()) return;
+    g.req_friend = id;
+    g.req_attempt = attempt;
+    g.request = approve ? Request::Approve : Request::Reject;
+}
+
 void session_request_disconnect() { g.request = Request::Disconnect; }
 
 bool        session_request_pending() { return g.request != Request::None; }
 const char* session_last_action()     { return g.last_action; }
 
-void session_shutdown() {
-    if (!g.started) return;
+bool session_native_box() { return session_own_cats() && config().net_native_box; }
+
+expedition::Partners session_partners() {
+    expedition::Partners p;
+    if (!session_native_box()) return p;
+    const bool host=net_role()==NetRole::Host;
+    p.build=g.build_hash; p.resources=g.gpak_hash;
+    if (steam::active()) {
+        p.host=host?steam::local_id():steam::peer_id();
+        p.guest=host?steam::peer_id():steam::local_id();
+        if (!p.host || !p.guest) return {};
+    }
+    const auto& a=host?g.challenge:g.peer_challenge;
+    const auto& b=host?g.peer_challenge:g.challenge;
+    std::copy(a.begin(),a.end(),p.key.begin());
+    std::copy(b.begin(),b.end(),p.key.begin()+a.size());
+    return p;
+}
+
+void session_gameplay(bool active) {
+    if (active==g.gameplay) return;
+    g.gameplay=active;
+    if (active) {
+        lockstep_init();
+        follow_init();
+        draft_init();
+        leave_init();
+        catsync_init();
+        invsync_init();
+        runhist_init();
+        nodehash_init();
+        aim_init();
+        choice_init();
+        cursor_init();
+        overlay_init();
+        house_init();
+        if (session_native_box()) { catsync_forget(); invsync_forget(); runhist_forget(); }
+        return;
+    }
+    // A native retry really leaves the battle. A shared-campaign rejoin,
+    // by contrast, must retain its live roster across a socket reconnect.
+    if (session_native_box()) lockstep_leave_run();
     cursor_shutdown();
     overlay_shutdown();
     house_shutdown();
-    savefile_shutdown();
     leave_shutdown();
     catsync_shutdown();
     invsync_shutdown();
@@ -478,18 +670,55 @@ void session_shutdown() {
     draft_shutdown();
     choice_shutdown();
     lockstep_shutdown();
+}
+
+void session_shutdown() {
+    if (!g.started) return;
+    continuity::disconnect();
+    session_gameplay(false);
+    savefile_shutdown();
+    expedition::reset();
     net_shutdown();
+    config_clear_role();
+    set_status("off");
     g.phase = Phase::Off;
     g.started = false;
 }
 
 void session_update() {
+    // Drop failed sessions on the game thread, outside any queue drain. The
+    // save-selection hook follows config().net_role even without a socket.
+    // Leaving it set to "client" would eat solo clicks after a failed join.
+    if (g.phase == Phase::Refused || g.phase == Phase::Disconnected) {
+        char reason[sizeof(g.status)]{};
+        strcpy_s(reason, g.status);
+        if (steam::active()) {
+            net_steam_pump(); // give an outgoing REFUSE a chance to flush
+            steam::stop(true);
+        }
+        session_shutdown();
+        set_status("%s", reason);
+        note_action("!! %s", reason);
+    }
     // BEFORE the early return below, deliberately: a Host or Join pressed with
     // no session at all arrives with phase == Off, which is precisely the state
     // that return exists to skip.
+    continuity::offline_pump();
     apply_request();
+    if (g.phase==Phase::Waiting && !g.checked_save_support) {
+        g.checked_save_support = true;
+        if (!save_support()) {
+            steam::stop(true);
+            session_shutdown();
+            set_status("Required save hooks unavailable. Check the game build.");
+            note_action("!! %s", g.status);
+            return;
+        }
+    }
+    net_steam_pump();
+    if (config().ui && !net_active()) steam::listen_for_invites();
 
-    if (g.phase == Phase::Off || g.phase == Phase::Refused || g.phase == Phase::Disconnected) return;
+    if (g.phase == Phase::Off) { savefile_solo_pump(); return; }
 
     // Send our HELLO as soon as the socket is up. Both sides do this
     // unconditionally, so neither has to know who speaks first.
@@ -497,20 +726,46 @@ void session_update() {
         send_our_hello();
 
     if (g.phase == Phase::Ready) {
-        lockstep_pump();
-        draft_tick();
+        if (g.gameplay) lockstep_pump();
+        else {
+            // Private homes never dispatch House/Inventory/Action frames.
+            NetMsg m{};
+            while (net_poll(m)) {
+                if (m.type==MSG_EXPEDITION) expedition::receive(m.from,m.expedition);
+                else if (m.type==MSG_SAVEFILE) savefile_on_message(m.savefile);
+                else if (m.type==MSG_HELLO) session_on_hello(m.from,m.hello);
+                else if (m.type==MSG_HOSTLEFT) expedition::interrupt("Host left.",false);
+                // Pump transitions before reading the next packet. A route
+                // commit can precede a prep preview in the very same burst,
+                // just as MapLoaded can precede the first gameplay packet.
+                const bool barrier=m.type==MSG_EXPEDITION &&
+                    (m.expedition.op==ExpeditionOp::MapLoaded || m.expedition.op==ExpeditionOp::HomeLoaded ||
+                     m.expedition.op==ExpeditionOp::Continuity || m.expedition.op==ExpeditionOp::Route);
+                net_msg_release(m);
+                if (barrier) break;
+            }
+        }
+        expedition::pump();
+        if (g.gameplay) draft_tick();
         // The host's save is published from here rather than at the click,
         // because the click routinely happens before a peer has connected --
         // and, on a new game, before the file it names exists on disk.
         savefile_pump();
         // Watches the loaded-scene list on both roles: the host for its own
         // departure, the client for its arrival back on the menu.
-        leave_pump();
+        if (g.gameplay) leave_pump();
 
         const NetState ns = net_state();
         if (ns == NetState::Closed || ns == NetState::Failed) {
             g.phase = Phase::Disconnected;
-            if (ns == NetState::Failed) {
+            if (g.own_cats) {
+                // On the next frame teardown resets the expedition's review
+                // panel. Keep the local outcome visible through that reset.
+                set_status(expedition::trip().stage() == expedition::Stage::Applied
+                           ? "Disconnected after saving locally. See mgmp_backups beside the save."
+                           : "Partner disconnected. Original preserved. Start a new session.");
+                log_line("SESSION", "!! %s (%s)", g.status, net_error());
+            } else if (ns == NetState::Failed) {
                 set_status("failed: %s", net_error());
                 log_line("SESSION", "!! connection failed in Ready phase: %s", net_error());
             } else {
@@ -534,6 +789,7 @@ void session_update() {
         switch (m.type) {
             case MSG_HELLO:
                 handle_hello(m.from, m.hello);
+                if (g.phase == Phase::Refused) { net_msg_release(m); return; }
                 break;
 
 
@@ -555,6 +811,11 @@ void session_update() {
 
             case MSG_WELCOME:
                 if (net_role() == NetRole::Client) {
+                    if (m.from != kHostPeer || !g.host_verified || net_self() == kNoPeer ||
+                        (g.own_cats && (net_self() != 1 || net_peer_count() != 2))) {
+                        refuse_peer(m.from, "Missing compatible host HELLO or roster.");
+                        return;
+                    }
                     // Refuse an overlapping split before anything else: two
                     // players driving one cat produces two decisions for one
                     // brain, which is a desync on the very first turn either
@@ -625,7 +886,7 @@ void session_update() {
                     // which owns the Ready path, take the rest of the queue on
                     // the very next line.
                     net_msg_release(m);
-                    lockstep_pump();
+                    if (g.gameplay) lockstep_pump();
                     return;
                 }
                 break;
@@ -638,7 +899,7 @@ void session_update() {
                     // complete a handshake until the host restarts.
                     log_line("SESSION", "!! peer %u refused us: %s (dropping peer, host stays up)",
                              (unsigned)m.from, m.refuse);
-                    net_disconnect_peer(m.from);
+                    net_disconnect_peer(m.from, m.connection);
                     break;
                 }
                 g.phase = Phase::Refused;
@@ -671,15 +932,35 @@ void session_update() {
         net_msg_release(m);
     }
 
-    if (net_state() == NetState::Failed) set_status("failed: %s", net_error());
-    else if (net_state() == NetState::Closed) {
+    if (net_state() == NetState::Failed) {
+        g.phase = Phase::Disconnected;
+        set_status("failed: %s", net_error());
+    } else if (net_state() == NetState::Closed) {
+        g.phase = Phase::Disconnected;
         const char* why = net_error();
         if (why && why[0]) set_status("peer disconnected (%s)", why);
         else               set_status("peer disconnected");
+    } else if (g.phase==Phase::HelloSent && net_role()==NetRole::Client &&
+               GetTickCount64()-g.hello_sent_at > 90000) {
+        g.phase = Phase::Disconnected;
+        set_status("Host handshake timed out. Check both mod versions.");
     }
 }
 
-bool        session_ready()  { return g.phase == Phase::Ready; }
+bool session_ready() {
+    // Phase::Ready keeps draining traffic for an established session, even
+    // after the last client leaves a TCP host. It is not a playable party.
+    if (g.phase != Phase::Ready || !net_active() || net_peer_count() < 2) return false;
+    if (!g.own_cats) return true;
+    return expedition::trip().stage() != expedition::Stage::Aborted &&
+           net_link_active(net_role() == NetRole::Host ? 1 : kHostPeer);
+}
+bool        session_own_cats() { return g.started && g.own_cats; }
+bool        session_wants_own_cats() { return g.own_cats; }
+void        session_set_own_cats(bool value) {
+    if (config().test_copy) value = true;
+    if (!g.started && !net_active() && !session_request_pending()) g.own_cats = value;
+}
 const char* session_status() { return g.status; }
 
 } // namespace mgmp
