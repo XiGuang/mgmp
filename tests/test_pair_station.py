@@ -123,6 +123,24 @@ class Cycles(PairFixture):
         self.request('guest', 2, 'station commit', False, generation=1, serial=7)
         self.assertFalse(self.request('guest', 3, 'game status')['frozen'])
 
+    def test_attended_driver_can_stop_after_gameplay_freezes(self):
+        self.env['MGMP_FIXTURE_CYCLE'] = '1'
+        self.pair()
+        driver = paired.Driver(paired.Endpoint(live.CLI, self.h.pid, self.hostkey), {})
+        lease = paired.Lease(driver, 1, dict(serial=7, commit='a'*40))
+        self.assertEqual(lease.check_pair()['generation'], 1)
+        driver.probe('menu')
+        self.assertFalse(driver.frozen)
+        driver.frozen = True
+        lease.switch(0)
+        self.assertTrue(lease.sealed)
+        self.assertFalse(driver.events)
+        for game in (self.g, self.h):
+            self.assertEqual(self.drive(game, 'status')['plays'], 0)
+        with self.assertRaisesRegex(lab.Stop, 'sealed'):
+            lease.switch(7)
+        self.confirmed(0)
+
     def test_two_phase_commit(self):
         self.env['MGMP_FIXTURE_CYCLE'] = '1'
         self.pair()
@@ -148,6 +166,9 @@ class Cycles(PairFixture):
         self.request('guest', 11, 'station commit', **params)
         self.assertFalse(self.request('host', 11, 'station status')['station']['committed'])
         self.request('host', 12, 'station commit', **params)
+        self.confirmed(8)
+
+    def confirmed(self, serial):
         # Only the test worker prints this line after the peer pulse exchange.
         import threading
         results = []
@@ -157,7 +178,7 @@ class Cycles(PairFixture):
             t.start()
         for t in readers:
             t.join(4)
-        self.assertEqual(results, ['confirmed 8\n', 'confirmed 8\n'])
+        self.assertEqual(results, [f'confirmed {serial}\n']*2)
         for game in (self.g, self.h):
             self.assertEqual(self.drive(game, 'status')['plays'], 0)
 

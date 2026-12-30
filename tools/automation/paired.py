@@ -6,6 +6,7 @@ Only the local station and its CLI children receive the temporary host key.
 import argparse
 from datetime import datetime, timezone
 import hashlib
+import hmac
 import itertools
 import json
 import os
@@ -451,17 +452,87 @@ class Driver:
             and r['prep']['observed'] for r in v.values()), 'prep inspect')
 
 
-def inspect_kit(root):
-    """Pin the installed launcher before asking it to fetch or run anything."""
+def driver_key(master, generation, serial):
+    data = f'mgmp-p57/driver/{generation}/{serial}'.encode('ascii')
+    return hmac.digest(master.encode('ascii'), data, 'sha256')[:16].hex()
+
+
+class Lease:
+    """One attended round. Never retry an uncertain restart or reuse this driver."""
+    def __init__(self, driver, generation, index):
+        self.driver = driver
+        self.serial = index['serial']
+        self.commit = index['commit']
+        self.generation = generation
+        self.sealed = False
+
+    def _request(self, side, phase, target=0):
+        d = self.driver
+        d.sequence[side] += 1
+        command = 'station ' + phase
+        q = dict(id=d.sequence[side], command=command)
+        if phase != 'status':
+            q.update(generation=self.generation, serial=target)
+        r = d.endpoint.request(side, q)
+        reason = dict(status='observed', prepare='cycle_prepared', commit='cycle_accepted')[phase]
+        check(type(r) is dict and r.get('ok') is True and r.get('result') == 'success'
+              and r.get('reason') == reason and r.get('replayed') is False and r.get('dispatched') is False
+              and r.get('command') == command and type(r.get('id')) is int and r['id'] == q['id']
+              and r.get('side') == side and type(r.get('station')) is dict
+              and type(r.get('frozen')) is bool and (phase == 'status' or r['frozen']),
+              'cycle_receipt_missing', 'INCONCLUSIVE')
+        info = r['station']
+        check(all(type(info.get(k)) is int for k in ('serial', 'generation', 'remaining_ms', 'target'))
+              and info['generation'] == self.generation and info['serial'] == self.serial
+              and info.get('kit_commit') == self.commit and info['target'] == target
+              and info.get('prepared') is (phase != 'status') and info.get('committed') is (phase == 'commit')
+              and info.get('previous_clean') is (self.generation > 1)
+              and 0 < info['remaining_ms'] <= 90*60*1000, 'cycle_identity_changed', 'FAIL')
+        if r['frozen']:
+            d.frozen = True
+        return info['remaining_ms']
+
+    def check_pair(self):
+        check(not self.sealed, 'cycle_already_sealed')
+        try:
+            remaining = min(self._request(side, 'status') for side in SIDES)
+            return dict(generation=self.generation, serial=self.serial, kit_commit=self.commit,
+                        previous_clean=self.generation > 1, remaining_ms=remaining)
+        except lab.Stop:
+            self.driver.frozen = self.sealed = True
+            raise
+
+    def switch(self, target):
+        check(type(target) is int and (target == 0 or self.serial <= target <= 0x7fffffff),
+              'invalid_target')
+        self.check_pair()
+        self.driver.frozen = self.sealed = True
+        for phase in ('prepare', 'commit'):
+            for side in ('guest', 'host'):
+                self._request(side, phase, target)
+
+
+def source_index():
+    # This is the developer's expected version. Each supervisor independently
+    # checks the signed receipt and every deployed file before executing it.
     kit = lab.ROOT / 'tests/kits'
     manifest = json.loads((kit / 'p57-r1-lab.json').read_bytes(), object_pairs_hook=unique)
     index = json.loads(manifest['payload'], object_pairs_hook=unique)
     archive = kit / 'p57-r1-lab.zip'
-    check(index['serial'] >= 2 and index['tag'] == lab.BUILD and
+    check(type(index['serial']) is int and 4 <= index['serial'] <= 0x7fffffff
+          and re.fullmatch(r'[0-9a-f]{40}', index['commit']) and index['tag'] == lab.BUILD and
           index['channel'] == 'XiGuang/mgmp/test/p57-live-inspect/station-v1' and
           lab.sha(archive).hex() == index['lab']['sha256'], 'pair_kit_required')
     with zipfile.ZipFile(archive) as z:
         digest = hashlib.sha256(z.read('mgmp-P57-R1-station/mgmp_test.exe')).hexdigest()
+    check(digest == index['files']['mgmp_test.exe']['sha256'], 'launcher_digest_mismatch')
+    return manifest, index
+
+
+def inspect_kit(root):
+    """Pin the installed launcher before asking it to fetch or run anything."""
+    manifest, index = source_index()
+    digest = index['files']['mgmp_test.exe']['sha256']
     launcher = root / 'mgmp_test.exe'
     check(launcher.resolve() == launcher and launcher.stat().st_nlink == 1 and
           lab.sha(launcher).hex() in {FIRST_LAUNCHER, digest}, 'unverified_launcher')
@@ -474,26 +545,42 @@ def inspect_kit(root):
     return index
 
 
-def read_pid(station):
+def station_line(station, timeout):
     output = queue.Queue()
 
     def one():
-        output.put(station.stdout.readline(32))
+        try:
+            output.put(station.stdout.readline(48))
+        except (OSError, ValueError):
+            output.put(None)
 
     threading.Thread(target=one, daemon=True).start()
     try:
-        line = output.get(timeout=360)
+        return output.get(timeout=timeout)
     except queue.Empty as exc:
-        raise lab.Stop('startup_confirmation_timeout') from exc
+        raise lab.Stop('station_response_timeout', 'INCONCLUSIVE') from exc
+
+
+def read_pid(station):
+    line = station_line(station, 360)
     check(re.fullmatch(rb'[1-9]\d{0,9}\r?\n', line or b'') and station.poll() is None, 'station_cancelled')
     return int(line)
+
+
+def closed(station, generation, target):
+    expected = f'closed {generation} {target}\n'.encode('ascii')
+    check(station_line(station, 25) == expected, 'host_close_unconfirmed', 'FAIL')
 
 
 def emit(data):
     print(json.dumps(data, ensure_ascii=True, separators=(',', ':')), flush=True)
 
 
-def interactive(driver, station, on_goal):
+class CycleStop(lab.Stop):
+    pass
+
+
+def interactive(driver, station, on_goal, on_cycle=None):
     """One input at a time. The prompt cannot set a PID, run programs or name files."""
     lines = queue.Queue(maxsize=1)
 
@@ -503,7 +590,7 @@ def interactive(driver, station, on_goal):
                 line = input()
             except (EOFError, OSError):
                 line = None
-            lines.put(line)
+            lines.put((driver, line))
             if line is None:
                 return
 
@@ -511,18 +598,36 @@ def interactive(driver, station, on_goal):
     emit(dict(event='interactive', frozen=driver.frozen))
     while station.poll() is None:
         try:
-            line = lines.get(timeout=.5)
+            origin, line = lines.get(timeout=.5)
         except queue.Empty:
             continue
         if line is None or line.strip() == 'quit':
             return
         command = side = None
+        # Discard any gameplay typed while an old round was still closing.
+        if origin is not driver:
+            emit(dict(event='stopped', reason='prior_round_input'))
+            continue
         try:
             check(len(line) <= 512, 'request_too_long')
             item = json.loads(line, object_pairs_hook=unique)
             check(type(item) is dict, 'invalid_request')
+            if 'cycle' in item:
+                check(on_cycle and len(item) == 1 and item['cycle'] in ('restart', 'update', 'status'),
+                      'invalid_cycle_request')
+                operation = item['cycle']
+                # A failure during handoff terminates this input loop. It may
+                # already refer to a different process and request sequence.
+                try:
+                    driver = on_cycle(operation)
+                except lab.Stop as exc:
+                    raise CycleStop(str(exc), exc.status) from exc
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise CycleStop('invalid_round_evidence', 'FAIL') from exc
+                continue
             if 'goal' in item:
                 goal = item.pop('goal')
+                check(not driver.frozen, 'writes_frozen', 'FAIL')
                 check(not set(item)-set(SIDES) and goal in GOALS and driver.marks in (
                     ['two_verified_menus'], ['two_verified_menus', 'two_private_homes']),
                     'scenario_already_started')
@@ -535,6 +640,8 @@ def interactive(driver, station, on_goal):
             check(type(command) is str and type(side) is str and
                   not (set(item)-{'cat', 'act', 'round', 'preference', 'job', 'timeout_ms'}), 'invalid_request')
             emit(driver.call(side, command, **item))
+        except CycleStop:
+            raise
         except lab.Stop as e:
             result = dict(event='stopped', reason=str(e), frozen=driver.frozen)
             if command == 'diagnostic summary' and type(side) is str and side in driver.evidence:
@@ -551,12 +658,40 @@ class Run:
         self.out = lab.RESULTS / ('pair-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
                                   + '-' + secrets.token_hex(4))
         self.out.mkdir(parents=True)
-        commit = subprocess.check_output(['git', '-C', lab.ROOT, 'rev-parse', 'HEAD']).decode().strip()
-        self.report = dict(started=lab.utc(), commit=commit, mod=lab.BUILD, game_build=lab.STEAM_BUILD,
-                           scenario=args.goal, mode='not_started', status='NOT_RUN', checks=[],
-                           battles=0, player_actions=0, host_actions=0, guest_actions=0, compared_turns=0,
-                           first_divergence=None, reason=None, fix=None, uncovered=['battle', 'map', 'gear'])
+        self.commit = subprocess.check_output(['git', '-C', lab.ROOT, 'rev-parse', 'HEAD']).decode().strip()
         self.before = self.station = self.client = self.driver = None
+        self.lease = self.index = self.master = self.installation = None
+        self.generation = 1
+        self.completed = []
+        self.report = self.new_report(args.goal)
+
+    def new_report(self, goal):
+        return dict(started=lab.utc(), commit=self.commit, mod=lab.BUILD, game_build=lab.STEAM_BUILD,
+                    scenario=goal, mode='not_started', status='NOT_RUN', checks=[],
+                    generation=self.generation, continuous=self.args.continuous,
+                    battles=0, player_actions=0, host_actions=0, guest_actions=0, compared_turns=0,
+                    first_divergence=None, reason=None, fix=None, uncovered=['battle', 'map', 'gear'])
+
+    def record_failure(self, status, reason):
+        if self.report['status'] == 'FAIL':
+            self.report['subsequent_error'] = reason
+        else:
+            self.report.update(status=status, reason=reason)
+
+    def aggregate(self):
+        statuses = {r['status'] for r in self.completed} | {self.report['status']}
+        return next(s for s in ('FAIL', 'BLOCKED', 'INCONCLUSIVE', 'NOT_RUN', 'PASS') if s in statuses)
+
+    def archive(self):
+        self.report['ended'] = lab.utc()
+        self.save(self.driver)
+        if self.args.continuous:
+            filename = f'round-{self.generation:03d}.json'
+            with (self.out / filename).open('x', encoding='ascii') as f:
+                json.dump(self.report, f, ensure_ascii=True, indent=2)
+            self.completed.append(dict(file=filename, generation=self.generation,
+                                       status=self.report['status'], reason=self.report['reason']))
+            self.save()
 
     def save(self, driver=None):
         if driver:
@@ -578,48 +713,120 @@ class Run:
                 1+int(e.get('confirmation_dispatched') is True) for e in actions if e.get('dispatched') is True)
             if driver.map_summary and 'map' in self.report['uncovered']:
                 self.report['uncovered'].remove('map')
+        current = dict(self.report)
+        if self.report.get('continuous'):
+            current.update(rounds=self.completed, session_status=self.aggregate())
         temp = self.out / 'summary.tmp'
-        temp.write_text(json.dumps(self.report, ensure_ascii=True, indent=2), encoding='ascii')
+        temp.write_text(json.dumps(current, ensure_ascii=True, indent=2), encoding='ascii')
         temp.replace(self.out / 'summary.json')
 
     def launch(self):
-        game, _ = lab.installed()
+        self.installation = lab.installed()
         check(not lab.processes(), 'game_already_running')
         check(CLI.is_file() and CLI.resolve() == CLI, 'build_paired_cli')
-        index = inspect_kit(self.root)
-        self.report.update(station_serial=index['serial'], kit_commit=index['commit'])
+        self.index = inspect_kit(self.root)
         self.before = lab.profiles()
-        key = secrets.token_hex(16)
-        self.station = subprocess.Popen([self.root / 'mgmp_station.exe', '--pair-host'],
-                                       cwd=self.root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                       env=dict(os.environ, MGMP_LAB_KEY=key), creationflags=subprocess.CREATE_NO_WINDOW)
-        emit(dict(event='confirm_station', serial=index['serial']))
+        self.master = secrets.token_hex(16)
+        continuous = self.args.continuous
+        option = '--continuous-host' if continuous else '--pair-host'
+        self.station = subprocess.Popen([self.root / 'mgmp_station.exe', option],
+                                       cwd=self.root, stdin=subprocess.PIPE if continuous else subprocess.DEVNULL,
+                                       stdout=subprocess.PIPE, env=dict(os.environ, MGMP_LAB_KEY=self.master),
+                                       creationflags=subprocess.CREATE_NO_WINDOW)
+        emit(dict(event='confirm_station', serial=self.index['serial'], continuous=continuous))
+        self.bind_round()
+
+    def check_campaign(self):
+        if self.before is not None:
+            self.report['local_campaign_bytes_unchanged'] = lab.profiles() == self.before
+            check(self.report['local_campaign_bytes_unchanged'], 'local_campaign_changed', 'FAIL')
+
+    def bind_round(self):
+        index = self.index
+        self.report.update(station_serial=index['serial'], kit_commit=index['commit'])
         pid = read_pid(self.station)
+        check(lab.installed() == self.installation, 'steam_installation_changed', 'FAIL')
+        self.check_campaign()
         running = lab.processes()
         check(len(running) == 1 and running[0]['pid'] == pid and len(running[0]['mods']) == 1,
               'wrong_host_process')
         client = running[0]
         dll = Path(client['mods'][0])
         private = Path(os.environ['LOCALAPPDATA']) / 'mgmp-lab'
+        if self.client:
+            check((client['pid'], client['birth']) != (self.client['pid'], self.client['birth'])
+                  and dll.parent != Path(self.client['mods'][0]).parent, 'reused_deployment', 'FAIL')
         check(dll.parent.parent == private and re.fullmatch('pair-[a-f0-9]{16}', dll.parent.name)
-              and lab.matching(client, game, dll.parent) and lab.sha(dll).hex() == index['files']['mgmp.dll']['sha256']
+              and lab.matching(client, self.installation[0], dll.parent)
               and not (dll.parent/'mgmp.json').exists(), 'unverified_host_image')
+        for name in ('mgmp.dll', 'mgmp_loader.exe'):
+            file = dll.parent / name
+            check(file.resolve() == file and file.stat().st_nlink == 1 and
+                  lab.sha(file).hex() == index['files'][name]['sha256'], 'unverified_host_image')
         self.client = client
         self.report['mode'] = 'single_real'
         self.save()
+        key = (driver_key(self.master, self.generation, index['serial'])
+               if self.args.continuous else self.master)
         endpoint = Endpoint(CLI, pid, key)
-        emit(dict(event='waiting_for_guest', serial=index['serial']))
+        emit(dict(event='waiting_for_guest', serial=index['serial'], generation=self.generation))
         until = time.monotonic()+300
         while time.monotonic() < until:
+            check(self.station.poll() is None, 'station_cancelled')
             state = endpoint.request()
             check(state['ok'] and not state['frozen'], 'pairing_stopped')
             if state.get('paired'):
-                self.report['mode'] = 'two_real_steam'
                 self.driver = Driver(endpoint, duo.scenario(self.args.scenario), self.save)
-                emit(dict(event='paired'))
+                if self.args.continuous:
+                    self.lease = Lease(self.driver, self.generation, index)
+                    self.report['binding'] = self.lease.check_pair()
+                    check(not self.driver.frozen, 'new_round_frozen', 'FAIL')
+                self.report['mode'] = 'two_real_steam'
+                self.save(self.driver)
+                emit(dict(event='paired', generation=self.generation, serial=index['serial']))
                 return
             time.sleep(.4)
         raise lab.Stop('invitation_expired')
+
+    def end_round(self, target):
+        if self.driver.frozen and self.report['status'] == 'PASS':
+            self.report.update(status='INCONCLUSIVE', reason='stopped_after_checkpoint')
+        # Evidence precedes the irreversible preparation fence. The management
+        # requests never count as player actions or overwrite a gameplay error.
+        self.report['diagnostics'] = self.driver.diagnostics()
+        if self.driver.frozen and self.report['status'] == 'PASS':
+            self.report.update(status='INCONCLUSIVE', reason='diagnostics_incomplete')
+        self.report['requested_serial'] = target
+        self.save(self.driver)
+        self.lease.switch(target)
+        closed(self.station, self.generation, target)
+        self.report['local_clean_exit'] = True
+        self.check_campaign()
+
+    def cycle(self, action):
+        check(self.lease and not self.lease.sealed, 'cycle_already_sealed')
+        if action == 'status':
+            emit(dict(event='station', **self.lease.check_pair(), frozen=self.driver.frozen))
+            return self.driver
+        check(action in ('update', 'restart'), 'invalid_cycle_request')
+        index = self.index
+        if action == 'update':
+            _, index = source_index()
+            if index['serial'] == self.index['serial'] and index == self.index:
+                emit(dict(event='already_current', serial=index['serial']))
+                return self.driver
+            check(index['serial'] > self.index['serial'], 'refused_channel_rollback', 'FAIL')
+        self.end_round(index['serial'])
+        self.archive()
+        self.generation += 1
+        self.driver = self.lease = None
+        self.index = index
+        self.report = self.new_report('menu')
+        self.save()
+        emit(dict(event='restarting', generation=self.generation, serial=index['serial']))
+        self.bind_round()
+        self.scenario('menu')
+        return self.driver
 
     def scenario(self, goal, preferred=None):
         d = self.driver
@@ -640,18 +847,31 @@ class Run:
                       reason=self.report['reason'], writes=len(d.events), frozen=d.frozen))
 
     def finish(self):
-        if self.client and self.args.close_host:
-            remaining = lab.processes()
-            if remaining:
-                check(remaining == [self.client], 'host_identity_changed', 'FAIL')
-                lab.processes(close=self.client)
-                until = time.monotonic()+15
-                while time.monotonic() < until and lab.processes():
-                    time.sleep(.25)
-                check(not lab.processes(), 'host_close_unconfirmed', 'FAIL')
-        if self.before is not None:
-            self.report['local_campaign_bytes_unchanged'] = lab.profiles() == self.before
-            check(self.report['local_campaign_bytes_unchanged'], 'local_campaign_changed', 'FAIL')
+        try:
+            if self.args.continuous and self.station:
+                try:
+                    if self.lease and not self.lease.sealed and self.station.poll() is None:
+                        self.end_round(0)
+                    elif self.driver and not self.report.get('local_clean_exit'):
+                        self.record_failure('INCONCLUSIVE', 'unconfirmed_station_stop')
+                finally:
+                    # EOF stops the host supervisor even after a broken reply.
+                    # It owns the only close request, never issue it twice.
+                    self.station.stdin.close()
+                    check(self.station.wait(timeout=25) == 0, 'station_close_unconfirmed', 'FAIL')
+                    check(not lab.processes(), 'host_close_unconfirmed', 'FAIL')
+            elif self.client and self.args.close_host:
+                remaining = lab.processes()
+                if remaining:
+                    check(remaining == [self.client], 'host_identity_changed', 'FAIL')
+                    lab.processes(close=self.client)
+                    until = time.monotonic()+15
+                    while time.monotonic() < until and lab.processes():
+                        time.sleep(.25)
+                    check(not lab.processes(), 'host_close_unconfirmed', 'FAIL')
+        finally:
+            self.master = None
+            self.check_campaign()
 
     def execute(self):
         self.save()
@@ -659,23 +879,24 @@ class Run:
             self.launch()
             self.scenario(self.args.goal)
             if self.args.interactive:
-                interactive(self.driver, self.station, self.scenario)
+                interactive(self.driver, self.station, self.scenario, self.cycle if self.args.continuous else None)
                 if self.driver.frozen and self.report['status'] == 'PASS':
                     self.report.update(status='INCONCLUSIVE', reason='stopped_after_checkpoint')
         except lab.Stop as e:
-            self.report.update(status=e.status, reason=str(e))
+            self.record_failure(e.status, str(e))
         except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, zipfile.BadZipFile):
-            self.report.update(status='BLOCKED', reason='station_or_evidence_unavailable')
+            self.record_failure('BLOCKED', 'station_or_evidence_unavailable')
+        except KeyboardInterrupt:
+            self.record_failure('INCONCLUSIVE', 'interrupted')
         finally:
             try:
                 self.finish()
             except (lab.Stop, OSError, subprocess.SubprocessError):
-                self.report.update(status='FAIL', reason='host_cleanup_or_campaign_check')
-            self.report['ended'] = lab.utc()
-            self.save(self.driver)
-        emit(dict(event='report', status=self.report['status'], scenario=self.report['scenario'],
-                  reason=self.report['reason'], folder=self.out.name))
-        return duo.CODES[self.report['status']]
+                self.record_failure('FAIL', 'host_cleanup_or_campaign_check')
+            self.archive()
+        emit(dict(event='report', status=self.aggregate(), scenario=self.report['scenario'],
+                  reason=self.report['reason'], rounds=self.completed, folder=self.out.name))
+        return duo.CODES[self.aggregate()]
 
 
 def main():
@@ -687,7 +908,11 @@ def main():
     parser.add_argument('--guest-cats', type=int, nargs=2)
     parser.add_argument('--interactive', action='store_true')
     parser.add_argument('--close-host', action='store_true', help='ask the verified local game to close normally')
+    parser.add_argument('--continuous', action='store_true',
+                        help='keep a visible, attended pairing for up to 90 minutes (requires --interactive)')
     args = parser.parse_args()
+    if args.continuous and not args.interactive:
+        parser.error('--continuous requires --interactive')
     return Run(args.kit.resolve(), args).execute()
 
 

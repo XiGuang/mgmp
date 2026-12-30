@@ -1,4 +1,5 @@
 """Negative checks for the paired scenario driver. No game, station, or credentials."""
+import json
 from pathlib import Path
 import tempfile
 import sys
@@ -11,6 +12,121 @@ from automation import lab, paired
 
 def cats(*tags):
     return [dict(cat=n, tag=f'{t:032x}', boxed=False) for n, t in enumerate(tags, 1)]
+
+
+class AttendedChecks(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self.responses = []
+        self.endpoint = Mock()
+        self.endpoint.request.side_effect = self.reply
+        self.driver = paired.Driver(self.endpoint, {})
+        self.lease = paired.Lease(self.driver, 2, dict(serial=7, commit='a'*40))
+
+    def reply(self, side, request):
+        phase = request['command'].split(' ')[1]
+        self.calls.append((side, phase, request['id']))
+        info = dict(generation=2, serial=7, kit_commit='a'*40, remaining_ms=20000,
+                    previous_clean=True, prepared=phase != 'status', committed=phase == 'commit',
+                    target=request.get('serial', 0))
+        r = dict(ok=True, id=request['id'], side=side, command=request['command'], station=info,
+                 dispatched=False, replayed=False, frozen=phase != 'status', result='success',
+                 reason=dict(status='observed', prepare='cycle_prepared', commit='cycle_accepted')[phase])
+        if self.responses:
+            self.responses.pop(0)(r)
+        return r
+
+    def test_matches_native_session_derivation(self):
+        key = paired.driver_key('a'*32, 1, 7)
+        self.assertEqual(key, 'f117fe9add5b3fcf4111ef22a619fb9a')
+        for generation, serial in ((1, 8), (2, 7), (2, 8)):
+            self.assertNotEqual(paired.driver_key('a'*32, generation, serial), key)
+
+    def test_only_matched_commits_seal_once(self):
+        self.driver.sequence.update(host=22, guest=35)
+        self.lease.switch(8)
+        self.assertTrue(self.lease.sealed and self.driver.frozen)
+        self.assertEqual(self.calls, [('host', 'status', 23), ('guest', 'status', 36),
+                                      ('guest', 'prepare', 37), ('host', 'prepare', 24),
+                                      ('guest', 'commit', 38), ('host', 'commit', 25)])
+        self.assertFalse(self.driver.events)
+        with self.assertRaisesRegex(lab.Stop, 'sealed'):
+            self.lease.switch(8)
+        with self.assertRaisesRegex(lab.Stop, 'writes_frozen'):
+            self.driver.call('host', 'game play')
+        self.assertEqual(len(self.calls), 6)
+
+    def test_invalid_or_lost_receipt_is_never_retried(self):
+        for pos in range(6):
+            for edit in (lambda r: r.update(ok=False), lambda r: r.update(replayed=True),
+                         lambda r: r.update(dispatched=True), lambda r: r.update(id=0),
+                         lambda r: r.update(side='other'), lambda r: r.update(result='failed'),
+                         lambda r: r['station'].update(target=999),
+                         Mock(side_effect=lab.Stop('lost'))):
+                self.setUp()
+                self.responses = [lambda r: None]*pos + [edit]
+                with self.assertRaises(lab.Stop):
+                    self.lease.switch(8)
+                with self.assertRaisesRegex(lab.Stop, 'sealed'):
+                    self.lease.switch(8)
+                self.assertTrue(self.driver.frozen)
+                self.assertEqual(len(self.calls), pos+1)
+
+    def test_must_validate_both_versions_clean_exit_and_deadline(self):
+        for change in (dict(serial=6), dict(generation=True), dict(generation=1),
+                       dict(kit_commit='b'*40), dict(remaining_ms=0), dict(remaining_ms=5400001),
+                       dict(target=False), dict(previous_clean=False), dict(prepared=True),
+                       dict(committed=True)):
+            self.setUp()
+            self.responses = [lambda r: None, lambda r: r['station'].update(change)]
+            with self.assertRaisesRegex(lab.Stop, 'cycle_identity_changed'):
+                self.lease.switch(7)
+            self.assertTrue(self.driver.frozen and self.lease.sealed)
+            self.assertEqual(len(self.calls), 2)
+
+    def test_lifecycle_not_a_gameplay_command(self):
+        for value in (-1, True, 6, 2**31, '8', None):
+            with self.assertRaisesRegex(lab.Stop, 'invalid_target'):
+                self.lease.switch(value)
+        for phase in ('status', 'prepare', 'commit'):
+            with self.assertRaisesRegex(lab.Stop, 'unsupported_command'):
+                self.driver.call('guest', 'station '+phase)
+        self.endpoint.request.assert_not_called()
+
+    def test_closure_must_match_generation_and_target(self):
+        station = Mock()
+        station.stdout.readline.side_effect = [b'closed 1 7\n', b'closed 2 8\n', b'', b'42\n', b'closed 2 7\n']
+        for _ in range(4):
+            with self.assertRaisesRegex(lab.Stop, 'host_close_unconfirmed'):
+                paired.closed(station, 2, 7)
+        paired.closed(station, 2, 7)
+
+    def test_preserve_failed_round_after_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = object.__new__(paired.Run)
+            run.args = Mock(continuous=True)
+            run.out = Path(tmp)
+            run.commit = 'c'*40
+            run.completed = []
+            run.driver = self.driver
+            run.generation = 1
+            run.report = run.new_report('map')
+            run.record_failure('FAIL', 'aborted')
+            run.record_failure('INCONCLUSIVE', 'lost')
+            run.archive()
+            run.generation += 1
+            run.report = run.new_report('menu')
+            run.report['status'] = 'PASS'
+            run.archive()
+            self.assertEqual(run.aggregate(), 'FAIL')
+            first = json.loads((run.out / 'round-001.json').read_bytes())
+            self.assertEqual(first['reason'], 'aborted')
+            self.assertEqual(first['subsequent_error'], 'lost')
+            latest = json.loads((run.out / 'summary.json').read_bytes())
+            self.assertEqual(latest['session_status'], 'FAIL')
+            self.assertEqual([r['status'] for r in latest['rounds']], ['FAIL', 'PASS'])
+            self.assertEqual(latest['status'], 'PASS')
+            self.assertNotIn('key', first)
 
 
 class DriverChecks(unittest.TestCase):
