@@ -146,6 +146,25 @@ class LabTests(unittest.TestCase):
                         run.home()
                 self.assertEqual(act.call_count, 5)
 
+    def test_prep_view_compares_focus_and_filters_details(self):
+        run = object.__new__(lab.Lab)
+        run.report = dict(checks=[])
+        frame = dict(state=dict(role="solo", connected=False, prep=dict(
+            observed=True, page="ClassChooser", focus_matches=True, count=2, cat=908123, ids=[908123, 937241])),
+            data=dict(prep=dict(entries=[dict(assigned_to=None, job="private")],
+                                buttons=[dict(kind="class_tag", ready=True),
+                                         dict(kind="private", ready=False)])))
+        with patch.object(run, "read", return_value=frame) as read, patch.object(lab.time, "sleep"):
+            run.inspect_prep((908123, 937241))
+            self.assertEqual(read.call_count, 2)
+            self.assertNotIn("private", json.dumps(run.report))
+            self.assertNotIn("908123", json.dumps(run.report))
+            with self.assertRaisesRegex(lab.Stop, "prep_roster_mismatch"):
+                run.inspect_prep((1, 2))
+            frame["data"]["prep"]["entries"][0]["assigned_to"] = 9
+            with self.assertRaisesRegex(lab.Stop, "unexpected_assignment"):
+                run.inspect_prep((908123, 937241))
+
     def test_positive_preflight_only(self):
         good = b"LAB     12345678\nVERIFIED   4 files"
         lab.verify_preflight(0, good)

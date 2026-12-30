@@ -31,7 +31,13 @@ BUILD = "P57-R1"
 STEAM_BUILD = "25143593"
 BOOT_NAMES = ("MainMenu", "SaveSelectionScreen", "House", "Map", "Battle", "Tutorial",
               "Cutscene", "PauseMenu", "YesNoPrompt", "ClassChooser", "StorageItems", "ActSelection")
-CONTROL_SCENARIOS = ("home", "listen", "box", "prep")
+PREP_SCENARIOS = ("prep", "prep-view")
+CONTROL_SCENARIOS = ("home", "listen", "box", *PREP_SCENARIOS)
+PREP_ERRORS = ("outside_prep", "prep_blocked", "prep_detached", "prep_controller_unavailable",
+               "prep_focus_pending", "prep_roster_pending", "prep_roster_invalid", "prep_entries_unavailable", "prep_tag_unreadable",
+               "prep_item_unreadable", "prep_buttons_unavailable")
+PREP_BUTTONS = ("class_tag", "item_box", "selector_1", "selector_2", "selector_3",
+                "chooser_1", "storage_1", "storage_2", "storage_3", "storage_4", "storage_5")
 OUTCOMES = ("picker_observed", "lab_home_observed", "loopback_listener", "connected",
             "box_add_observed", "box_remove_observed", "box_mismatch", "native_placement_rejected",
             "drag_in_progress", "home_unavailable", "ineligible_cat", "placement_unavailable",
@@ -470,6 +476,51 @@ class Lab:
             self.report.setdefault("box_counts", []).append(len(observed))
         self.report["box_observed"] = True
         self.mark("native_box_roundtrip" if self.scenario == "box" else "native_box_pair")
+        return first, second
+
+    def inspect_prep(self, cats, page="ClassChooser"):
+        until = time.monotonic() + 5
+        previous = None
+        while time.monotonic() < until:
+            view = self.read("solo")
+            state = view["state"]
+            check(state["role"] == "solo" and not state["connected"], "unexpected_session", "FAIL")
+            p = state.get("prep", {})
+            if p.get("observed") and p["page"] == page and p["focus_matches"]:
+                data = view["data"]["prep"]
+                buttons = data["buttons"]
+                summary = dict(page=page, count=p["count"], entries=len(data["entries"]),
+                               focus_in_pair=p["cat"] in cats, bindings={})
+                for kind in PREP_BUTTONS:
+                    matches = [b for b in buttons if b["kind"] == kind]
+                    if matches:
+                        binding = summary["bindings"][kind] = dict(total=len(matches),
+                                                                    ready=sum(b["ready"] for b in matches))
+                        for why in ("disabled", "unknown_state", "mode", "cooldown", "blocked"):
+                            count = sum(b.get("blocked") == why for b in matches)
+                            if count:
+                                binding[why] = count
+                self.report["prep_view"] = summary
+                check(p["cat"] in cats and p["count"] == len(cats) and set(p["ids"]) == set(cats),
+                      "prep_roster_mismatch", "FAIL")
+                if page == "ClassChooser":
+                    assigned = [e["assigned_to"] for e in data["entries"] if e["assigned_to"] is not None]
+                    check(len(set(assigned)) == len(assigned) and set(assigned) <= set(cats),
+                          "unexpected_assignment", "FAIL")
+                    summary["assigned"] = len(assigned)
+                current = (p, data)
+                ready = page != "ClassChooser" or any(
+                    b["kind"] == "class_tag" and b["ready"] for b in buttons)
+                if previous == current and data["entries"] and ready:
+                    self.mark("stable_" + page)
+                    return view
+                previous = current
+            else:
+                reason = p.get("reason")
+                self.report["prep_pending"] = reason if reason in PREP_ERRORS else "unconfirmed_focus"
+                previous = None
+            time.sleep(.1)
+        raise Stop("prep_unconfirmed", "INCONCLUSIVE")
 
     def home(self):
         picker = self.act("game play")
@@ -482,15 +533,17 @@ class Lab:
         self.report["eligible_cats"] = len(r["data"]["cats"])
         self.report["box_observed"] = "ids" in s.get("local", {})
         self.mark("verified_lab_home")
-        if self.scenario in ("box", "prep"):
-            self.box(r)
-        if self.scenario == "prep":
+        if self.scenario in ("box", *PREP_SCENARIOS):
+            cats = self.box(r)
+        if self.scenario in PREP_SCENARIOS:
             s = self.act("adventure prepare")["state"]
             check(s["scene"] in ("ClassChooser", "StorageItems", "ActSelection")
                   and s["scene_controllable"] and s["role"] == "solo" and not s["connected"]
                   and not s["switching"], "prep_unconfirmed", "INCONCLUSIVE")
             self.report["prep_scene"] = s["scene"]
             self.mark("native_prep_page")
+            if self.scenario == "prep-view":
+                self.inspect_prep(cats)
         if self.scenario == "listen":
             s = self.act("session host")["state"]
             check(s["role"] == "host" and not s["connected"], "listener_not_idle", "FAIL")

@@ -84,11 +84,12 @@ Json observe(unsigned pid,const std::string& line) {
     const bool list=words==Words{"cats","list"};
     const bool party=words==Words{"party","inspect"};
     const bool snapshot=words==Words{"snapshot"};
+    const bool prep=words==Words{"prep","inspect"};
     const bool map=words==Words{"map","inspect"};
     const bool battle=words==Words{"battle","status"};
     const bool actors=words==Words{"battle","actors"};
     const bool actions=words==Words{"battle","actions"};
-    if (!one && !list && !party && !snapshot && !map && !battle && !actors && !actions &&
+    if (!one && !list && !party && !snapshot && !prep && !map && !battle && !actors && !actions &&
         words!=Words{"status"} && words!=Words{"game","status"} && words!=Words{"route","status"})
         throw std::invalid_argument("read-only mode, use help for supported queries");
     auto s=receive(pid?pid:discover());
@@ -102,6 +103,15 @@ Json observe(unsigned pid,const std::string& line) {
         }
     }
     if (party) result["data"]=s.at("party");
+    if (prep && (!s.contains("prep") || !s["prep"].value("observed",false)))
+        throw std::runtime_error("no controllable prep page observed");
+    if (s.contains("prep") && s["prep"].contains("entries")) {
+        for (const auto* key:{"entries","buttons"}) {
+            if (prep) result["data"][key]=std::move(s["prep"][key]);
+            if (snapshot) result["data"]["prep"][key]=std::move(s["prep"][key]);
+            s["prep"].erase(key);
+        }
+    }
     if (map && (!s.contains("map") || !s["map"].value("observed",false)))
         throw std::runtime_error("no fresh map observation");
     if (s.contains("map") && s["map"].contains("nodes")) {

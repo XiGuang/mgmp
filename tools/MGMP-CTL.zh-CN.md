@@ -36,6 +36,16 @@ Get-Content .\route.jsonl | ForEach-Object { ($_ | ConvertFrom-Json).state } |
 
 游戏端仅通过本地单向管道发出快照，同一登录会话的其他进程也能读取。诊断版仅在测试副本、原生冒险箱和观察开关同时启用时开放接口。命令行工具在外部筛选数据，无法操作游戏或要求游戏存档。游戏和加载器仍按测试副本的正常流程读写。找不到观察端时会报错，不会切到模拟数据。
 
+### 整备观察
+
+```powershell
+.\mgmp_ctl.exe --live --json --pid 1234 prep inspect
+```
+
+- 在可操作的 `ClassChooser` 或 `StorageItems` 页面，`state.prep` 提供本地队伍编号 `ids`、当前猫 `cat`、选择器猫 `selector_cat`、原版轮播索引 `selector_index` 和队伍数量 `count`。轮播索引可能为负。只有页面、选择器和按队伍长度折算的索引都指向同一只猫时 `focus_matches=true`。
+- `prep inspect` 将 `entries` 和 `buttons` 放在 `data` 下。`snapshot` 放在 `data.prep` 下。职业项是 `job` 和 `assigned_to`，未分配时为 null。物品项是十进制字符串 `item`，不推断是否可装备。按钮只给出已识别的绑定、同帧从零开始的条目序号和已读的状态与冷却条件 `ready`。原版仍可能拒绝操作。
+- 外部页面、不可读列表及切换中暂时缺失的队伍均不能当作空背包。用 `status` 或 `snapshot` 查看 `state.prep.observed` 和 `reason`。读取直接遍历实际组件列表，不刷新游戏缓存，不调用装备、切换、点击或存档函数。原始名单和物品编号只供本地使用。
+
 ### 战斗观察
 
 ```powershell

@@ -385,6 +385,41 @@ class LiveReader(unittest.TestCase):
         self.assertTrue(states[0]['run'] and states[0]['run']==states[1]['run'])
         self.control(h, 4, 'session disconnect', 'refused')
 
+    def test_prep_observations(self):
+        p, _ = self.server('solo')
+        self.query(p, 'prep inspect', False)
+        self.assertEqual(self.query(p, 'status')['state']['prep']['reason'], 'outside_prep')
+        self.drive(p, 'scene prep-classes')
+        r = self.query(p, 'prep inspect')
+        self.assertEqual(r['state']['prep'], dict(
+            observed=True, page='ClassChooser', cat=1, selector_cat=1, selector_index=-2, ids=[1, 2],
+            count=2, focus_matches=True))
+        self.assertEqual(r['data']['entries'], [
+            dict(job='Fighter', assigned_to=None), dict(job='Cleric', assigned_to=2)])
+        self.assertEqual(r['data']['buttons'], [
+            dict(kind='class_tag', entry=0, ready=True), dict(kind='class_tag', entry=1, ready=False, blocked='disabled'),
+            dict(kind='selector_1', ready=True), dict(kind='chooser_1', ready=True)])
+        self.assertEqual(self.query(p, 'snapshot')['data']['prep'], r['data'])
+        self.drive(p, 'scene prep-switching')
+        self.assertFalse(self.query(p, 'status')['state']['prep']['focus_matches'])
+        self.drive(p, 'scene prep-delay')
+        self.assertEqual(self.query(p, 'prep inspect')['data']['buttons'][0]['blocked'], 'cooldown')
+        self.drive(p, 'scene prep-wrong-binding')
+        self.assertEqual(len(self.query(p, 'prep inspect')['data']['buttons']), 3)
+        self.drive(p, 'scene prep-items')
+        r = self.query(p, 'snapshot')
+        self.assertEqual(r['state']['prep']['page'], 'StorageItems')
+        self.assertEqual(r['data']['prep']['entries'], [dict(item='9007199254740993')])
+        self.assertEqual(r['data']['prep']['buttons'][0]['kind'], 'item_box')
+        self.drive(p, 'scene prep-empty')
+        self.assertEqual(self.query(p, 'prep inspect')['data']['entries'], [])
+        for mode in ('suspended', 'bad', 'limit', 'duplicate', 'owner', 'wrong-page', 'focus', 'roster'):
+            self.drive(p, 'scene prep-' + mode)
+            r = self.query(p, 'snapshot')
+            self.assertFalse(r['state']['prep']['observed'], mode)
+            self.assertNotIn('prep', r['data'])
+            self.query(p, 'prep inspect', False)
+
     def test_map_observations(self):
         p, _ = self.server('solo')
         self.query(p, 'map inspect', False)

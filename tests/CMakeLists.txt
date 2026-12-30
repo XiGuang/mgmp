@@ -185,6 +185,7 @@ add_executable(test_ctl_observer test_ctl_observer.cpp mgmp_ctl_peer.cpp observe
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect_battle.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect_map.cpp
+    ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect_prep.cpp
     ${CMAKE_SOURCE_DIR}/src/determinism/mgmp_ability.cpp
     ${CMAKE_SOURCE_DIR}/src/core/mgmp_rtti.cpp)
 target_compile_definitions(test_ctl_observer PRIVATE MGMP_OBSERVER_FIXTURE)

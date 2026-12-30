@@ -32,6 +32,7 @@ void live_close();
 void scene(const char*,bool,bool);
 #ifdef MGMP_OBSERVER_FIXTURE
 bool battle_scene(const std::string&);
+bool prep_scene(const std::string&);
 void poll_battle_fixture();
 void init_box_fixture(const std::string&);
 void tick_box_fixture();
@@ -348,7 +349,7 @@ struct Sim {
 
     const char* execute(const Words& w,Json& out,bool check_only) {
 #ifdef MGMP_OBSERVER_FIXTURE
-        if (w.size()==2 && w[0]=="scene" && battle_scene(w[1])) return nullptr;
+        if (w.size()==2 && w[0]=="scene" && (prep_scene(w[1]) || battle_scene(w[1]))) return nullptr;
         if (w==Words{"scene","act"}) {scene("ActSelection",false,false);return nullptr;}
         if (w==Words{"scene","suspended"}) {scene("ActSelection",true,false);return nullptr;}
         if (w==Words{"scene","start"}) {

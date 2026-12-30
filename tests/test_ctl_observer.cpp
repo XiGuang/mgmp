@@ -51,6 +51,84 @@ void place(void* target,void* actor) {
     }
 }
 } // namespace
+void scene(const char*,bool,bool);
+bool prep_scene(const std::string& mode) {
+    if (mode.rfind("prep-",0)!=0) return false;
+    const bool storage=mode=="prep-items";
+    const char* name=storage?"StorageItems":"ClassChooser";
+    scene(name,mode=="prep-suspended",false);
+    const void* page=nullptr;
+    leave_find_scene(name,&page,nullptr);
+    if (!page) return true;
+    struct Bucket {uint32_t capacity=0,count=0;void** data=nullptr;};
+    static Bucket buckets[kCompId_InventoryScreen2+1];
+    static uint8_t controller[320]{},selector[160]{},rows[4][192]{},buttons[4][800]{},handlers[4][32]{};
+    static void* screens[]={controller},*entries[]={rows[0],rows[1],rows[2],rows[3],nullptr};
+    static void* controls[]={buttons[0],buttons[1],buttons[2],buttons[3]};
+    static Tag bindings[4]{};
+    std::memset(buckets,0,sizeof buckets);
+    std::memset(rows,0,sizeof rows);
+    std::memset(buttons,0,sizeof buttons);
+    put(const_cast<void*>(page),kScene_ComponentBuckets,buckets);
+    auto enable=[&](void* component) {
+        put(component,kComp_Active,uint8_t(1));
+        put(component,kComp_Enabled,uint8_t(1));
+        put(component,kComp_Scene,page);
+    };
+    enable(controller);
+    enable(selector);
+    static int64_t ids[]={1,2};
+    ids[1]=mode=="prep-roster"?1:2;
+    void* director=*reinterpret_cast<void**>(addr_of_data(D_MewDirectorPtr));
+    put(director,kDir_CatIdCount,uint32_t(2));
+    put(director,kDir_CatIdData,ids);
+    buckets[storage?kCompId_InventoryScreen2:kCompId_ClassChooser]={1,1,screens};
+    auto& items=buckets[storage?kCompId_InventoryItemBox:kCompId_ClassTagBox];
+    items={5,5,entries};
+    buckets[kCompId_Button]={4,4,controls};
+    put(controller,storage?kInvScreen2_Selector:kClassChooser_Selector,selector);
+    put(controller,storage?kInvScreen2_CurrentCat:kClassChooser_CurrentCat,int64_t(1));
+    put(selector,kCatSelector_CurrentCat,int64_t(mode=="prep-switching"?2:1));
+    put(selector,kCatSelector_SelectedIndex,int32_t(-2));
+    put(selector,kCatSelector_Begin,entries);
+    put(selector,kCatSelector_End,entries+(mode=="prep-focus"?0:2));
+    for (int i=0;i<4;++i) {
+        enable(rows[i]);
+        enable(buttons[i]);
+        if (storage) put(rows[i],kInvItemBox_ItemUid,int64_t(i?0:9007199254740993LL));
+        else {
+            put(rows[i],kClassTagBox_Chooser,controller);
+            const std::string job=i?"Cleric":"Fighter";
+            std::memcpy(rows[i]+kClassTagBox_Class,&job,sizeof(job)); // SSO
+            put(rows[i],kClassTagBox_CatId,int64_t(i?2:-1));
+        }
+        const char* target=storage?"InventoryItemBox":"ClassTagBox";
+        if (i==2) target="CatSelector";
+        if (i==3) target=storage?"InventoryScreen2":"ClassChooser";
+        bindings[i].attach(handlers[i],(std::string(".?AV?$_Func_impl_no_alloc@V<lambda_1>@?1??init@")+
+                                         target+"@glaiel@@XX").c_str());
+        const void* owner=i<2?rows[i]:(i==2?selector:(storage?controller:director));
+        const void* context=i==2?director:controller;
+        put(handlers[i],8,owner);
+        put(handlers[i],16,context);
+        put(buttons[i],kBtn_ClickHandler,handlers[i]);
+    }
+    put(rows[2],kComp_Destroyed,uint8_t(1));
+    put(rows[3],kComp_Enabled,uint8_t(0));
+    put(buttons[1],kBtn_State,kBtnState_Disabled);
+    if (mode=="prep-delay") put(buttons[0],96,1.);
+    entries[0]=rows[0];
+    entries[1]=rows[1];
+    if (mode=="prep-empty") items.count=0;
+    if (mode=="prep-bad") entries[0]=reinterpret_cast<void*>(1);
+    if (mode=="prep-duplicate") entries[1]=rows[0];
+    if (mode=="prep-limit") items.count=4097;
+    if (mode=="prep-owner") put(rows[0],kClassTagBox_Chooser,selector);
+    if (mode=="prep-wrong-page") put(rows[0],kComp_Scene,controller);
+    if (mode=="prep-wrong-binding") put(handlers[0],8,controller);
+    return true;
+}
+
 void init_box_fixture(const std::string& profile) {
     control_home=true;
     place_in_fixture=place;
