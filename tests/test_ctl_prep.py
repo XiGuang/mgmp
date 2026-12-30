@@ -21,6 +21,24 @@ class Preparation(unittest.TestCase):
     control = live.LiveReader.control
     pack = live.LiveReader.pack
 
+    def test_unwatched_box_requires_four_readable_empty_slots(self):
+        # LAB-008. The first placement hook hasn't run in a fresh game.
+        for variant in ("", "-missing", "-link", "-ambiguous", "-capacity", "-slots",
+                        "-destroyed", "-occupied"):
+            with self.subTest(variant=variant):
+                p, _ = self.server("control-fresh" + variant)
+                self.control(p, 1, "game play")
+                self.control(p, 2, "game load-lab")
+                snapshot = self.query(p, "snapshot")
+                self.assertEqual(len(snapshot["data"]["cats"]), 2)
+                if variant:
+                    self.assertNotIn("local", snapshot["state"])
+                    continue
+                self.assertEqual(snapshot["state"].get("local"), {"ids": []})
+                self.assertEqual(snapshot["data"]["party"], [])
+                self.control(p, 3, "box add", cat=1)
+                self.assertEqual(self.query(p, "snapshot")["state"]["local"]["ids"], [1])
+
     def prepared(self):
         p, _ = self.server("control")
         self.pack(p)

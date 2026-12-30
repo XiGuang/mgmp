@@ -44,7 +44,7 @@ def eligible(view):
     check(s["scene"] == "House" and s["home_source"] == "last_lab_save"
           and s["role"] == "solo" and not s["connected"] and not s["switching"]
           and s["scene_controllable"] and not s.get("cats_truncated")
-          and not s.get("local", {}).get("ids"), "private_home_required")
+          and (s.get("local") or {}).get("ids") == [], "private_home_required")
     pairs = [(row["id"], row["identity"]) for row in view["data"]["cats"] if not row.get("unavailable")]
     check(2 <= len(pairs) <= 128 and
           all(type(i) is int and 0 < i < 2**63 and type(u) is int and 0 < u < 2**64 for i, u in pairs)

@@ -10,6 +10,8 @@ using namespace mgmp;
 extern void (*place_in_fixture)(void*,void*);
 namespace {
 bool control_home=false, reject=false, mismatch=false;
+bool watched=false;
+std::string fresh_profile;
 uint8_t actors[2][kHCat_CurrentLocation+sizeof(void*)]{};
 uint8_t manager[kHCatClick_HeldCat+sizeof(void*)]{};
 uint8_t box_data[kBox_Seats+sizeof(void*)]{};
@@ -45,6 +47,7 @@ void place(void* target,void* actor) {
     put(actor,kHCat_CurrentLocation,target);
     if (mismatch) return;
     if (target==box_data) {
+        watched=true;
         for (auto& slot:slots) if (!slot) {slot=actor;break;}
     } else if (target==&room) {
         for (auto& slot:slots) if (slot==actor) slot=nullptr;
@@ -176,6 +179,7 @@ bool prep_scene(const std::string& mode) {
 
 void init_box_fixture(const std::string& profile) {
     control_home=true;
+    if (profile.rfind("control-fresh",0)==0 || profile.rfind("control-pair",0)==0) fresh_profile=profile;
     place_in_fixture=place;
     reject=profile=="control-reject";
     mismatch=profile=="control-mismatch";
@@ -192,6 +196,27 @@ void init_box_fixture(const std::string& profile) {
     if (profile=="control-departed") put(cats[0],kHCat_Departed,uint8_t(1));
     if (profile=="control-boxed") place(box_data,cats[0]);
     if (profile=="control-duplicate") put(cats[1],kHCat_CatId,uint64_t(1));
+}
+bool unwatched_box() {return !fresh_profile.empty() && !watched;}
+void mount_box_fixture() {
+    if (!unwatched_box()) return;
+    const void* scene=nullptr;
+    if (!leave_find_scene(kScene_House,&scene,nullptr) || !scene) std::abort();
+    struct Bucket {uint32_t capacity=0,count=0;void** data=nullptr;};
+    static Bucket buckets[kCompId_ButchBox+1]{};
+    static void* set[]={box_data,box_data};
+    put(const_cast<void*>(scene),kScene_ComponentBuckets,buckets);
+    buckets[kCompId_ButchBox]={2,1,set};
+    put(box_data,kComp_Active,uint8_t(1));
+    put(box_data,kComp_Enabled,uint8_t(1));
+    put(box_data,kComp_Scene,scene);
+    if (fresh_profile=="control-fresh-missing") buckets[kCompId_ButchBox].count=0;
+    if (fresh_profile=="control-fresh-ambiguous") buckets[kCompId_ButchBox].count=2;
+    if (fresh_profile=="control-fresh-link") put(box_data,kComp_Scene,rooms[0]);
+    if (fresh_profile=="control-fresh-capacity") put(box_data,kBox_SeatCount,3u);
+    if (fresh_profile=="control-fresh-slots") put(box_data,kBox_Actors,uintptr_t(0));
+    if (fresh_profile=="control-fresh-destroyed") put(box_data,kComp_Destroyed,uint8_t(1));
+    if (fresh_profile=="control-fresh-occupied") slots[1]=cats[0];
 }
 void tick_box_fixture() {
     control::house_click_updated(manager);
@@ -241,6 +266,7 @@ bool house_detail::get_cached_list(void*,int type,void*** out,uint32_t* count) {
 }
 // The solo fixture has one of two eligible residents in its observed box.
 bool inspect_solo_box(uint64_t (&ids)[4],size_t& count) {
+    if (fixture::unwatched_box()) return false;
     if (fixture::control_home) {
         count=0;
         for (auto* actor:fixture::slots) if (actor)

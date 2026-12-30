@@ -1,6 +1,7 @@
 // Lab-only observer. No commands cross into the game. A reader receives
 // one frame on an outbound-only, per-logon pipe and closes its handle.
 #include "mgmp_inspect.h"
+#include "mgmp_inspect_components.h"
 #ifdef MGMP_GEAR_EVIDENCE
 #include "mgmp_inspect_gear.h"
 #endif
@@ -66,6 +67,26 @@ const char* prep_name(PrepStage stage) {
     }
 }
 
+// Before the first native placement the networking code has no watched
+// ButchBox. Only report an empty box after actually reading four null seats.
+// Never register a game object or refresh the game's cached list to do so.
+bool untouched_empty_box() {
+    using components::read;
+    const void* scene=nullptr;
+    bool suspended=true;
+    std::vector<const void*> boxes;
+    if (!leave_find_scene(kScene_House,&scene,&suspended) || !scene || suspended ||
+        !components::active(scene,kCompId_ButchBox,boxes) || boxes.size()!=1) return false;
+    const auto* box=boxes.front();
+    uint32_t actors=0,seats=0;
+    const void* data=nullptr;
+    const void* slots[4]{};
+    if (!read(box,kBox_ActorCount,actors) || actors!=4 || !read(box,kBox_SeatCount,seats) ||
+        seats!=4 || !read(box,kBox_Actors,data) || !read(data,0,slots)) return false;
+    for (auto slot:slots) if (slot) return false;
+    return true;
+}
+
 void residence(Json& out,bool solo) {
     // Only committed in-memory snapshots. Never force a save, WAL flush,
     // native selector update or slot selection to answer a query.
@@ -86,7 +107,10 @@ void residence(Json& out,bool solo) {
     if (!solo) return;
     uint64_t ids[4]{};
     size_t count=0;
-    if (!inspect_solo_box(ids,count)) return;
+    if (!inspect_solo_box(ids,count)) {
+        if (!untouched_empty_box()) return;
+        count=0;
+    }
     auto& local=out["local"]["ids"]=Json::array();
     for (size_t i=0;i<count;++i) {
         local.push_back(ids[i]);

@@ -463,7 +463,10 @@ class Lab:
         keys = [c.get("id") for c in home["data"]["cats"] if not c.get("unavailable")]
         check(len(keys) >= 2 and all(type(i) is int and 0 < i < 2**63 for i in keys)
               and len(set(keys)) == len(keys), "need_two_eligible_residents")
-        check(not home["state"].get("local", {}).get("ids"), "box_already_in_use")
+        initial = (home["state"].get("local") or {}).get("ids")
+        check(isinstance(initial, list), "box_unobserved", "INCONCLUSIVE")
+        check(not initial, "box_already_in_use")
+        self.mark("verified_empty_box")
         if self.scenario == "classes":
             keys = [c["id"] for c in home["data"]["cats"]
                     if not c.get("unavailable") and c.get("job") == "Colorless"]

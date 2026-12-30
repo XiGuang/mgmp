@@ -17,7 +17,7 @@ if __name__ == "__main__" and len(sys.argv) == 3:
 
 def private(*identities):
     return dict(state=dict(scene="House", home_source="last_lab_save", connected=False,
-                           switching=False, scene_controllable=True, role="solo"),
+                           switching=False, scene_controllable=True, role="solo", local=dict(ids=[])),
                 data=dict(cats=[dict(id=i, identity=u) for i, u in enumerate(identities, 1)]))
 
 
@@ -42,6 +42,9 @@ class DuoTests(unittest.TestCase):
         for ids in ((True, 70), (2, 2), (0, 1), (1,), (1, -7)):
             with self.assertRaisesRegex(lab.Stop, "ambiguous_residents"):
                 duo.choose(mirrored, private(*ids))
+        del mirrored["state"]["local"]
+        with self.assertRaisesRegex(lab.Stop, "private_home_required"):
+            duo.choose(mirrored, mirrored)
         mirrored["state"]["local"] = dict(ids=[1])
         with self.assertRaisesRegex(lab.Stop, "private_home_required"):
             duo.choose(mirrored, mirrored)

@@ -28,6 +28,7 @@ Get-Content .\route.jsonl | ForEach-Object { ($_ | ConvertFrom-Json).state } |
 - `state.source` 为 `game` 表示游戏诊断版，为 `fixture` 表示测试进程。单机时 `stage=off` 只表示合作会话未开启。用 `scene` 看当前优先显示的场景，用 `scenes` 看各场景及其挂起状态。`act_active` 表示采样时有未挂起的原版选章页，采样间隔内的短暂页面可能漏掉。
 - `last_start` 保留本进程最近一次出发回调前后的场景，`sequence` 随回调增加。时间以系统启动后的毫秒数计。回调返回时地图可能尚未载入。合作模式还提供 `act_seen`、`start_callbacks` 和双方约定的 `route`。难度 `preference` 仅代表约定。合作出发包验证后，`actual` 与 `peer_chapter` 才能分别用于核对两端章节。
 - 住宅猫卡在 `data` 中。单机取最近保存的测试副本快照，合作取会话住宅快照。未保存的变化可能尚未反映。最多显示 128 只符合条件的猫，超出时有 `cats_truncated`。属性包括基础、成长、伤病，战斗中的临时效果未计入。单机尚未观察到箱子时没有 `local.ids`，此时空列表无法证明箱子为空。
+- `state.local.ids=[]` 表示已确认空箱。首次放猫前，观察器遍历当前住宅的原始组件列表，核对只存在一个活动箱子、四个位置且均为空。缺少箱子、关联错误或有未确认的占用时不提供 `state.local`。没有字段不能据此开始自动装箱。
 - `party inspect` 返回装箱或出发时的猫卡。合作整备期间可查看 `preview_job` 和 `preview_equipment` 等预览字段。每张卡的 `source` 区分住宅存档、装箱、预览和已核验的出发数据。进入战斗后这些字段不会跟踪战场变化。
 
 ### 自动化查询

@@ -94,7 +94,7 @@ class LabTests(unittest.TestCase):
                 self.assertIn("closed_listener", run.report["checks"])
 
     def test_box_requires_roster_observations_and_redacts(self):
-        home = dict(data=dict(cats=[dict(id=92845), dict(id=63274)]), state={})
+        home = dict(data=dict(cats=[dict(id=92845), dict(id=63274)]), state=dict(local=dict(ids=[])))
 
         def frame(*ids):
             return dict(state=dict(scene="House", role="solo", connected=False, switching=False,
@@ -108,6 +108,11 @@ class LabTests(unittest.TestCase):
             for duplicate in ([], [123], [123, 123], [True, 4], [None, 4]):
                 with self.assertRaisesRegex(lab.Stop, "need_two_eligible"):
                     run.box(dict(data=dict(cats=[dict(id=i) for i in duplicate])))
+            with patch.object(run, "act") as act:
+                for state in ({}, dict(local=None), dict(local={}), dict(local=dict(ids=None))):
+                    with self.assertRaisesRegex(lab.Stop, "box_unobserved"):
+                        run.box(dict(home, state=state))
+                act.assert_not_called()
             with patch.object(run, "act", return_value=frame(92845)) as act:
                 with self.assertRaisesRegex(lab.Stop, "box_roster_mismatch"):
                     run.box(home)
@@ -196,7 +201,8 @@ class LabTests(unittest.TestCase):
             self.assertEqual(run.report["selected_jobs"], ["Fighter", "Medic"])
             self.assertNotIn(str(pair[0]), json.dumps(run.report))
         with self.assertRaisesRegex(lab.Stop, "need_two_colorless"):
-            run.box(dict(state={}, data=dict(cats=[dict(id=1, job="Mage"), dict(id=2, job="Colorless")])))
+            run.box(dict(state=dict(local=dict(ids=[])), data=dict(cats=[
+                dict(id=1, job="Mage"), dict(id=2, job="Colorless")])))
 
     def test_positive_preflight_only(self):
         good = b"LAB     12345678\nVERIFIED   4 files"

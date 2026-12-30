@@ -40,6 +40,8 @@ void lab_callbacks();
 #endif
 void init_box_fixture(const std::string&);
 void tick_box_fixture();
+bool unwatched_box();
+void mount_box_fixture();
 void prompt_button(void*,const std::string&);
 bool prompt_playing();
 void show_scene(const char*,bool,bool,const char*,bool);
@@ -120,12 +122,13 @@ struct Sim {
                 open_solo(index,true);
                 static_cast<Sim*>(selector)->page=UI::House;
                 scene("House",false,false);
+                mount_box_fixture();
             });
         } else if (page==UI::House) {
             tick_box_fixture();
             uint64_t ids[4]{};
             size_t count=0;
-            CHECK(inspect_solo_box(ids,count));
+            CHECK(inspect_solo_box(ids,count) || unwatched_box());
             if (session_ready() && trip().stage()==Stage::Local && !box().together() && count)
                 CHECK(local_box(ids,count));
             uint8_t button[kBtn_State+sizeof(int)]{};
