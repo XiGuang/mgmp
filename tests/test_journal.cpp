@@ -245,6 +245,90 @@ void diagnostics() {
 }
 #endif
 
+// LAB-007, game 1.1.21239. After ordinary class confirmation and launch
+// with no gear edits the lone same-slot v5 item goes from 0 to 1.
+// Exercise the real private loadout verifier, keeping box equality strict.
+void native_first_use() {
+    auto wearing=[](const Item& item,int slot=0) {
+        auto base=cat(101,6);
+        Details info;
+        Outfit slots;
+        Bytes result;
+        CHECK(describe(base,info,&slots));
+        slots[slot]=item;
+        CHECK(return_cat(base,base,slots,result));
+        return result;
+    };
+    DB db(home(100,10));
+    const auto original=gear("Hat",-1,0),used=gear("Hat",-1,1);
+    db.put_cat(1,wearing(original));
+    const auto raw=db.bytes();
+    const auto mine=picks(raw);
+    Loadout kit{mine,10,"alley.gon",{}};
+    kit.cats[0].record=wearing(used);
+    CHECK(!original.same_departure_copy(used));
+    OK(verify_private_loadout(raw,mine,kit));
+    CHECK(db.bytes()==raw);
+    auto reject=[&](const Item& atypical,int slot=0) {
+        auto other=kit;
+        other.cats[0].record=wearing(atypical,slot);
+        CHECK(verify_private_loadout(raw,mine,other));
+    };
+    reject(used,1);
+    reject(gear("Hat",-1,2));
+    reject(gear("Hat",-1,255));
+    reject(gear("Hat",3,1));
+    reject(gear("Foreign",-1,1));
+    for (auto diff:{2,6,10,14}) {
+        auto changed=used;
+        changed.bytes[changed.bytes.size()-diff]^=1;
+        reject(changed);
+    }
+    auto twice=kit;
+    twice.bag.push_back(used);
+    CHECK(verify_private_loadout(raw,mine,twice));
+    DB dup(raw);
+    dup.file("inventory_storage",bucket({original}));
+    CHECK(verify_private_loadout(dup.bytes(),mine,kit));
+    DB repair(raw);
+    repair.put_cat(1,wearing(used));
+    const auto worn=repair.bytes();
+    auto selected=picks(worn);
+    auto repaired=kit;
+    repaired.cats[0].record=wearing(original);
+    CHECK(verify_private_loadout(worn,selected,repaired));
+}
+
+// Both players picked two classless cats and left the storage page intact.
+// A single item already in the private backpack took the same 0 -> 1 step.
+void native_bag_first_use() {
+    DB db(home(100,10));
+    const auto original=gear("Bread",2),used=gear("Bread",2,1);
+    db.file("inventory_backpack",bucket({original}));
+    const auto image=db.bytes();
+    const auto mine=picks(image);
+    Loadout kit{mine,10,"alley.gon",{used}};
+    OK(verify_private_loadout(image,mine,kit));
+    CHECK(db.bytes()==image && kit.bag.front().bytes.back()==1);
+    auto bad=kit;
+    bad.bag.push_back(used);
+    CHECK(verify_private_loadout(image,mine,bad));
+    bad.bag={gear("Bread",3,1)};
+    CHECK(verify_private_loadout(image,mine,bad));
+    bad.bag={gear("Bread",2,2)};
+    CHECK(verify_private_loadout(image,mine,bad));
+    bad.bag={original,used};
+    CHECK(verify_private_loadout(image,mine,bad));
+    DB storage(image);
+    storage.file("inventory_backpack",bucket({}));
+    storage.file("inventory_storage",bucket({original}));
+    CHECK(verify_private_loadout(storage.bytes(),mine,kit));
+    DB duplicate(image);
+    duplicate.file("inventory_backpack",bucket({original,original}));
+    CHECK(verify_private_loadout(duplicate.bytes(),mine,kit));
+    CHECK(db.bytes()==image);
+}
+
 void replace_worn_copy() {
     const auto equipped=gear("Hat",-1,1),stored=gear("Hat",-1,4);
     auto wearing=[](const Item& item) {
@@ -873,6 +957,14 @@ int wmain(int argc,wchar_t** argv) {
         prior_review(true);
         prior_review(false,true);
         prior_review(true,true);
+        return 0;
+    }
+    if (argc==2 && !wcscmp(argv[1],L"--native-bag-use")) {
+        native_bag_first_use();
+        return 0;
+    }
+    if (argc==2 && !wcscmp(argv[1],L"--native-first-use")) {
+        native_first_use();
         return 0;
     }
     if (argc==2 && !wcscmp(argv[1],L"--bonus")) {
