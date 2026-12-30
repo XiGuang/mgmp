@@ -37,6 +37,10 @@ mgmp.ini.bak
 
 *.sav
 /snapshots/
+mgmp-lab/
+mgmp-backup-*/
+*.jsonl
+*.zip
 
 /traces/
 

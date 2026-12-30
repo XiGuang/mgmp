@@ -1,0 +1,59 @@
+# P57-R1 跨设备测试开发
+
+测试分支为 `test/p57-live-inspect`。先读 [AGENTS.md](AGENTS.md)，再核对分支、最新提交和 [协议版本](src/core/mgmp_build.h)。此分支用于开发验证，发布与自动更新另行处理。
+
+## 在新设备建立基线
+
+使用 Windows x64、Visual Studio 的 C++ 桌面开发工具、CMake 3.21 及以上版本和 Python 3.13。在 PowerShell 中运行以下命令。首次克隆请选择新的空目录。
+
+```powershell
+git clone --branch test/p57-live-inspect https://github.com/XiGuang/mgmp.git mgmp-test
+Set-Location mgmp-test
+git status --short --branch
+git rev-parse HEAD
+cmake -S . -B build -A x64 -DMGMP_BUILD_TESTS=ON -DMGMP_LIVE_INSPECT=OFF
+cmake --build build --config Release --target mgmp_ctl test_ctl_observer --parallel 4
+ctest --test-dir build -C Release -R '^(test_mgmp_ctl_demo|test_mgmp_ctl|test_ctl_live)$' --no-tests=error --output-on-failure
+```
+
+这三项测试仅使用隔离进程。确认 CTest 列出三项，若缺少 Python 测试则检查 `python --version` 与 CMake 的 `MGMP_TEST_PYTHON`。全量回归请先构建所有目标。
+
+```powershell
+cmake --build build --config Release --parallel 4
+ctest --test-dir build -C Release --output-on-failure --no-tests=error -j 4
+```
+
+交接时源机的完整回归为 125/125 通过。观察端用例使用真实 Windows 命名管道、模拟游戏场景和临时住宅。真实游戏中的场景时序仍待验证。
+
+## 下一步验证单客户端选章
+
+1. 先完成上述无游戏回归。实机测试需用户同意。只使用 [Steam 说明](STEAM.zh-CN.md) 所列的受支持版本和独立测试副本。不要直接运行会共享存档的多开脚本。
+2. 按 [命令行指南](tools/MGMP-CTL.zh-CN.md) 末尾的诊断构建命令生成 `build_inspect`。Git 构建时加载器只会在缺少配置时复制通用模板。首次构建后，可在仓库根目录用下列命令为全新的测试目录准备配置。已有本地配置时先检查并保留原文件。
+
+```powershell
+$lab = 'build_inspect/Release'
+$target = Join-Path $lab 'mgmp.json'
+if (!(Test-Path -LiteralPath (Join-Path $lab 'mgmp_loader.exe'))) { throw '请先完成诊断构建' }
+if ((Test-Path -LiteralPath $target) -and
+    (Get-FileHash -LiteralPath $target).Hash -ne (Get-FileHash -LiteralPath 'mgmp.json.template').Hash) {
+    throw '已有自定义配置，请保留并人工核对'
+}
+$config = Get-Content -LiteralPath 'mgmp.json.template' -Raw | ConvertFrom-Json
+$config.net.own_cats = $true
+$config.net.native_box = $true
+$config.ui.enabled = $true
+$config.debug | Add-Member -NotePropertyName test_copy -NotePropertyValue $true -Force
+$config.debug | Add-Member -NotePropertyName live_inspect -NotePropertyValue $true -Force
+[IO.File]::WriteAllText((Join-Path (Get-Location).Path $target), ($config | ConvertTo-Json -Depth 8), [Text.UTF8Encoding]::new($false))
+```
+
+3. 获准后先做副本预检，确认 **VERIFIED** 和 **LAB** 再启动加载器。遵循命令行指南，在玩家手动操作时用 `--live` 观察。核对 `state.source=game`，记录装箱、职业、装备、选章、出发回调与地图载入的先后顺序。优先覆盖直接出发和多章可选两种情形。对照 `scenes`、`act_active` 和 `last_start`，避免把采样遗漏判成跳过选章。
+4. 首先确认住宅快照和整备预览的刷新时机。保持观察接口只读，查询不触发存档或 SQLite 写回。游戏操作命令和真机与模拟端混联仍在规划中。混联需要另行验证握手、身份、资源版本、地图和存档格式。
+
+## 用 Git 回传结果
+
+测试设备在这个分支上继续开发。已有工作区先检查 `git status`，干净时用 `git pull --ff-only` 同步。每轮提交包含相关代码、回归用例和必要的脱敏结论。纯测试结果可写到 `docs/testing/`，记录基线提交、版本、执行命令、预期、实测和未覆盖项。分开标注模拟与实机证据。
+
+仓库公开。仅按文件名暂存，检查 `git diff --cached` 和 `git diff --cached --check` 后提交，用 `git push origin HEAD:refs/heads/test/p57-live-inspect` 回传并报告提交号。不要提交本地配置、存档、原始日志、采样文件、个人标识、游戏二进制或密钥。不要强推。遇到分叉时先保留两侧提交，核对后再合并。
+
+功能开发设备用 `git fetch origin test/p57-live-inspect` 和 `git log --oneline HEAD..FETCH_HEAD` 查看新增提交，核对差异后按需合并。无需改动 `main` 或 `mgmp-updates`。
