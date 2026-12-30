@@ -49,6 +49,6 @@ int peer(bool guest,const std::string& fixture,unsigned port);
 inline constexpr const char* live_help=
     "mgmp_ctl --live [--pid N] [--json] [--batch] [--watch COUNT] [query]\n"
     "Watch 1..2400 samples, 250ms apart. Default query: status.\n"
-    "Read-only lab queries: status | route status | cats list | cat inspect ID | party inspect | quit";
+    "Read-only lab queries: status | snapshot | route status | cats list | cat inspect ID | party inspect | quit";
 Json observe(unsigned pid,const std::string& line);
 }

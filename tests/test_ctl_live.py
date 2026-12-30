@@ -8,6 +8,8 @@ import tempfile
 import time
 import unittest
 
+CHECK = Path(__file__).resolve().parents[1] / "tools" / "live_check.py"
+
 CLI = SERVER = None
 if __name__ == "__main__":
     CLI, SERVER = [Path(sys.argv.pop(1)).resolve() for _ in range(2)]
@@ -70,6 +72,38 @@ class LiveReader(unittest.TestCase):
             self.assertNotIn(str(self.root), str(reply))
         return reply
 
+    def check_report(self, *args, ok=True, fixture=True):
+        cmd = [sys.executable, "-B", CHECK, "--ctl", CLI, "--timeout", "2"]
+        if fixture:
+            cmd.append("--fixture")
+        r = subprocess.run([*cmd, *map(str, args)], cwd=self.root, env=self.env,
+                           text=True, capture_output=True, timeout=7)
+        self.assertEqual(r.returncode, 0 if ok else 1, r.stdout or r.stderr)
+        report = json.loads(r.stdout)
+        self.assertIs(report['ok'], ok)
+        for key in ('pid', 'identity', 'ids', 'tick_ms', 'name', 'run', 'launch_hash'):
+            self.assertNotIn(f'"{key}"', r.stdout)
+        self.assertNotIn(str(self.root), r.stdout)
+        self.assertNotIn('Mochi', r.stdout)
+        return report
+
+    def test_live_check_source_and_checkpoints(self):
+        p, _ = self.server('solo')
+        target = ['--pid', p.pid]
+        self.assertIn('source', self.check_report('home', *target, ok=False, fixture=False)['error'])
+        for goal in ('home', 'boxed'):
+            report = self.check_report(goal, *target)
+            self.assertEqual(report['events'][0]['home'], 2)
+            self.assertEqual(report['events'][0]['boxed'], 1)
+        self.drive(p, 'scene act')
+        self.assertNotIn('cats', self.query(p, 'snapshot')['data'])
+        self.assertEqual(self.check_report('act', *target)['act'], 'observed')
+        self.drive(p, 'scene start')
+        stale = self.check_report('map', *target, ok=False)
+        self.assertEqual(stale['error'], 'timeout')
+        self.assertEqual(stale['starts'], 0)
+        self.assertEqual(stale['act'], 'unobserved')
+
     def test_gates(self):
         for profile in ('ordinary', 'disabled'):
             p, _ = self.server(profile)
@@ -108,15 +142,32 @@ class LiveReader(unittest.TestCase):
         self.assertEqual([r['id'] for r in rows], [1, 2, 3])
         self.assertEqual(len({r['state']['tick_ms'] for r in rows}), 3)
 
-    def test_two_readers_private_to_joint(self):
-        h, port = self.server('default')
-        g, _ = self.server('default', port)
+    def ready_pair(self, profile):
+        h, port = self.server(profile)
+        g, _ = self.server(profile, port)
         for p in (h, g):
             self.wait(p, lambda s: s['stage']=='home')
             self.drive(p, 'box add 1 2')
         for p in (h, g):
             self.wait(p, lambda s: len(s['remote']['ids'])==2)
             self.drive(p, 'ready')
+        return h, g
+
+    def test_direct_joint(self):
+        peers = self.ready_pair('direct')
+        for p in peers:
+            self.wait(p, lambda s: s['stage']=='prep')
+            self.drive(p, 'launch')
+        for p in peers:
+            self.wait(p, lambda s: s['stage']=='adventure')
+            state = self.query(p, 'snapshot')['state']
+            self.assertEqual(state['last_start']['before'][0]['name'], 'StorageItems')
+            self.assertFalse(state['act_seen'])
+            report = self.check_report('joint', '--pid', p.pid)
+            self.assertEqual(report['chapter'], 'alley')
+
+    def test_two_readers_private_to_joint(self):
+        h, g = self.ready_pair('default')
         self.wait(h, lambda s: s['route']['phase']=='editing')
         self.drive(h, 'route propose desert hard')
         self.wait(g, lambda s: s['route']['phase']=='proposed')
@@ -128,6 +179,7 @@ class LiveReader(unittest.TestCase):
         self.assertEqual(len(self.query(h, 'party inspect')['data']), 4)
         for p in (h, g):
             self.drive(p, 'launch')
+        reports = []
         for p, role in ((h, 'host'), (g, 'guest')):
             self.wait(p, lambda s: s['stage']=='adventure')
             reply = self.query(p, 'party inspect')
@@ -145,6 +197,16 @@ class LiveReader(unittest.TestCase):
             self.assertEqual(len(team), 4)
             self.assertEqual(team[101]['gear'][2], 'Hat')
             self.assertEqual(team[201]['gear'][2], 'Boots')
+            reports.append(self.check_report('joint', '--pid', p.pid))
+        with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+            files = [Path(tmp) / name for name in ('host.json', 'guest.json')]
+            for path, report in zip(files, reports):
+                path.write_text(json.dumps(report), encoding='utf-8-sig')
+            self.assertEqual(self.check_report('pair', *files)['chapter'], 'desert')
+            self.check_report('pair', *files, fixture=False, ok=False)
+            self.check_report('pair', files[0], files[0], ok=False)
+            files[1].write_text(json.dumps(dict(reports[1], receipt='0'*64)))
+            self.assertIn('mismatch', self.check_report('pair', *files, ok=False)['error'])
 
 
 if __name__ == '__main__':

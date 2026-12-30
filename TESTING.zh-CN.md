@@ -50,6 +50,14 @@ $config.debug | Add-Member -NotePropertyName live_inspect -NotePropertyValue $tr
 3. 获准后先做副本预检，确认 **VERIFIED** 和 **LAB** 再启动加载器。遵循命令行指南，在玩家手动操作时用 `--live` 观察。核对 `state.source=game`，记录装箱、职业、装备、选章、出发回调与地图载入的先后顺序。优先覆盖直接出发和多章可选两种情形。对照 `scenes`、`act_active` 和 `last_start`，避免把采样遗漏判成跳过选章。
 4. 首先确认住宅快照和整备预览的刷新时机。保持观察接口只读，查询不触发存档或 SQLite 写回。游戏操作命令和真机与模拟端混联仍在规划中。混联需要另行验证握手、身份、资源版本、地图和存档格式。
 
+## 自动核对观察结果
+
+参见[命令行等待与双端比对](tools/MGMP-CTL.zh-CN.md#从命令行等待场景并核对两端)。单机在装箱前执行 `python tools/live_check.py map --timeout 300`。双端各自执行 `joint`，再用 `pair` 比对两份结果。均需玩家操作游戏。隔离回归可在构建后执行以下命令，无需启动游戏。
+
+```powershell
+ctest --test-dir build -C Release -R '^(test_mgmp_ctl_demo|test_mgmp_ctl|test_ctl_live|test_live_check)$' --no-tests=error --output-on-failure
+```
+
 ## 用 Git 回传结果
 
 测试设备在这个分支上继续开发。已有工作区先检查 `git status`，干净时用 `git pull --ff-only` 同步。每轮提交包含相关代码、回归用例和必要的脱敏结论。纯测试结果可写到 `docs/testing/`，记录基线提交、版本、执行命令、预期、实测和未覆盖项。分开标注模拟与实机证据。

@@ -83,7 +83,8 @@ Json observe(unsigned pid,const std::string& line) {
     const bool one=words.size()==3 && words[0]=="cat" && words[1]=="inspect";
     const bool list=words==Words{"cats","list"};
     const bool party=words==Words{"party","inspect"};
-    if (!one && !list && !party && words!=Words{"status"} && words!=Words{"route","status"})
+    const bool snapshot=words==Words{"snapshot"};
+    if (!one && !list && !party && !snapshot && words!=Words{"status"} && words!=Words{"route","status"})
         throw std::invalid_argument("read-only mode, use help for supported queries");
     auto s=receive(pid?pid:discover());
     Json result={{"ok",true}};
@@ -96,6 +97,12 @@ Json observe(unsigned pid,const std::string& line) {
         }
     }
     if (party) result["data"]=s.at("party");
+    if (snapshot) {
+        // A missing home is distinct from an observed empty home. Keep both
+        // views from the same frame even during a native scene transition.
+        result["data"]["party"]=std::move(s.at("party"));
+        if (s.contains("cats")) result["data"]["cats"]=std::move(s.at("cats"));
+    }
     s.erase("cats");
     s.erase("party");
     result["state"]=std::move(s);

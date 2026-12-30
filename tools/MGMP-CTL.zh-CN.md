@@ -36,6 +36,36 @@ Get-Content .\route.jsonl | ForEach-Object { ($_ | ConvertFrom-Json).state } |
 
 游戏端仅通过本地单向管道发出快照，同一登录会话的其他进程也能读取。诊断版仅在测试副本、原生冒险箱和观察开关同时启用时开放接口。命令行工具在外部筛选数据，无法操作游戏或要求游戏存档。游戏和加载器仍按测试副本的正常流程读写。找不到观察端时会报错，不会切到模拟数据。
 
+### 从命令行等待场景并核对两端
+
+在源码目录使用 Python 3.13。先按上文预检并进入游戏。以下命令相互独立，默认调用 `build_inspect/Release/mgmp_ctl.exe`，用 `--ctl` 可改路径。工具通过 `--live --json snapshot` 一次读取同一帧的 `state`、`data.party` 和可用时的 `data.cats`。原始快照含私有信息，脚本只输出筛选后的 JSON。
+
+```powershell
+python tools/live_check.py menu --timeout 15
+python tools/live_check.py home
+python tools/live_check.py boxed
+python tools/live_check.py act
+python tools/live_check.py map --timeout 300
+```
+
+- `menu` 等待未挂起的主菜单，`home` 等待住宅及可读的猫卡列表，`boxed` 等待住宅中至少一只本地猫入箱，`act` 等待当前选章页未挂起。检查完整场景列表，允许同时存在多个活动场景。
+- 若要采集全程，在装箱前直接启动 `map`，然后手动装箱、选职业和装备、选章并出发。它要求首帧之后有新出发回调返回，且采到未挂起的地图。单机地图不证明已合队。超时、断开观察端、会话中止或回调序号跳跃都不会被判为成功。
+- `events` 用首帧起算的毫秒记录变化，`active` 只列出检查范围内的活动场景。住宅列表或装箱数不可见时为 `null`。同样数量下猫卡变化也会标注 `changed`。合作预览阶段见 `preview`。这些时间表示首次采到变化的时间，无法据此确定游戏内部写入时间。
+- `act=observed` 表示本轮采样或新回调前后捕获到活动选章页，单独挂起会标为 `act_suspended`。未观察到时为 `unobserved`，不能据此判定跳过选章。命令每次读取后等约 250 毫秒，超时默认 120 秒。多个实例用 `--pid` 指定，首次读取后锁定进程。默认要求 P57-R1 的 `game`，仅隔离测试使用 `--fixture`。成功返回 0，失败返回 1，参数错误返回 2。
+
+两台机器都使用本次编译的诊断 DLL。双方各自在自己的机器运行一次 `joint`，在新出发的共同地图上停留至采样结束。用不同文件名保存，再将两份结果放到同一台机器离线核对。
+
+```powershell
+# 房主
+python tools/live_check.py joint --timeout 300 | Set-Content -Encoding utf8 build/host.json
+# 加入方
+python tools/live_check.py joint --timeout 300 | Set-Content -Encoding utf8 build/guest.json
+# 汇总端
+python tools/live_check.py pair build/host.json build/guest.json
+```
+
+`joint` 要求本端已连接、进入冒险、地图活动、章节与约定一致，且双方各有两只已核验、身份互异的猫。输出的 `receipt` 用于比较会话、出发哈希、约定轮次、章节、难度偏好和四猫归属。它无法认证报告真伪，也不证明原版实际难度、后续战斗同步或当前地图文件内容。`pair` 只接受来源一致、角色互补、摘要相同的成功报告。报告和摘要留在本地，提交时只写脱敏结论。
+
 ## 双端模拟示范
 
 以下命令使用模拟模式。每次运行会创建两个独立的模拟进程，用 127.0.0.1 上的临时端口进行 TCP 联机。工具自行准备两份临时 SQLite 住宅，在正常退出和重置时清理。无需安装游戏或登录 Steam，也无需运行加载器或预检程序。

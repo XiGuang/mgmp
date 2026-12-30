@@ -153,6 +153,7 @@ Json snapshot() {
     if (house && !savefile_switching() && (t.stage()==Stage::Off || t.stage()==Stage::Local))
         residence(out,t.stage()==Stage::Off);
     if (t.stage()!=Stage::Off && session_native_box()) party(out);
+    if (t.id()) out["run"]=std::to_string(t.id());
     if (t.launch_hash()) out["launch_hash"]=std::to_string(t.launch_hash());
     return out;
 }
