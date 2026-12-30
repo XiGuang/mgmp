@@ -2,6 +2,7 @@
 // Diagnostic-only copies. No hooks installed here. Native addresses are
 // opaque equality keys inside the process, never part of a JSON response.
 #include <cstdint>
+#include "mgmp_ability.h"
 
 namespace mgmp::inspect {
 constexpr unsigned roster_limit=254;
@@ -46,11 +47,16 @@ struct BattleInput {
     uint32_t turn=0,actor=0;
     Control owner=Control::Unknown;
     bool valid=false,button_ready=false;
+    // The poll sequence advances inside a request. A pre-click frame can
+    // never acknowledge a selection, even on the same millisecond tick.
+    uint64_t poll_sequence=0;
+    AbilitySlot preview{};
+    bool can_select=false,skill_ready=false;
     uint32_t player_sequence=0,player_turn=0,player_actor=0;
     uint64_t player_request=0;
     bool player_ended=false;
     Control player_owner=Control::Unknown;
     Link link{};
 };
-BattleInput battle_input(const EndButton* current=nullptr) noexcept;
+BattleInput battle_input(const EndButton* current=nullptr,AbilitySlot desired={}) noexcept;
 } // namespace mgmp::inspect

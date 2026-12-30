@@ -120,7 +120,7 @@ bool permitted(Op op) {
     if (op==Op::Play || op==Op::LoadLab)
         return solo() && !savefile_local_selected() && page()==(op==Op::Play?Page::Menu:Page::Picker);
     if (op==Op::MapSelect) return prepared.valid() && map_page(prepared.run);
-    if (end_op(op)) return prepared.valid() && bool(prepared.run)==(op==Op::EndTurn) &&
+    if (battle_op(op)) return prepared.valid() && bool(prepared.run)!=solo_battle_op(op) &&
         combat_page(prepared.run);
     if (op==Op::Launch && (!storage_confirmed || !hooks_is_live(T_StartAdventureCb))) return false;
     if (prep_op(op)) return page()==Page::Prep && !leave_scene_attached("YesNoPrompt") && owns_prep();
@@ -159,7 +159,7 @@ struct Result {
     Departure departure{};
     PrepParty party{};
     PrepPlan plan{};
-    EndPlan end{};
+    BattlePlan battle{};
     inspect::MapChoice map{};
     unsigned starts=0;
     bool dispatched=false,confirmed=false;
@@ -204,10 +204,10 @@ bool claim(Op op,uint64_t id=0,uint64_t other=0) noexcept {
     else if (!valid || (depart_op(op) && !(d==latest.departure)))
         latest.finish("refused","scene_or_profile_changed");
     else if (op==Op::MapSelect && consumed(latest.map)) latest.finish("refused","map_choice_spent");
-    else if (end_op(op) && latest.args.act<=spent_request)
+    else if (battle_op(op) && latest.args.act<=spent_request)
         latest.finish("refused","battle_input_spent");
     else {
-        if (end_op(op)) spent_request=latest.args.act;
+        if (battle_op(op)) spent_request=latest.args.act;
         if (op==Op::MapSelect) spent_map=latest.map;
         latest.dispatched=true;
         latest.other=other;
@@ -265,14 +265,14 @@ void start(Op op,const Arguments& args) {
     if (route_op(op)) if (auto why=route_refusal(op,args)) return finish("refused",why);
     PrepParty party;
     PrepPlan plan;
-    EndPlan end;
+    BattlePlan battle;
     inspect::MapChoice map;
     if (op==Op::MapSelect) {
         map={args.run,0,uint32_t(args.round),uint32_t(args.cat),args.act};
         if (!inspect::map_choice(map)) return finish("refused","map_choice_unavailable");
     }
-    if (end_op(op)) {
-        if (auto why=plan_end(args,end)) return finish("refused",why);
+    if (battle_op(op)) {
+        if (auto why=plan_input(args,battle)) return finish("refused",why);
     }
     if (depart_op(op)) {
         prepared={};
@@ -286,12 +286,12 @@ void start(Op op,const Arguments& args) {
     {
         Lock lock;
         if (GetTickCount64()>=latest.deadline) return latest.finish("timeout","deadline");
-        if (end_op(op) && args.act<=spent_request) return latest.finish("refused","battle_input_spent");
+        if (battle_op(op) && args.act<=spent_request) return latest.finish("refused","battle_input_spent");
         if (op==Op::MapSelect && consumed(map)) return latest.finish("refused","map_choice_spent");
         if (op==Op::Play || op==Op::LoadLab || box_op(op) || depart_op(op) || prep_op(op) ||
-            end_op(op) || op==Op::MapSelect) {
+            battle_op(op) || op==Op::MapSelect) {
             latest.map=map;
-            latest.end=end;
+            latest.battle=battle;
             latest.departure=d;
             latest.party=party;
             latest.plan=plan;
@@ -337,16 +337,17 @@ void advance() {
     if (!enabled() || lockstep_halted() || savefile_solo_issue())
         return finish("failed","safety_gate");
     if (!r.dispatched) {
-        if ((prep_op(r.op) || end_op(r.op) || r.op==Op::MapSelect) && !permitted(r.op))
+        if ((prep_op(r.op) || battle_op(r.op) || r.op==Op::MapSelect) && !permitted(r.op))
             return finish("refused","scene_or_profile_changed");
         if (r.op==Op::MapSelect) {
             auto current=r.map;
             if (!inspect::map_choice(current) || current.entry!=r.map.entry || current.press!=r.map.press)
                 return finish("refused","map_choice_changed");
         }
-        if (end_op(r.op)) {
-            EndPlan now;
-            if (auto why=plan_end(r.args,now)) finish("refused",why);
+        if (battle_op(r.op)) {
+            BattlePlan now;
+            if (auto why=plan_input(r.args,now)) return finish("refused",why);
+            if (select_op(r.op) && !r.battle.matches(now)) return finish("refused","stale_battle_input");
         }
         return;
     }
@@ -358,13 +359,21 @@ void advance() {
             else if (result==inspect::MapResult::Changed) finish("failed","map_entry_changed");
             break;
         }
+        case Op::SelectSkill:
+        case Op::SoloSelectSkill: {
+            if (!combat_page(prepared.run)) return finish("failed","scene_or_profile_changed");
+            const auto result=observe_selection(r.args,r.battle,r.other);
+            if (result==BattleResult::Observed) finish("success","skill_preview_observed");
+            else if (result==BattleResult::Changed) finish("failed","skill_preview_changed");
+            break;
+        }
         case Op::SoloEndTurn:
         case Op::EndTurn: {
             if (!combat_session(prepared.run))
                 return finish("failed","roster_or_session_changed");
-            const auto verdict=observe_end(r.args,r.end);
-            if (verdict==EndResult::Observed) finish("success","end_turn_observed");
-            else if (verdict==EndResult::Changed) finish("failed","battle_receipt_changed");
+            const auto verdict=observe_end(r.args,r.battle);
+            if (verdict==BattleResult::Observed) finish("success","end_turn_observed");
+            else if (verdict==BattleResult::Changed) finish("failed","battle_receipt_changed");
             break;
         }
         case Op::Propose:
@@ -596,6 +605,24 @@ void button_updated(void* button) {
         if (claim(op,r.id)) click(button,r.map.press);
         return;
     }
+    if (button && select_op(op)) {
+        try {
+            Result r;
+            {Lock lock;r=latest;}
+            if (r.op!=op || r.status || r.dispatched) return;
+            bool press=false;
+            const auto match=inspect::current_skill_button(button,lab::skill_of(r.args.cat),press);
+            if (match==inspect::SkillMatch::Other) return;
+            if (match!=inspect::SkillMatch::Ready) return finish("refused","skill_binding_changed");
+            BattlePlan now;
+            if (auto why=plan_input(r.args,now)) return finish("refused",why);
+            if (!r.battle.matches(now)) return finish("refused","stale_battle_input");
+            const auto click=reinterpret_cast<void(*)(void*,bool)>(addr_of_call(C_ButtonClick));
+            if (!click) return finish("refused","button_unavailable");
+            if (claim(op,r.id,now.poll)) click(button,press);
+        } catch (...) {finish("failed","control_error");}
+        return;
+    }
     if (button && end_op(op)) {
         try {
             const auto current=inspect::inspect_end_button(button);
@@ -604,9 +631,9 @@ void button_updated(void* button) {
             Result r;
             {Lock lock;r=latest;}
             if (r.op!=op || r.status || r.dispatched) return;
-            EndPlan now;
-            if (auto why=plan_end(r.args,now,&current)) return finish("refused",why);
-            if (r.end.sent!=now.sent || r.end.owner!=now.owner) return finish("refused","stale_battle_input");
+            BattlePlan now;
+            if (auto why=plan_input(r.args,now,&current)) return finish("refused",why);
+            if (r.battle.sent!=now.sent || r.battle.owner!=now.owner) return finish("refused","stale_battle_input");
 #ifdef MGMP_LAB_PAIR
             if (config().pair_station && !pair::link().allows(r.id,rpc::Kind::EndTurn,GetTickCount64()))
                 return finish("refused","safety_gate");

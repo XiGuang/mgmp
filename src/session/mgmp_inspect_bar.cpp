@@ -87,8 +87,7 @@ const char* skill_binding(const void* button,const void* actor,const void* brain
          (slot.kind!=SLOT_SPELL && slot.kind!=SLOT_BONUS)) ||
         ability_from_slot(actor,slot)!=item.ability) return "unverified_binding";
     item.slot=slot;
-    bool press=false;
-    item.blocked=components::click_blocker(button,press);
+    item.blocked=components::click_blocker(button,item.press);
     uint32_t mode=0;
     if (!item.blocked && (!read(item.ability,kAbility_TargetMode,mode) || mode>2))
         item.blocked="unsupported_target_mode";
@@ -112,7 +111,12 @@ void BarScope::updated(const void* button) noexcept {
     }
 }
 
-const char* inspect_skill_bar(SkillBar& out) noexcept {
+bool BarScope::current(const void* button) noexcept {
+    return active && active->menu && active->count && active->count<=max_bar_buttons &&
+           active->seen[active->count-1]==button;
+}
+
+const char* inspect_skill_bar(SkillBar& out,const void* button) noexcept {
     if (!active || !active->menu || !active->count) return "unobserved";
     const void* menu=active->menu;
     const void* owner=nullptr;
@@ -127,11 +131,14 @@ const char* inspect_skill_bar(SkillBar& out) noexcept {
             return "invalid_bar";
         unsigned updates=0;
         for (unsigned i=0;i<active->count;++i) updates+=active->seen[i]==current;
-        if (!updates) continue;
+        // At dispatch, also reject a duplicate bound to another active
+        // button later in this menu's traversal. Never click that button.
+        if (!updates && !button) continue;
         SkillBar::Item item{};
         if (auto failure=skill_binding(current,out.subject,out.brain,item)) return failure;
         if (!item.ability) continue;
-        if (updates!=1) return "ambiguous_button";
+        item.candidate=current==button;
+        if (updates>1 || (item.candidate && !updates)) return "ambiguous_button";
         for (unsigned i=0;i<out.count;++i) if (out.items[i].ability==item.ability)
             return "ambiguous_button";
         out.items[out.count++]=item;

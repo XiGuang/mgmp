@@ -399,6 +399,9 @@ if(MGMP_TEST_PYTHON)
     add_test(NAME test_ctl_live COMMAND "${MGMP_TEST_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test_ctl_live.py" "$<TARGET_FILE:mgmp_ctl>" "$<TARGET_FILE:test_ctl_observer>")
     set_tests_properties(test_ctl_live PROPERTIES TIMEOUT 60 LABELS tcp)
+    add_test(NAME test_ctl_skill COMMAND "${MGMP_TEST_PYTHON}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_ctl_skill.py" "$<TARGET_FILE:mgmp_ctl>" "$<TARGET_FILE:test_ctl_observer>")
+    set_tests_properties(test_ctl_skill PROPERTIES TIMEOUT 45 LABELS tcp)
     add_test(NAME test_ctl_prep COMMAND "${MGMP_TEST_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test_ctl_prep.py" "$<TARGET_FILE:mgmp_ctl>" "$<TARGET_FILE:test_ctl_observer>")
     set_tests_properties(test_ctl_prep PROPERTIES TIMEOUT 45 LABELS tcp)

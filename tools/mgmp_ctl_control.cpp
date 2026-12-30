@@ -18,6 +18,7 @@ constexpr const char* help=
     "adventure prepare (solo) | box ready (connected)\n"
     "prep focus (cat) | class select (cat, job) | class confirm | adventure launch\n"
     "map select (fingerprint, at, node, type)\n"
+    "battle select (skill, index and the same input fields as end-turn)\n"
     "battle end-turn (turn, actor, request and either battle_id + applied or ordinal + native_applies)\n"
     "route propose | route accept   (requires run, round, act and preference)\n"
     "Requires an explicitly enabled local control build and MGMP_LAB_KEY from this lab run.\n";
@@ -32,6 +33,7 @@ Json error(const char* why,const char* result="refused") {
 }
 Op parse(const std::string& name) {
     if (name=="map select") return Op::MapSelect;
+    if (name=="battle select") return Op::SelectSkill;
     if (name=="battle end-turn") return Op::EndTurn;
     if (name=="game play") return Op::Play;
     if (name=="game load-lab") return Op::LoadLab;
@@ -118,12 +120,14 @@ Json control_request(unsigned pid,const std::string& line,uint64_t deadline) {
     auto op=parse(r["command"].get<std::string>());
     if (op==Op{}) return error("unknown_command");
     if (op==Op::EndTurn && r.contains("ordinal")) op=Op::SoloEndTurn;
+    if (op==Op::SelectSkill && r.contains("ordinal")) op=Op::SoloSelectSkill;
     for (const auto& item:r.items()) {
+        if (select_op(op) && (item.key()=="skill" || item.key()=="index")) continue;
         if (op==Op::MapSelect && (item.key()=="fingerprint" || item.key()=="at" || item.key()=="node" ||
                                  item.key()=="type")) continue;
-        if (end_op(op) && (item.key()=="turn" || item.key()=="actor" || item.key()=="request")) continue;
-        if (op==Op::EndTurn && (item.key()=="battle_id" || item.key()=="applied")) continue;
-        if (op==Op::SoloEndTurn && (item.key()=="ordinal" || item.key()=="native_applies")) continue;
+        if (battle_op(op) && (item.key()=="turn" || item.key()=="actor" || item.key()=="request")) continue;
+        if (battle_op(op) && !solo_battle_op(op) && (item.key()=="battle_id" || item.key()=="applied")) continue;
+        if (solo_battle_op(op) && (item.key()=="ordinal" || item.key()=="native_applies")) continue;
         if (has_cat(op) && item.key()=="cat") continue;
         if (op==Op::ClassSelect && item.key()=="job") continue;
         if (route_op(op) && (item.key()=="run" || item.key()=="round" ||
@@ -147,18 +151,23 @@ Json control_request(unsigned pid,const std::string& line,uint64_t deadline) {
         args.act=r["type"].get<uint32_t>();
         if (!allowed(op,args)) return error("invalid_map_choice");
     }
-    if (end_op(op)) {
-        const char* counter=op==Op::EndTurn?"applied":"native_applies";
+    if (battle_op(op)) {
+        const char* counter=solo_battle_op(op)?"native_applies":"applied";
         for (auto key:{"actor","turn","request",counter})
             if (!r[key].is_number_unsigned() || r[key].get<uint64_t>()>=UINT32_MAX)
                 return error("invalid_battle_input");
-        if (op==Op::EndTurn) {
+        if (!solo_battle_op(op)) {
             if (!parse_hex("battle_id")) return error("invalid_battle_input");
         } else {
             if (!r["ordinal"].is_number_unsigned()) return error("invalid_battle_input");
             args.run=r["ordinal"].get<uint64_t>();
         }
         args.cat=r["actor"].get<uint32_t>();
+        if (select_op(op)) {
+            if (!r["skill"].is_string() || !r["index"].is_number_unsigned() ||
+                !(args.cat=mgmp::lab::selection(args.cat,r["skill"].get_ref<const std::string&>(),
+                                               r["index"].get<uint64_t>()))) return error("invalid_skill");
+        }
         args.round=r["turn"].get<uint32_t>();
         args.act=r["request"].get<uint32_t>();
         args.level=r[counter].get<uint32_t>();

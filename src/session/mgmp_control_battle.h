@@ -4,14 +4,21 @@
 #include "mgmp_inspect_battle.h"
 
 namespace mgmp::control {
-struct EndPlan {
+struct BattlePlan {
     inspect::Control owner=inspect::Control::Unknown;
     uint32_t sent=0;
+    uint64_t native=0,poll=0;
+    AbilitySlot preview{};
+    bool matches(const BattlePlan& next) const {
+        return owner==next.owner && sent==next.sent && native==next.native &&
+               lab::same_slot(preview,next.preview);
+    }
 };
 bool combat_session(uint64_t run);
 bool map_page(uint64_t run);
 bool combat_page(uint64_t run);
-const char* plan_end(const Arguments&,EndPlan&,const inspect::EndButton* button=nullptr) noexcept;
-enum class EndResult { Waiting, Observed, Changed };
-EndResult observe_end(const Arguments&,const EndPlan&) noexcept;
+const char* plan_input(const Arguments&,BattlePlan&,const inspect::EndButton* button=nullptr) noexcept;
+enum class BattleResult { Waiting, Observed, Changed };
+BattleResult observe_selection(const Arguments&,const BattlePlan&,uint64_t clicked_poll) noexcept;
+BattleResult observe_end(const Arguments&,const BattlePlan&) noexcept;
 } // namespace mgmp::control

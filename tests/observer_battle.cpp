@@ -32,7 +32,7 @@ struct Storage {
 };
 struct Board {
     Storage<0x100> tc,component,sub,list,tile,ability,definition,sword,spell;
-    Storage<0x400> brain;
+    Storage<kPBrain_SelectionPhase+sizeof(uint32_t)> brain;
     Storage<0x2000> holder,cat;
     Storage<0x500> actor,other;
     Storage<0x180> menu;
@@ -41,6 +41,8 @@ struct Board {
     Storage<0x400> buttons[4];
     Storage<0x20> handlers[4];
     unsigned update_count=0;
+    std::string skill_mode;
+    bool skill_clicked=false;
     void* bar[5]{};
     bool show_bar=false,outer=false;
     void* keys[2]{};
@@ -75,6 +77,7 @@ struct Board {
     }
     void configure_skills(const std::string& mode) {
         configure_bar(mode=="skills-remote"?"end-remote":mode=="skills-stale"?"end-stale":"end-active");
+        skill_mode=mode;
         actor.put(kCharAbilBonus,bonus.data);
         bonus.put(kAbility_Character,actor.data);
         bonus.put(kAbilData,definition.data);
@@ -95,6 +98,13 @@ struct Board {
         }
         menu.put(kCM_ButtonsEnd,bar+5);
         update_count=mode=="skills-skip"?3:4;
+        if (mode=="skills-press") buttons[1].put(89,uint8_t(1));
+        if (mode=="skills-queued") brain.put(kPBrain_QueuedType,2u);
+        if (mode=="skills-auto") brain.put(kPBrain_SelectionPhase,2u);
+        if (mode=="skills-existing" || mode=="skills-switch") {
+            brain.put(kPBrain_SelectionPhase,1u);
+            brain.put(kPBrain_Ability,mode=="skills-existing"?sword.data:ability.data);
+        }
         if (mode=="skills-instant") sword.put(kAbility_TargetMode,3u);
         if (mode=="skills-caster") sword.put(kAbility_Character,other.data);
         if (mode=="skills-owner") handlers[0].put(8,other.data);
@@ -268,7 +278,16 @@ void poll_battle_fixture() {
             {BarScope nested(nullptr);battle_button_updated(board.button.data);}
         }
         BarScope scope(board.outer?nullptr:board.menu.data);
-        for (unsigned i=0;i<board.update_count;++i) battle_button_updated(board.buttons[i].data);
+        for (unsigned i=0;i<board.update_count;++i) {
+            auto* b=board.buttons[i].data;
+            battle_button_updated(b);
+            if (i==1 && board.skill_mode=="skills-rebound") board.handlers[i].put(8,board.other.data);
+            if (i==1 && board.skill_mode=="skills-pending") board.brain.put(kPBrain_QueuedType,3u);
+            control::button_updated(b);
+            control::button_updated(b);
+            if (i==1 && board.skill_mode=="skills-rebound") board.handlers[i].put(8,board.brain.data);
+            if (i==1 && board.skill_mode=="skills-pending") board.brain.put(kPBrain_QueuedType,0u);
+        }
         battle_button_updated(board.button.data);
         control::button_updated(board.button.data);
         control::button_updated(board.button.data);
@@ -403,8 +422,25 @@ bool battle_scene(const std::string& name) {
     } else if (name=="skills-invalidate") {
         f.handlers[1].put(8,f.other.data);
     } else if (name.rfind("skills-",0)==0) {
-        battle_scene("battle");
+        const bool shared=name=="skills-host" || name=="skills-guest";
+        battle_scene(shared?(name=="skills-host"?"owner-host":"owner-guest"):"battle");
+        const bool remote=f.remote;
         f.configure_skills(name);
+        if (shared) f.remote=remote;
+        prep_click_in_fixture=[](void* button,bool press) {
+            auto& b=board;
+            if (b.skill_clicked || press!=(b.skill_mode=="skills-press")) std::abort();
+            b.skill_clicked=true;
+            if (b.skill_mode=="skills-ignore") return;
+            void* selected=nullptr;
+            for (unsigned i=0;i<4;++i) if (button==b.buttons[i].data)
+                std::memcpy(&selected,b.handlers[i].data+16,sizeof selected);
+            if (!selected) std::abort();
+            if (b.skill_mode=="skills-wrong") selected=b.bonus.data;
+            b.brain.put(kPBrain_Ability,selected);
+            b.brain.put(kPBrain_SelectionPhase,1u);
+            if (b.skill_mode=="skills-advanced") battle_boundary(b.tc.data,b.link.active);
+        };
     } else if (name.rfind("end-",0)==0) {
         f.configure_bar(name);
         battle_boundary(f.tc.data,true);

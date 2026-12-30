@@ -111,7 +111,7 @@ class Preparation(unittest.TestCase):
                     self.assertEqual(r['reason'], 'battle_receipt_changed')
                     self.assertNotIn('last_player', b)
 
-    def test_native_end_turn_does_not_retry_unconfirmed_click(self):
+    def connected_adventure(self):
         host, guest = self.control_ready_pair()
         self.wait(host, lambda s: s['route']['phase'] == 'editing')
         self.drive(host, 'route propose alley normal')
@@ -122,6 +122,11 @@ class Preparation(unittest.TestCase):
             self.drive(game, 'launch')
         for game in (host, guest):
             self.wait(game, lambda s: s['stage'] == 'adventure')
+        return host, guest
+
+    def test_native_end_turn_does_not_retry_unconfirmed_click(self):
+        host, guest = self.connected_adventure()
+        for game in (host, guest):
             self.drive(game, 'scene owner-ignored')
         battle = self.query(host, 'snapshot')['state']['battle']
         params = dict(actor=0, turn=0, battle_id=battle['battle_id'],

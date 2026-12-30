@@ -2,6 +2,7 @@
 // callbacks. Frame publication works from bounded copies, never saved objects.
 #include "mgmp_inspect_battle.h"
 #include "mgmp_inspect_bar.h"
+#include "mgmp_lab_skills.h"
 #include "mgmp_inspect_json.h"
 #include "mgmp_config.h"
 #include "mgmp_mem.h"
@@ -31,7 +32,8 @@ struct Preview {
 struct Poll {
     int slot=-1;
     bool waiting=false,intercepted=false,complete=false;
-    uint64_t tick=0,request=0;
+    uint64_t tick=0,request=0,sequence=0;
+    bool can_select=false;
     int64_t uid=0;
     const void* brain=nullptr; // equality only
     uint64_t bar_tick=0,button_tick=0;
@@ -212,6 +214,14 @@ Preview preview(Poll& p,const void* brain,const void* actor) noexcept {
         return result;
     }
     return {"unverified_slot"};
+}
+
+bool selectable_preview(const void* brain,const Preview& cursor) noexcept {
+    uint32_t queued=0,phase=0;
+    // Native queue type zero yields TA_None (1) from OnRequestAction.
+    if (!read(brain,kPBrain_QueuedType,queued) || queued ||
+        !read(brain,kPBrain_SelectionPhase,phase)) return false;
+    return cursor.slot.kind?phase==1:phase==0 && !std::strcmp(cursor.reason,"none");
 }
 
 Json hex64(uint64_t v) {
@@ -399,6 +409,8 @@ void battle_poll(const void* brain,const void* result,bool intercepted) noexcept
     }
     // The selected ability or hovered tile can change without a new request.
     p.preview=preview(p,brain,actor);
+    p.can_select=!intercepted && p.complete && selectable_preview(brain,p.preview);
+    ++p.sequence;
     p.tick=now;
     if (!sample.online) sample.boundary.actors[slot].owner=Control::Solo;
 }
@@ -442,6 +454,26 @@ void battle_bar_finished() noexcept {
     p.bar_issue=nullptr;
 }
 
+SkillMatch current_skill_button(const void* button,AbilitySlot desired,bool& press) noexcept {
+    if (!button || !BarScope::current(button)) return SkillMatch::Other;
+    SkillBar bar{};
+    if (inspect_skill_bar(bar,button)) return SkillMatch::Invalid;
+    const SkillBar::Item* found=nullptr;
+    for (unsigned i=0;i<bar.count;++i) if (bar.items[i].candidate) found=&bar.items[i];
+    if (!found || !lab::same_slot(found->slot,desired)) return SkillMatch::Other;
+    Access lock;
+    auto& p=sample.poll;
+    if (!p.waiting || p.intercepted || p.slot<0 || p.brain!=bar.brain || found->blocked ||
+        !bound_skill(p,desired,found->ability)) return SkillMatch::Invalid;
+    const auto& row=sample.boundary.actors[p.slot];
+    if (row.key!=bar.subject || row.generation!=bar.generation) return SkillMatch::Invalid;
+    const auto cursor=preview(p,bar.brain,bar.subject);
+    if (!selectable_preview(bar.brain,cursor) || !lab::same_slot(p.preview.slot,cursor.slot))
+        return SkillMatch::Invalid;
+    press=found->press;
+    return SkillMatch::Ready;
+}
+
 void battle_apply(const void* tc,const void* action) noexcept {
     if (!enabled()) return;
     TurnAction ta{};
@@ -468,7 +500,7 @@ void battle_apply(const void* tc,const void* action) noexcept {
     sample.pending={};
 }
 
-BattleInput battle_input(const EndButton* current) noexcept {
+BattleInput battle_input(const EndButton* current,AbilitySlot desired) noexcept {
     BattleInput result;
     auto& l=result.link;
     l=read_lockstep();
@@ -507,6 +539,16 @@ BattleInput battle_input(const EndButton* current) noexcept {
     result.actor=p.slot;
     result.owner=row.owner;
     result.valid=true;
+    result.poll_sequence=p.sequence;
+    result.can_select=p.can_select;
+    result.preview=p.preview.slot;
+    if (desired.kind && p.can_select && !p.bar_issue && p.bar_tick && now-p.bar_tick<=max_poll_age) {
+        for (unsigned i=0;i<p.count;++i) {
+            const auto& k=p.skills[i];
+            if (desired.kind==k.kind && desired.index==k.index && k.selection &&
+                !std::strcmp(k.selection,"available")) result.skill_ready=true;
+        }
+    }
     result.button_ready=p.button_tick && now-p.button_tick<=max_poll_age && !p.button_blocked;
     return result;
 }
@@ -570,6 +612,7 @@ Json battle_snapshot(bool in_battle,bool can_play,uint64_t now,bool on_map) {
         const auto* issue=p.intercepted?"not_local":
             (!p.bar_tick || now<p.bar_tick || now-p.bar_tick>max_poll_age)?"unobserved":p.bar_issue;
         input["button_status"]=issue?issue:"observed";
+        input["can_select"]=p.can_select && !issue;
         auto& buttons=input["buttons"]=Json::array();
         const auto& cursor=p.preview;
         input["preview_status"]=cursor.reason;

@@ -78,41 +78,58 @@ bool combat_page(uint64_t run) {
     return battle;
 }
 
-const char* plan_end(const Arguments& a,EndPlan& plan,const inspect::EndButton* button) noexcept {
-    const auto input=inspect::battle_input(button);
+const char* plan_input(const Arguments& a,BattlePlan& plan,const inspect::EndButton* button) noexcept {
+    const auto skill=lab::skill_of(a.cat);
+    const auto input=inspect::battle_input(button,skill);
     if (!input.valid || !input.id || input.id!=a.run || input.turn!=a.round ||
-        input.actor!=a.cat || input.request!=a.act) return "stale_battle_input";
+        input.actor!=lab::actor_of(a.cat) || input.request!=a.act) return "stale_battle_input";
     if (input.link.active) {
         if (input.link.applied!=a.level || input.link.sent>=UINT32_MAX || input.link.sent>a.level)
             return "stale_battle_input";
     } else if (input.native_applies!=a.level) return "stale_battle_input";
     if (input.owner!=self()) return "wrong_battle_owner";
-    if (!input.button_ready) return "end_button_unavailable";
-    plan={input.owner,input.link.sent};
+    if (skill.kind) {
+        if (!input.can_select || !input.skill_ready) return "skill_unavailable";
+        if (lab::same_slot(input.preview,skill)) return "skill_already_selected";
+    } else if (!input.button_ready) return "end_button_unavailable";
+    plan={input.owner,input.link.sent,input.native_applies,input.poll_sequence,input.preview};
     return nullptr;
 }
 
-EndResult observe_end(const Arguments& a,const EndPlan& plan) noexcept {
+BattleResult observe_selection(const Arguments& a,const BattlePlan& plan,uint64_t clicked_poll) noexcept {
+    const auto input=inspect::battle_input();
+    if (!input.valid || input.id!=a.run || input.turn!=a.round || input.actor!=lab::actor_of(a.cat) ||
+        input.request!=a.act || input.native_applies!=plan.native || input.owner!=self() ||
+        input.owner!=plan.owner || input.link.sent!=plan.sent ||
+        (input.link.active?input.link.applied!=a.level:input.native_applies!=a.level))
+        return BattleResult::Changed;
+    if (input.poll_sequence<=clicked_poll) return BattleResult::Waiting;
+    if (!input.can_select) return BattleResult::Changed;
+    if (lab::same_slot(input.preview,lab::skill_of(a.cat))) return BattleResult::Observed;
+    return lab::same_slot(input.preview,plan.preview)?BattleResult::Waiting:BattleResult::Changed;
+}
+
+BattleResult observe_end(const Arguments& a,const BattlePlan& plan) noexcept {
     const auto input=inspect::battle_input();
     const auto& link=input.link;
     if (plan.owner==inspect::Control::Solo) {
         if (self()!=plan.owner || link.active || input.id!=a.run || input.native_applies<a.level)
-            return EndResult::Changed;
-        if (input.native_applies==a.level) return EndResult::Waiting;
+            return BattleResult::Changed;
+        if (input.native_applies==a.level) return BattleResult::Waiting;
         return input.player_sequence==a.level+1 && input.player_request==a.act &&
                input.player_owner==plan.owner && input.player_turn==a.round &&
-               input.player_actor==a.cat && input.player_ended?EndResult::Observed:EndResult::Changed;
+               input.player_actor==a.cat && input.player_ended?BattleResult::Observed:BattleResult::Changed;
     }
     if (!link.active || link.id!=a.run || link.halted || link.diverged || link.desyncs ||
         self()!=plan.owner || link.sent<plan.sent || link.sent>plan.sent+1 ||
-        link.applied<a.level || link.applied>a.level+1) return EndResult::Changed;
-    if (link.applied==a.level) return EndResult::Waiting;
+        link.applied<a.level || link.applied>a.level+1) return BattleResult::Changed;
+    if (link.applied==a.level) return BattleResult::Waiting;
     // The original may already be polling another actor or running AI.
     // The last native application alone does not prove which player acted.
     if (input.id==a.run && input.player_sequence==a.level+1 && input.player_request==a.act &&
         input.player_turn==a.round && input.player_actor==a.cat && input.player_owner==plan.owner &&
         input.player_ended && link.sent==plan.sent+1 && !link.outstanding)
-        return EndResult::Observed;
-    return EndResult::Changed;
+        return BattleResult::Observed;
+    return BattleResult::Changed;
 }
 } // namespace mgmp::control
