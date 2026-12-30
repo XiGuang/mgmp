@@ -1,6 +1,7 @@
 #include "mgmp_ctl.h"
 #include "mgmp_pair_client.h"
 #include "mgmp_lab_trace.h"
+#include "mgmp_lab_battle.h"
 #include "mgmp_room.h"
 #include <cstdio>
 #include <iostream>
@@ -9,6 +10,11 @@ int main(int argc,char** argv) {
     if (argc!=2) return 2;
     using namespace lab_rpc;
     std::string mode=argv[1];
+    if (mode=="--filter-battle-input") {
+        for (std::string line;std::getline(std::cin,line);)
+            std::cout<<battle::input(Json::parse(line,nullptr,false)).dump()<<'\n';
+        return 0;
+    }
     lab_trace::Tail tail;
     tail.open(std::filesystem::current_path());
     if (mode=="--trace-summary") {

@@ -17,6 +17,7 @@ using namespace mgmp;
 using namespace mgmp::inspect;
 void scene(const char*,bool,bool);
 void map_tag(void*,bool);
+void skill_tag(void*,bool);
 extern void (*prep_click_in_fixture)(void*,bool);
 namespace {
 template<size_t N>
@@ -36,7 +37,11 @@ struct Board {
     Storage<0x500> actor,other;
     Storage<0x180> menu;
     Storage<0x400> button;
-    void* bar[2]{};
+    Storage<0x100> bonus;
+    Storage<0x400> buttons[4];
+    Storage<0x20> handlers[4];
+    unsigned update_count=0;
+    void* bar[5]{};
     bool show_bar=false,outer=false;
     void* keys[2]{};
     void* spells[2]{};
@@ -45,6 +50,7 @@ struct Board {
     Boundary boundary{};
     void configure_bar(const std::string& mode) {
         show_bar=true;
+        update_count=0;
         outer=mode=="end-outer";
         remote=mode=="end-remote";
         poll=true;
@@ -66,6 +72,43 @@ struct Board {
         if (mode=="end-mode") button.put(764,1);
         if (mode=="end-disabled") button.put(kBtn_State,kBtnState_Disabled);
         if (mode=="end-cooldown") button.put(96,1.0);
+    }
+    void configure_skills(const std::string& mode) {
+        configure_bar(mode=="skills-remote"?"end-remote":mode=="skills-stale"?"end-stale":"end-active");
+        actor.put(kCharAbilBonus,bonus.data);
+        bonus.put(kAbility_Character,actor.data);
+        bonus.put(kAbilData,definition.data);
+        void* which[]={spell.data,sword.data,ability.data,bonus.data};
+        static const std::string names[]={"Combat_SpellButton","Combat_AttackButton","Combat_MoveButton"};
+        for (unsigned i=0;i<4;++i) {
+            auto& btn=buttons[i];
+            auto& h=handlers[i];
+            const auto& label=names[i==3?0:(i==1 && mode=="skills-name"?2:i)];
+            bar[i+1]=btn.data;
+            std::memcpy(btn.data+kBtn_Name,&label,sizeof(label));
+            btn.put(kComp_Active,uint8_t(1));
+            btn.put(kComp_Enabled,uint8_t(1));
+            btn.put(kBtn_ClickHandler,h.data);
+            skill_tag(h.data,i!=1 || mode!="skills-tag");
+            h.put(8,brain.data);
+            h.put(16,which[i]);
+        }
+        menu.put(kCM_ButtonsEnd,bar+5);
+        update_count=mode=="skills-skip"?3:4;
+        if (mode=="skills-instant") sword.put(kAbility_TargetMode,3u);
+        if (mode=="skills-caster") sword.put(kAbility_Character,other.data);
+        if (mode=="skills-owner") handlers[0].put(8,other.data);
+        if (mode=="skills-hidden") buttons[2].put(kComp_Active,uint8_t(0));
+        if (mode=="skills-dead") buttons[3].put(kComp_Destroyed,uint8_t(1));
+        if (mode=="skills-disabled") buttons[1].put(kBtn_State,kBtnState_Disabled);
+        if (mode=="skills-cooldown") buttons[1].put(96,1.0);
+        if (mode=="skills-mode") buttons[1].put(764,1);
+        if (mode=="skills-trigger") buttons[1].put(0x130,this);
+        if (mode=="skills-duplicate") handlers[3].put(16,spell.data);
+        if (mode=="skills-double") bar[4]=bar[1];
+        if (mode=="skills-alias") spells[0]=bonus.data;
+        if (mode=="skills-unbound") buttons[3].put(kBtn_ClickHandler,static_cast<void*>(nullptr));
+        if (mode=="skills-overflow") actor.put(kCharSpellCount,65u);
     }
     void init() {
         keys[0]=actor.data;
@@ -95,6 +138,8 @@ struct Board {
         spells[1]=spell.data;
         actor.put(kCharSpellData,spells);
         actor.put(kCharSpellCount,2u);
+        sword.put(kAbility_TargetMode,1u);
+        spell.put(kAbility_TargetMode,2u);
         for (auto* a:{&ability,&sword,&spell}) {
             a->put(kAbilData,definition.data);
             a->put(kAbility_Character,actor.data);
@@ -223,6 +268,7 @@ void poll_battle_fixture() {
             {BarScope nested(nullptr);battle_button_updated(board.button.data);}
         }
         BarScope scope(board.outer?nullptr:board.menu.data);
+        for (unsigned i=0;i<board.update_count;++i) battle_button_updated(board.buttons[i].data);
         battle_button_updated(board.button.data);
         control::button_updated(board.button.data);
         control::button_updated(board.button.data);
@@ -352,6 +398,13 @@ bool battle_scene(const std::string& name) {
         ++f.link.id;
     } else if (name=="stale") {
         f.poll=false;
+    } else if (name=="skills-expire") {
+        f.show_bar=false;
+    } else if (name=="skills-invalidate") {
+        f.handlers[1].put(8,f.other.data);
+    } else if (name.rfind("skills-",0)==0) {
+        battle_scene("battle");
+        f.configure_skills(name);
     } else if (name.rfind("end-",0)==0) {
         f.configure_bar(name);
         battle_boundary(f.tc.data,true);

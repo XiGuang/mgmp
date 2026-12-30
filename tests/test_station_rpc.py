@@ -187,6 +187,47 @@ class StationRPC(unittest.TestCase):
             self.assertNotIn('name', json.dumps(view))
             self.assertNotIn('cat_id', view)
 
+    def test_invalid_skill_claim_cannot_cross_the_station(self):
+        slot = dict(kind='attack', index=0)
+        item = dict(skill=dict(slot, name='private'), ready=True, reason='available', raw='private')
+        poll = dict(actor=0, request=1, local_poll=True, slots_read=True, slots=[slot],
+                    button_status='observed', buttons=[item], legal_targets=['private'])
+        cases = [poll, dict(poll, local_poll=False), dict(poll, slots_read=False),
+                 dict(poll, slots=[slot, slot]), dict(poll, buttons=[item]*2),
+                 dict(poll, buttons=[item]*33), dict(poll, button_status='private')]
+        cases.extend(dict(poll, buttons=[dict(item, **diff)]) for diff in (
+            dict(reason='private'), dict(ready=1), dict(ready=False), dict(reason='disabled'),
+            dict(skill=dict(kind='move', index=0)), dict(skill=dict(slot, index=False))))
+        lines = ''.join(json.dumps(dict(waiting_input=True, input=case))+'\n' for case in cases)
+        r = subprocess.run([RPC, '--filter-battle-input'], cwd=self.root, input=lines,
+                           text=True, capture_output=True, timeout=5, check=True)
+        self.assertNotIn('private', r.stdout)
+        values = [json.loads(line) for line in r.stdout.splitlines()]
+        self.assertEqual(len(values), len(cases))
+        self.assertEqual(values[0]['buttons'], [dict(skill=slot, reason='available', ready=True)])
+        for v in values[1:]:
+            self.assertEqual(v['buttons'], [])
+            self.assertNotEqual(v['button_status'], 'observed')
+            self.assertIsNone(v['legal_targets'])
+
+    def test_station_exposes_verified_skill_buttons_only_on_the_owner(self):
+        p, _ = self.server('solo')
+        call = self.station(p)
+        for i, (case, status) in enumerate([('cooldown', 'observed'), ('tag', 'unverified_binding'),
+                                            ('double', 'ambiguous_button'), ('remote', 'not_local')], 1):
+            self.drive(p, 'scene skills-'+case)
+            reply = call(i, 'battle actions')
+            self.assertFalse(reply['dispatched'])
+            view = reply['state']['battle']['input']
+            self.assertEqual(view['button_status'], status)
+            if case == 'cooldown':
+                self.assertEqual([b['skill'] for b in view['buttons']], view['slots'])
+                self.assertEqual(view['buttons'][1], dict(skill=dict(kind='attack', index=0),
+                                                          ready=False, reason='cooldown'))
+            else:
+                self.assertEqual(view['buttons'], [])
+            self.assertIsNone(view['legal_targets'])
+
     def test_battle_end_button_is_observed_only_in_a_live_bar(self):
         p, _ = self.server('solo')
         call = self.station(p)

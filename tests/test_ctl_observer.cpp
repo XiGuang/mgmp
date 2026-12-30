@@ -54,6 +54,12 @@ void place(void* target,void* actor) {
     }
 }
 } // namespace
+void skill_tag(void* handler,bool valid) {
+    static Tag yes,no;
+    (valid?yes:no).attach(handler,valid?
+        ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?O@??RefreshButtons@PlayerBrain@glaiel@@QEAAX_N@Z@X$$V@std@@":
+        ".?AV?$_Func_impl_no_alloc@V<lambda_2>@?O@??RefreshButtons@PlayerBrain@glaiel@@QEAAX_N@Z@X$$V@std@@");
+}
 void map_tag(void* handler,bool valid) {
     static Tag tag;
     tag.attach(handler,valid?".?AV?$_Func_impl_no_alloc@V<lambda_1>@?5??load_data@MapNode@glaiel@@":

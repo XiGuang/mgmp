@@ -115,6 +115,33 @@ inline std::string material(Json roster) {
     for (auto& actor:roster) actor.erase("facing");
     return roster.dump();
 }
+inline Json buttons(const Json& p,const Json& slots,Json& status) {
+    auto empty=Json::array();
+    if (!flag(p,"local_poll")) {status="not_local";return empty;}
+    status=label(p,"button_status",{"observed","unobserved","wrong_subject","stale_subject",
+                                    "invalid_bar","ambiguous_button","unverified_binding"});
+    if (status=="unknown") status="unobserved"; // earlier observer
+    if (status!="observed") return empty;
+    status="unverified_binding";
+    auto list=p.find("buttons");
+    if (!flag(p,"slots_read") || list==p.end() || !list->is_array() ||
+        list->empty() || list->size()>32) return empty;
+    auto result=Json::array();
+    for (const auto& v:*list) {
+        if (!v.contains("skill") || !v.contains("ready") || !v.at("ready").is_boolean()) return empty;
+        auto slot=skill(v.at("skill"));
+        auto why=label(v,"reason",{"available","disabled","blocked","cooldown","unsupported_trigger",
+                                   "unsupported_target_mode"});
+        if (slot.is_null() || why=="unknown" || flag(v,"ready")!=(why=="available")) return empty;
+        unsigned matches=0;
+        for (const auto& entry:slots) if (entry==slot) ++matches;
+        if (matches!=1) return empty;
+        for (const auto& prev:result) if (prev.at("skill")==slot) return empty;
+        result.push_back({{"skill",slot},{"ready",flag(v,"ready")},{"reason",why}});
+    }
+    status="observed";
+    return result;
+}
 inline Json input(const Json& b) {
     if (!flag(b,"waiting_input") || !b.contains("input")) return nullptr;
     const auto& p=b.at("input");
@@ -144,6 +171,8 @@ inline Json input(const Json& b) {
             }
         }
     }
+    Json observed;
+    auto choices=buttons(p,slots,observed);
     const auto bar=p.find("end_turn");
     Json end=nullptr;
     if (bar!=p.end()) {
@@ -154,6 +183,7 @@ inline Json input(const Json& b) {
     }
     return {{"actor",actor},{"owner",label(p,"owner",{"host","guest","solo"})},{"end_turn",end},
             {"local_poll",flag(p,"local_poll")},{"request",request},{"slots_read",flag(p,"slots_read")},
+            {"button_status",observed},{"buttons",choices},
             {"slots",slots},{"preview_status",status},{"preview",preview},{"legal_targets",nullptr}};
 }
 // A paired click must refer to the owner's own, still-current player poll.

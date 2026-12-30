@@ -1619,12 +1619,20 @@ constexpr uintptr_t kChar_Guard              = 0xEC0;
 constexpr uintptr_t kTObj_Tile               = 0x48;
 constexpr uintptr_t kTObj_Owner              = 0x98;
 
+// PlayerBrain on Steam 25143593. The selection lambda at 0x77C5D0
+// stages a preview (1). Update at 0x7792C3 copies it to the queued
+// decision only at phase 2. OnRequestAction consults that at 0x778A69.
+constexpr uintptr_t kPBrain_QueuedType       = 0x2C0;
 constexpr uintptr_t kPBrain_Target           = 0x358; // iVec2D
 constexpr uintptr_t kPBrain_Dir              = 0x360; // iVec2D
 constexpr uintptr_t kPBrain_Ability          = 0x3D8;
+constexpr uintptr_t kPBrain_SelectionPhase   = 0x418;
 constexpr uintptr_t kPlayerBrain_OgOrientation = 0x41C;
 
 constexpr uintptr_t kAbility_Character       = 0x10;
+// PlayerBrain update branches at 0x7794E7/0x77986A/0x779A9F. Only
+// modes 0..2 wait for targeting. The fallback at 0x779CCF commits directly.
+constexpr uintptr_t kAbility_TargetMode      = 0xD0;
 
 constexpr uintptr_t kDamage_Source           = 0x00;
 constexpr uintptr_t kDamage_AbilityAndPassive = 0x20;

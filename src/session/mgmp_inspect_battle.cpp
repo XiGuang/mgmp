@@ -11,6 +11,7 @@
 #include "mgmp_turnaction.h"
 #include <windows.h>
 #include <cstdio>
+#include <cstring>
 
 namespace mgmp::inspect {
 namespace {
@@ -19,6 +20,8 @@ constexpr unsigned spell_limit=64;
 struct Skill {
     uint8_t kind=0,index=0;
     char name[96]{};
+    const void* key=nullptr; // equality only
+    const char* selection=nullptr;
 };
 struct Preview {
     const char* reason="unreadable";
@@ -30,7 +33,9 @@ struct Poll {
     bool waiting=false,intercepted=false,complete=false;
     uint64_t tick=0,request=0;
     int64_t uid=0;
-    uint64_t button_tick=0;
+    const void* brain=nullptr; // equality only
+    uint64_t bar_tick=0,button_tick=0;
+    const char* bar_issue=nullptr;
     const char* button_blocked=nullptr;
     uint32_t count=0;
     Skill skills[3+spell_limit]{};
@@ -160,6 +165,7 @@ void skills(Poll& p,const void* actor) noexcept {
         if (!read(base,offset,ptr)) return false;
         if (ptr) {
             auto& skill=p.skills[p.count++];
+            skill.key=ptr;
             skill.kind=kind;
             skill.index=index;
             ability_gon_name(ptr,skill.name,sizeof(skill.name));
@@ -176,9 +182,20 @@ void skills(Poll& p,const void* actor) noexcept {
     p.complete=true;
 }
 
+Skill* bound_skill(Poll& p,AbilitySlot slot,const void* ability) noexcept {
+    Skill* found=nullptr;
+    for (unsigned i=0;i<p.count;++i) {
+        auto& s=p.skills[i];
+        if (s.key!=ability) continue;
+        if (found || slot.kind!=s.kind || slot.index!=s.index) return nullptr;
+        found=&s;
+    }
+    return found;
+}
+
 // A local preview is a cursor observation, not a legality check. Never
 // call the game's range/AOE code here: it may apply statuses or draw RNG.
-Preview preview(const Poll& p,const void* brain,const void* actor) noexcept {
+Preview preview(Poll& p,const void* brain,const void* actor) noexcept {
     if (p.intercepted) return {"not_local"};
     const void *subject=nullptr,*ability=nullptr,*caster=nullptr;
     if (!read(actor,kChar_Brain,subject) || subject!=brain ||
@@ -189,8 +206,7 @@ Preview preview(const Poll& p,const void* brain,const void* actor) noexcept {
     const auto slot=ability_slot_of(actor,ability);
     if (slot.kind<SLOT_MOVE || slot.kind>SLOT_SPELL || ability_from_slot(actor,slot)!=ability)
         return {"unverified_slot"};
-    for (unsigned i=0;i<p.count;++i) {
-        if (p.skills[i].kind!=slot.kind || p.skills[i].index!=slot.index) continue;
+    if (bound_skill(p,slot,ability)) {
         Preview result{"observed",slot};
         if (!read(brain,kPBrain_Target,result.target) || !read(brain,kPBrain_Dir,result.direction)) return {};
         return result;
@@ -370,11 +386,13 @@ void battle_poll(const void* brain,const void* result,bool intercepted) noexcept
     const int slot=match(sample.boundary,actor);
     const auto now=GetTickCount64();
     if (slot<0 || !sample.boundary.membership || !sample.boundary.actors[slot].present) {p={};return;}
-    const bool same=p.waiting && p.slot==slot && p.intercepted==intercepted && now-p.tick<=max_poll_age;
+    const bool same=p.waiting && p.slot==slot && p.intercepted==intercepted &&
+                    p.brain==brain && now-p.tick<=max_poll_age;
     if (!same) {
         p={};
         p.slot=slot;
         p.request=++request;
+        p.brain=brain;
         p.waiting=true;
         p.intercepted=intercepted;
         skills(p,actor);
@@ -386,6 +404,7 @@ void battle_poll(const void* brain,const void* result,bool intercepted) noexcept
 }
 
 void battle_button_updated(const void* button) noexcept {
+    BarScope::updated(button);
     const EndButton current=inspect_end_button(button);
     if (!current.found) return;
     Access lock;
@@ -396,6 +415,31 @@ void battle_button_updated(const void* button) noexcept {
     p.button_blocked=current.blocked;
     if (!current.blocked && (row.key!=current.subject || row.generation!=current.generation))
         p.button_blocked="wrong_subject";
+}
+
+void battle_bar_finished() noexcept {
+    Access lock;
+    auto& p=sample.poll;
+    const auto now=GetTickCount64();
+    if (!sample.ordinal || !p.waiting || p.slot<0 || p.intercepted || now-p.tick>max_poll_age) return;
+    for (unsigned i=0;i<p.count;++i) p.skills[i].selection=nullptr;
+    p.bar_tick=now;
+    p.bar_issue="unverified_binding";
+    if (!p.complete) return;
+    SkillBar bar{};
+    if (auto failure=inspect_skill_bar(bar)) {p.bar_issue=failure;return;}
+    const auto& row=sample.boundary.actors[p.slot];
+    if (row.key!=bar.subject || row.generation!=bar.generation || p.brain!=bar.brain) {
+        p.bar_issue="wrong_subject";
+        return;
+    }
+    for (unsigned i=0;i<bar.count;++i) {
+        const auto& item=bar.items[i];
+        auto* skill=bound_skill(p,item.slot,item.ability);
+        if (!skill) return; // A single ambiguous slot invalidates the entire sample.
+        skill->selection=item.blocked?item.blocked:"available";
+    }
+    p.bar_issue=nullptr;
 }
 
 void battle_apply(const void* tc,const void* action) noexcept {
@@ -523,6 +567,10 @@ Json battle_snapshot(bool in_battle,bool can_play,uint64_t now,bool on_map) {
                 p.button_blocked;
             input["end_turn"]={{"ready",!reason},{"reason",reason?reason:"available"}};
         }
+        const auto* issue=p.intercepted?"not_local":
+            (!p.bar_tick || now<p.bar_tick || now-p.bar_tick>max_poll_age)?"unobserved":p.bar_issue;
+        input["button_status"]=issue?issue:"observed";
+        auto& buttons=input["buttons"]=Json::array();
         const auto& cursor=p.preview;
         input["preview_status"]=cursor.reason;
         input["preview"]=nullptr;
@@ -535,6 +583,9 @@ Json battle_snapshot(bool in_battle,bool can_play,uint64_t now,bool on_map) {
         for (unsigned i=0;i<p.count;++i) {
             const auto& k=p.skills[i];
             input["slots"].push_back({{"kind",labels[k.kind]},{"index",k.index},{"name",k.name}});
+            if (!issue && k.selection)
+                buttons.push_back({{"skill",{{"kind",labels[k.kind]},{"index",k.index}}},
+                                   {"ready",!std::strcmp(k.selection,"available")},{"reason",k.selection}});
         }
     }
     return out;

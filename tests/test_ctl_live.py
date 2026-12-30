@@ -551,6 +551,50 @@ class LiveReader(unittest.TestCase):
             self.assertEqual(v['preview_status'], why)
             self.assertIsNone(v['legal_targets'])
 
+    def test_combat_buttons_bind_by_captured_skill_and_expire_without_the_menu(self):
+        p, _ = self.server('solo')
+        kinds = [('move', 0), ('attack', 0), ('bonus', 0), ('spell', 1)]
+        for mode, reason in [('active', 'available'), ('cooldown', 'cooldown'), ('mode', 'blocked'),
+                             ('trigger', 'unsupported_trigger'), ('disabled', 'disabled'),
+                             ('instant', 'unsupported_target_mode'), ('skip', 'available'), ('hidden', 'available'), ('dead', 'available')]:
+            with self.subTest(mode=mode):
+                self.drive(p, 'scene skills-'+mode)
+                r = self.query(p, 'battle actions')
+                poll = r['data']
+                self.assertEqual(poll['button_status'], 'observed')
+                want = []
+                for kind, index in kinds:
+                    if (mode == 'hidden' and kind == 'move') or (mode in ('skip', 'dead') and kind == 'bonus'):
+                        continue
+                    why = reason if kind == 'attack' else 'available'
+                    want.append(dict(skill=dict(kind=kind, index=index), reason=why, ready=why == 'available'))
+                self.assertEqual(poll['buttons'], want)
+                self.assertIsNone(poll['legal_targets'])
+                self.assertIsNone(poll['preview'])
+                self.assertEqual(r['state']['battle']['native_applies'], 0)
+        self.drive(p, 'scene skills-expire')
+        time.sleep(.8)
+        stale = self.query(p, 'battle actions')['data']
+        self.assertEqual(stale['request'], poll['request'])
+        self.assertEqual((stale['button_status'], stale['buttons']), ('unobserved', []))
+
+    def test_skill_button_fails_closed_on_ambiguous_binding(self):
+        p, _ = self.server('solo')
+        self.drive(p, 'scene skills-active')
+        start = self.query(p, 'battle actions')['data']
+        for mode in ('invalidate', 'owner', 'caster', 'name', 'tag', 'alias', 'duplicate', 'double',
+                     'overflow', 'unbound', 'remote', 'stale'):
+            with self.subTest(mode=mode):
+                self.drive(p, 'scene skills-'+mode)
+                v = self.query(p, 'battle actions')['data']
+                if mode == 'invalidate':
+                    self.assertEqual(v['request'], start['request'])
+                self.assertEqual(v['buttons'], [])
+                expected = dict(stale='stale_subject', remote='not_local', duplicate='ambiguous_button',
+                                double='ambiguous_button').get(mode, 'unverified_binding')
+                self.assertEqual(v['button_status'], expected)
+                self.assertIsNone(v['legal_targets'])
+
     def test_battle_poll_lifetime(self):
         p, _ = self.server('solo')
         for event in ('frozen', 'stale', 'reused', 'start', 'invalid'):
