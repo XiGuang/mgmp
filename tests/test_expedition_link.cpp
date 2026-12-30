@@ -32,7 +32,7 @@ void init_fixtures(const Path& existing={});
 bool resume_card(int slot);
 void enter_menu();
 void scene(const char*,bool suspended=false,bool dying=false);
-void launch_pause();
+void launch_pause(bool paused=true,bool blocked=false,bool closing=false);
 void launch_bag(bool closing);
 void native_slot(int,bool);
 void open_solo(int,bool);
@@ -482,6 +482,18 @@ void run_box(bool guest,const std::string& mode,bool prepare=false) {
     live_open();
     scene("Map");
     CHECK(!private_map_blocks_input());
+    if (mode=="box_idle_pause" || mode=="box_idle_pause_steam") {
+        // LAB-006: the scene name is present both before and after pressing
+        // Escape on 25143593. Only the state of the underlying Map changes.
+        launch_pause(true);
+        CHECK(!leave_map_inventory_safe());
+        launch_pause(false,true);
+        CHECK(!leave_map_inventory_safe());
+        launch_pause(false,false,true);
+        CHECK(!leave_map_inventory_safe());
+        launch_pause(false);
+        CHECK(leave_map_inventory_safe());
+    }
     native_started();
     CHECK(private_map_pending() && native_waiting());
     CHECK(private_map_blocks_input());
@@ -1148,7 +1160,8 @@ int main(int argc, char** argv) {
     const bool room=(cycle_steam && cycle_step%2==0) || mode=="steam_code" || mode=="shared_code" || mode=="box_solo_code" || selection || steam_loss;
     const bool lab_solo=cycle_lab || mode=="box_solo_lab" || mode=="box_solo_code";
     const bool native=mode.rfind("box",0)==0;
-    const bool steam_mode=cycle_steam || room || lab_solo || mode=="box_route_steam" || mode=="box_intro_steam" || mode=="box_bonus_steam" || mode=="box_lab" || mode=="box_steam" || mode=="box_busy_steam" || mode=="box_inventory_wait_steam" || mode=="box_event_wait_steam" || mode=="steam_invite" || mode=="shared_invite" || mode=="lab_copy";
+    const bool steam_mode=cycle_steam || room || lab_solo || mode=="box_idle_pause_steam" ||
+        mode=="box_route_steam" || mode=="box_intro_steam" || mode=="box_bonus_steam" || mode=="box_lab" || mode=="box_steam" || mode=="box_busy_steam" || mode=="box_inventory_wait_steam" || mode=="box_event_wait_steam" || mode=="steam_invite" || mode=="shared_invite" || mode=="lab_copy";
     if (!steam_mode && (mode.rfind("lost_",0)==0 || mode=="bad_summary")) delivery_test=mode;
     const auto mapping=steam_mode ? setup_steam(guest,room,
                                        guest?std::strtoull(argv[2],nullptr,10):0) : 0;

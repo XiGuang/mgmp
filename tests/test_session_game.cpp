@@ -92,8 +92,13 @@ void title_overlay(bool paused,bool blocked) {
 void launch_bag(bool closing) {
     show_scene("Map",!closing,false,"Inventory",closing);
 }
-void launch_pause() {
-    show_scene("Map",false,false,"PauseMenu",false);
+void launch_pause(bool paused,bool blocked,bool closing) {
+    show_scene("Map",false,false,"PauseMenu",closing);
+    const void* owner=nullptr;
+    CHECK(leave_find_scene("Map",&owner,nullptr));
+    auto* map=static_cast<uint8_t*>(const_cast<void*>(owner));
+    map[kScene_Paused]=paused;
+    map[kScene_ControlsPrevented]=blocked;
 }
 
 void quit_to_menu(bool guest) {
