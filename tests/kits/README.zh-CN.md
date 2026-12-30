@@ -1,6 +1,6 @@
 # P57-R1 双机测试工作站
 
-[下载 p57-r1-lab.zip](https://raw.githubusercontent.com/XiGuang/mgmp/test/p57-live-inspect/tests/kits/p57-r1-lab.zip) · [对应源码](https://github.com/XiGuang/mgmp/tree/b74c1197c87fd040c1faa63ed04496aa4c15691d) · [构建与使用说明](../../tools/automation/README.zh-CN.md)
+[下载 p57-r1-lab.zip](https://raw.githubusercontent.com/XiGuang/mgmp/test/p57-live-inspect/tests/kits/p57-r1-lab.zip) · [对应源码](https://github.com/XiGuang/mgmp/tree/9e5d3015412402e3df5fc56d30910a46cfd51533) · [构建与使用说明](../../tools/automation/README.zh-CN.md)
 
 本包仅供测试分支使用，适用于 Windows x64 和 Steam 25143593。不含游戏、存档或本机配置。两台电脑分别登录拥有游戏的不同账号。首次解压到新目录，已有工作站直接使用原来的 **`mgmp_test.exe`**。每次启动自动检查测试分支的签名更新。先关闭游戏，再检查两端序号、DLL 摘要和 VERIFIED、LAB 标志。
 
@@ -9,10 +9,10 @@
 - **连续测试**。由房主在启动时加 `--interactive --continuous`，两端须另行同意本次连续测试。仅限有人值守的 90 分钟。签名更新或同版重启后自动重新预检并回到主菜单，任一端都可以在工作站窗口结束测试。
 - 若出现 STOP、摘要或核对码不一致，请取消。测试结束后正常关闭游戏，核对本端退出结果。战斗同步以双方逻辑检查点为准。
 
-第 5 版功能包括可选的连续配对、签名升级、启动模块快照核验，以及换轮前检查 Steam 是否已释放上一实例。
+第 6 版功能包括原版装备首次使用校验修复、换轮时受限的握手重试以及本机发送失败诊断。
 
 | 文件 | 字节 | SHA-256 |
 | --- | --- | --- |
-| p57-r1-lab.zip | 2456474 | `bbf148fcb4acf4e2c21be230d55a9a74f16d5bc554902e39e09abc6b6c37fbd0` |
+| p57-r1-lab.zip | 2457630 | `bc55c46fa025c72d9009a77186a2b288eea7f7e957edeadd4fb852752160d9f1` |
 
-2026-12-30 UTC 构建。解压、逐文件比对、工作站自检及错误配置拒绝通过。配对版离线回归 143/143 通过。真实双机状态见[进度](../../docs/testing/PROGRESS.md)。
+2026-12-30 UTC 构建。解压、逐文件比对、工作站自检及错误配置拒绝通过。配对版离线回归 146/146 通过。真实双机状态见[进度](../../docs/testing/PROGRESS.md)。
