@@ -1,0 +1,80 @@
+"""Offline lab guards. No loader, desktop or user profile required."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from automation import lab
+
+
+class LabTests(unittest.TestCase):
+    def test_separate_loopback_profiles(self):
+        host = lab.configuration("host", 30123)
+        guest = lab.configuration("guest", 30123)
+        self.assertEqual(host["net"]["role"], "host")
+        self.assertEqual(guest["net"]["role"], "client")
+        self.assertEqual(lab.configuration("solo", 30123)["net"]["role"], "off")
+        for cfg in (host, guest):
+            self.assertEqual(cfg["game"], "auto")
+            self.assertEqual(cfg["net"]["addr"], "127.0.0.1")
+            self.assertEqual(cfg["net"]["port"], 30123)
+            self.assertEqual(cfg["net"]["control"], "auto")
+            for key in ("loopback_only", "own_cats", "native_box"):
+                self.assertIs(cfg["net"][key], True)
+            for key in ("desync_halt", "join_barrier", "follow", "live_inspect", "test_copy"):
+                self.assertIs(cfg["debug"][key], True)
+        guest["net"]["own_cats"] = False
+        self.assertTrue(host["net"]["own_cats"])
+
+    def test_positive_preflight_only(self):
+        good = b"LAB     12345678\nVERIFIED   4 files"
+        lab.verify_preflight(0, good)
+        for code, text in ((1, good), (0, good + b"\nSTOP   failure"), (0, b"VERIFIED   0"),
+                           (0, b"LAB   yes\nUNVERIFIED   1"), (0, b"")):
+            with self.assertRaises(lab.Stop):
+                lab.verify_preflight(code, text)
+
+    def test_known_launch_failures(self):
+        with self.assertRaisesRegex(lab.Stop, "loader_rejected_duplicate"):
+            lab.loader_result(1, b"[!] Game already running.")
+        with self.assertRaisesRegex(lab.Stop, "access_violation_before_first_frame"):
+            lab.loader_result(1, b"[*] first process exited before frame 1 (0xC0000005)")
+        lab.loader_result(0, b"[*] first process exited before frame 1 (0x00000000)\n[+] mod loaded.")
+
+    def test_only_recognize_exact_client(self):
+        game = Path("game/Mewgenics.exe")
+        folder = Path("unique/host")
+        c = dict(pid=12, birth="17", exe=str(game), mods=[str(folder / "mgmp.dll")])
+        self.assertTrue(lab.matching(c, game, folder))
+        self.assertFalse(lab.matching(c, game, folder / "another"))
+        self.assertFalse(lab.matching(dict(c, mods=[]), game, folder))
+        self.assertFalse(lab.matching(dict(c, mods=c["mods"] * 2), game, folder))
+        self.assertTrue(lab.processes_match([c], {"host": c}))
+        self.assertFalse(lab.processes_match([dict(c, birth="18")], {"host": c}))
+        self.assertFalse(lab.processes_match([c, dict(c, pid=13)], {"host": c}))
+
+    def test_existing_process_never_launched_or_closed(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(lab, "RESULTS", Path(temp)), \
+                patch.object(lab.subprocess, "check_output", return_value=b"fixture"), \
+                patch.object(lab, "processes", return_value=[dict(pid=9)]) as ps, \
+                patch.object(lab, "run") as runner:
+            lab_run = lab.Lab("pair", Path(temp))
+            result = lab_run.execute()
+            self.assertEqual(result["status"], "BLOCKED")
+            self.assertEqual(result["battles"], 0)
+            self.assertNotIn(temp, json.dumps(result))
+            runner.assert_not_called()
+            if lab.os.name == "nt":
+                ps.assert_called_once_with()
+
+    def test_loader_overrides_rejected(self):
+        with patch.dict(lab.os.environ, MGMP_DLL="unexpected"):
+            with self.assertRaisesRegex(lab.Stop, "loader_override"):
+                lab.environment()
+
+
+if __name__ == "__main__":
+    unittest.main()

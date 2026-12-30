@@ -265,6 +265,8 @@ find_program(MGMP_TEST_PYTHON NAMES python)
 add_test(NAME test_mgmp_ctl_demo COMMAND mgmp_ctl --demo)
 set_tests_properties(test_mgmp_ctl_demo PROPERTIES TIMEOUT 25 LABELS tcp)
 if(MGMP_TEST_PYTHON)
+    add_test(NAME test_automation_lab COMMAND "${MGMP_TEST_PYTHON}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_automation_lab.py")
     add_test(NAME test_live_check COMMAND "${MGMP_TEST_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test_live_check.py")
     add_test(NAME test_ctl_live COMMAND "${MGMP_TEST_PYTHON}" -B
