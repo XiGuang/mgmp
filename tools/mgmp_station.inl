@@ -51,6 +51,7 @@ struct Handle {
     HANDLE h=nullptr;
     ~Handle() { if (h && h!=INVALID_HANDLE_VALUE) CloseHandle(h); }
 };
+#include "mgmp_station_modules.inl"
 struct Installation {
     fs::path here,game,slot;
     std::wstring dll,loader,lab;
@@ -78,7 +79,7 @@ struct Installation {
         check(slot==user_slot() && fs::hard_link_count(slot)==1 && sha(bytes(slot))==lab,
               L"The lab copy or active account changed.");
     }
-    DWORD launch() const {
+    DWORD launch(Handle& client,uint64_t& until,unsigned& retries) const {
         inspect(); check_lab();
         const auto path=here/L"mgmp_loader.exe";
         std::wstring command=L"\""+path.wstring()+L"\" --no-update";
@@ -100,14 +101,13 @@ struct Installation {
             pid=p.th32ProcessID;
         }
         check(pid!=0,L"Game not found.");
-        Handle mods{CreateToolhelp32Snapshot(TH32CS_SNAPMODULE,pid)};
-        MODULEENTRY32W m{sizeof(m)};
-        bool found=false,matched=false;
-        for (BOOL ok=Module32FirstW(mods.h,&m);ok;ok=Module32NextW(mods.h,&m)) {
-            if (!_wcsicmp(m.szModule,L"mgmp.dll")) found=fs::equivalent(m.szExePath,here/L"mgmp.dll");
-            if (!_wcsicmp(m.szModule,L"Mewgenics.exe")) matched=fs::equivalent(m.szExePath,game);
-        }
-        check(found && matched,L"Unexpected game or DLL. Do not select a save.");
+        until=GetTickCount64()+45000;
+        client.h=OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+        check(client.h && GetProcessId(client.h)==pid,L"Game exited before observation.");
+        auto result=module_check::verify(
+            [&] {return module_check::scan(pid,game,here/L"mgmp.dll");},
+            [&](DWORD ms) {return WaitForSingleObject(client.h,ms)==WAIT_TIMEOUT;},retries);
+        check(result==module_check::Result::Match,module_check::message(result));
         return pid;
     }
 };
@@ -161,6 +161,7 @@ struct Summary {
     }
 };
 bool self_test() {
+    if (!module_check::self_test()) return false;
 #ifdef MGMP_LAB_PAIR
     if (!invitation::self_test() || !attended::self_test() || profile()["debug"].contains("live_control")) return false;
 #endif
@@ -271,9 +272,10 @@ void station(bool hosting=false,bool continuous=false,bool round=false) {
 #endif
     check(before==campaigns(),L"Campaign changed before launch.");
     const auto start=now();
-    const auto pid=kit.launch();
-    Handle client{OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid)};
-    check(client.h!=nullptr,L"Game exited before observation.");
+    Handle client;
+    uint64_t until=0;
+    unsigned retries=0;
+    const auto pid=kit.launch(client,until,retries);
     Summary summary;
 #ifdef MGMP_LAB_PAIR
     // Hold the verified process open. Even an error after launch must
@@ -288,7 +290,6 @@ void station(bool hosting=false,bool continuous=false,bool round=false) {
         }
     } cleanup{worker.active,pid,client.h};
 #endif
-    auto until=GetTickCount64()+45000;
     while (WaitForSingleObject(client.h,250)==WAIT_TIMEOUT && GetTickCount64()<until && !summary.menu) {
 #ifdef MGMP_LAB_PAIR
         if (!worker.running()) return;
@@ -376,6 +377,7 @@ void station(bool hosting=false,bool continuous=false,bool round=false) {
         result["cycle_confirmed"]=bool(worker.cycle.released);
     }
 #endif
+    result["transient_module_snapshots"]=retries;
     result["station_serial"]=receipt.serial;
     result["kit_commit"]=receipt.commit;
     const auto finish=now();

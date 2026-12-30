@@ -101,6 +101,15 @@ class AttendedChecks(unittest.TestCase):
                 paired.closed(station, 2, 7)
         paired.closed(station, 2, 7)
 
+    def test_unconfirmed_exit_does_not_discard_launch_error(self):
+        run = object.__new__(paired.Run)
+        run.report = dict(status='NOT_RUN', reason=None)
+        run.record_failure('BLOCKED', 'station_cancelled')
+        run.record_failure('FAIL', 'station_close_unconfirmed')
+        self.assertEqual(run.report['first_error'], 'station_cancelled')
+        self.assertEqual(run.report['status'], 'FAIL')
+        self.assertEqual(run.report['reason'], 'station_close_unconfirmed')
+
     def test_preserve_failed_round_after_success(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = object.__new__(paired.Run)

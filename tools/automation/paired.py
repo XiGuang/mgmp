@@ -676,6 +676,8 @@ class Run:
         if self.report['status'] == 'FAIL':
             self.report['subsequent_error'] = reason
         else:
+            if self.report.get('reason') and self.report['reason'] != reason:
+                self.report.setdefault('first_error', self.report['reason'])
             self.report.update(status=status, reason=reason)
 
     def aggregate(self):
@@ -744,6 +746,7 @@ class Run:
     def bind_round(self):
         index = self.index
         self.report.update(station_serial=index['serial'], kit_commit=index['commit'])
+        self.save()
         pid = read_pid(self.station)
         check(lab.installed() == self.installation, 'steam_installation_changed', 'FAIL')
         self.check_campaign()
@@ -891,8 +894,10 @@ class Run:
         finally:
             try:
                 self.finish()
-            except (lab.Stop, OSError, subprocess.SubprocessError):
-                self.record_failure('FAIL', 'host_cleanup_or_campaign_check')
+            except lab.Stop as exc:
+                self.record_failure('FAIL', str(exc))
+            except (OSError, subprocess.SubprocessError):
+                self.record_failure('FAIL', 'host_cleanup_unconfirmed')
             self.archive()
         emit(dict(event='report', status=self.aggregate(), scenario=self.report['scenario'],
                   reason=self.report['reason'], rounds=self.completed, folder=self.out.name))
