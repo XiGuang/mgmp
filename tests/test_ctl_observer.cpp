@@ -52,9 +52,18 @@ void place(void* target,void* actor) {
 }
 } // namespace
 void scene(const char*,bool,bool);
+extern void (*prep_click_in_fixture)(void*,bool);
+static void** prep_controls=nullptr;
+void tick_prep_fixture() {
+    if (prep_controls) for (size_t i=0;i<4;++i) {
+        control::button_updated(prep_controls[i]);
+        control::button_updated(prep_controls[i]);
+    }
+}
 bool prep_scene(const std::string& mode) {
     if (mode.rfind("prep-",0)!=0) return false;
-    const bool storage=mode=="prep-items";
+    const bool simulated=mode.rfind("prep-control",0)==0;
+    const bool storage=mode=="prep-items" || mode=="prep-control-items";
     const char* name=storage?"StorageItems":"ClassChooser";
     scene(name,mode=="prep-suspended",false);
     const void* page=nullptr;
@@ -66,6 +75,28 @@ bool prep_scene(const std::string& mode) {
     static void* screens[]={controller},*entries[]={rows[0],rows[1],rows[2],rows[3],nullptr};
     static void* controls[]={buttons[0],buttons[1],buttons[2],buttons[3]};
     static Tag bindings[4]{};
+    static bool ignore=false,warehouse=false;
+    static int32_t cursor=-2;
+    static int64_t selected_cat=1;
+    cursor=-2;
+    selected_cat=1;
+    ignore=mode=="prep-control-ignore";
+    warehouse=storage;
+    prep_controls=controls;
+    prep_click_in_fixture=[](void* b,bool press) {
+        if (press!=(b==buttons[0] || b==buttons[1])) std::abort();
+        if (ignore) return;
+        if (press) {
+            if (warehouse) std::abort();
+            put(rows[b==buttons[1]],kClassTagBox_CatId,selected_cat);
+        } else if (b==buttons[2]) {
+            selected_cat=3-selected_cat;
+            put(selector,kCatSelector_SelectedIndex,++cursor);
+            put(selector,kCatSelector_CurrentCat,selected_cat);
+            put(controller,warehouse?kInvScreen2_CurrentCat:kClassChooser_CurrentCat,selected_cat);
+        } else if (b==buttons[3] && !warehouse) prep_scene("prep-control-items");
+        else std::abort();
+    };
     std::memset(buckets,0,sizeof buckets);
     std::memset(rows,0,sizeof rows);
     std::memset(buttons,0,sizeof buttons);
@@ -78,7 +109,7 @@ bool prep_scene(const std::string& mode) {
     enable(controller);
     enable(selector);
     static int64_t ids[]={1,2};
-    ids[1]=mode=="prep-roster"?1:2;
+    ids[1]=mode=="prep-roster"?1:mode=="prep-control-stranger"?3:2;
     void* director=*reinterpret_cast<void**>(addr_of_data(D_MewDirectorPtr));
     put(director,kDir_CatIdCount,uint32_t(2));
     put(director,kDir_CatIdData,ids);
@@ -96,17 +127,19 @@ bool prep_scene(const std::string& mode) {
         enable(rows[i]);
         enable(buttons[i]);
         put(buttons[i],89,uint8_t(i<2));
+        put(rows[i],0x48,buttons[i]);
         if (storage) put(rows[i],kInvItemBox_ItemUid,int64_t(i?0:9007199254740993LL));
         else {
             put(rows[i],kClassTagBox_Chooser,controller);
-            const std::string job=i?"Cleric":"Fighter";
+            const std::string job=i && mode!="prep-control-double"?(simulated?"Medic":"Cleric"):"Fighter";
             std::memcpy(rows[i]+kClassTagBox_Class,&job,sizeof(job)); // SSO
-            put(rows[i],kClassTagBox_CatId,int64_t(i?2:-1));
+            put(rows[i],kClassTagBox_CatId,int64_t(i && !simulated?2:-1));
         }
         const char* target=storage?"InventoryItemBox":"ClassTagBox";
         if (i==2) target="CatSelector";
         if (i==3) target=storage?"InventoryScreen2":"ClassChooser";
-        bindings[i].attach(handlers[i],(std::string(".?AV?$_Func_impl_no_alloc@V<lambda_1>@?1??init@")+
+        bindings[i].attach(handlers[i],(std::string(".?AV?$_Func_impl_no_alloc@V<lambda_")+
+                                         (i==2 && simulated?"2":"1")+">@?1??init@"+
                                          target+"@glaiel@@XX").c_str());
         const void* owner=i<2?rows[i]:(i==2?selector:(storage?controller:director));
         const void* context=i==2?director:controller;
@@ -116,7 +149,14 @@ bool prep_scene(const std::string& mode) {
     }
     put(rows[2],kComp_Destroyed,uint8_t(1));
     put(rows[3],kComp_Enabled,uint8_t(0));
-    put(buttons[1],kBtn_State,kBtnState_Disabled);
+    if (!simulated) put(buttons[1],kBtn_State,kBtnState_Disabled);
+    if (mode=="prep-control-reverse") put(rows[0],0x48,buttons[1]);
+    if (mode=="prep-control-callback") put(buttons[0],0x130,handlers[1]);
+    if (mode=="prep-control-block") put(buttons[0],90,uint8_t(1));
+    if (mode=="prep-control-release") put(buttons[0],89,uint8_t(0));
+    if (mode=="prep-control-wait") put(buttons[0],96,1.);
+    if (mode=="prep-control-misfocus") put(selector,kCatSelector_CurrentCat,int64_t(2));
+    if (mode=="prep-control-missing") put(handlers[0],8,controller);
     if (mode=="prep-delay") put(buttons[0],96,1.);
     if (mode=="prep-input-blocked") put(buttons[0],90,uint8_t(1));
     if (mode=="prep-trigger") put(buttons[0],89,uint8_t(2));

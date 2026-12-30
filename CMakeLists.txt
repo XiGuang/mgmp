@@ -155,7 +155,8 @@ if(MGMP_LIVE_INSPECT)
     target_link_libraries(mgmp PRIVATE advapi32)
 endif()
 if(MGMP_LIVE_CONTROL)
-    target_sources(mgmp PRIVATE src/session/mgmp_control.cpp src/session/mgmp_control_box.cpp)
+    target_sources(mgmp PRIVATE src/session/mgmp_control.cpp src/session/mgmp_control_box.cpp
+        src/session/mgmp_control_prep.cpp)
     target_compile_definitions(mgmp PRIVATE MGMP_LIVE_CONTROL)
 endif()
 

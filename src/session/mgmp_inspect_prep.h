@@ -30,5 +30,6 @@ struct View {
     std::vector<Entry> entries;
     std::vector<Button> buttons;
 };
+bool candidate(const void* button,const char* kind);
 const char* sample(bool classes,View& out);
 } // namespace mgmp::inspect::prep

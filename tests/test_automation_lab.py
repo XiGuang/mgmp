@@ -167,6 +167,37 @@ class LabTests(unittest.TestCase):
             with self.assertRaisesRegex(lab.Stop, "unexpected_assignment"):
                 run.inspect_prep((908123, 937241))
 
+    def test_classes_check_assignments_before_continuing(self):
+        run = object.__new__(lab.Lab)
+        run.scenario = "classes"
+        run.report = dict(checks=[], prep_view=dict(count=2))
+        pair = (82391, 30972)
+
+        def view(focus, count):
+            labels = ("Fighter", "Medic")
+            data = dict(entries=[dict(job=job, assigned_to=pair[i] if i < count else None)
+                                 for i, job in enumerate(labels)],
+                        buttons=[dict(kind="class_tag", entry=i, ready=True, trigger="press", on_press=False)
+                                 for i in range(2)])
+            return dict(state=dict(prep=dict(cat=pair[focus])), data=dict(prep=data))
+
+        with patch.object(run, "inspect_prep", side_effect=[view(0, 0), view(0, 0)]), \
+                patch.object(run, "act") as act:
+            with self.assertRaisesRegex(lab.Stop, "class_result_mismatch"):
+                run.classes(pair)
+            act.assert_called_once_with("class select", cat=pair[0], job="Fighter")
+        with patch.object(run, "inspect_prep", side_effect=[view(0, 0), view(0, 1), view(1, 1),
+                                                           view(1, 2), {}]) as read, \
+                patch.object(run, "act") as act:
+            run.classes(pair)
+            self.assertEqual([call.args[0] for call in act.call_args_list],
+                             ["class select", "prep focus", "class select", "class confirm"])
+            read.assert_called_with(pair, "StorageItems")
+            self.assertEqual(run.report["selected_jobs"], ["Fighter", "Medic"])
+            self.assertNotIn(str(pair[0]), json.dumps(run.report))
+        with self.assertRaisesRegex(lab.Stop, "need_two_colorless"):
+            run.box(dict(state={}, data=dict(cats=[dict(id=1, job="Mage"), dict(id=2, job="Colorless")])))
+
     def test_positive_preflight_only(self):
         good = b"LAB     12345678\nVERIFIED   4 files"
         lab.verify_preflight(0, good)

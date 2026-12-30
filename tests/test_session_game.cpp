@@ -196,7 +196,9 @@ bool in_classes=false;
 const char* expected_button=nullptr;
 unsigned map_writes=0;
 void map_backup_busy(bool busy) { director[kDir_SaveFile_Backup]=busy; }
+void (*prep_click_in_fixture)(void*,bool)=nullptr;
 void click_button(void* button,bool force) {
+    if (!expected_button && prep_click_in_fixture) return prep_click_in_fixture(button,force);
     char name[64]{};
     CHECK(!force && expected_button && mem_read_std_string(
           static_cast<uint8_t*>(button)+kBtn_Name,name,sizeof name) && !strcmp(name,expected_button));

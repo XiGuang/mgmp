@@ -127,6 +127,9 @@ python tools/live_check.py pair build/host.json build/guest.json
 | `box ready` | 两端已联机，双方名单组成有效四猫指纹，当前一侧还未准备 | 同一会话、同一名单的本端准备标志生效 |
 | `route propose` | 房主在编辑或改选，双方共有的章节和难度 | 出现下一轮提案且选择一致 |
 | `route accept` | 客机逐项回传当前提案 | 当前轮达成一致，旧提案或参数变化会拒绝 |
+| `prep focus` | 本轮命令出发的两只本地猫，`cat` 指向当前未选中的一只 | 原版选择器前进一次，页面和选择器均指向目标，原职业分配保持不变 |
+| `class select` | 焦点为指定的本地无职业猫，指定的 `job` 在原版标签中唯一、未分配且可用 | 重新读取职业栏，目标职业归属正确且其余分配未变 |
+| `class confirm` | 两只本地猫都已有职业，职业页的继续按钮可用 | 游戏已进入仓库且两只猫和当前焦点均可核对 |
 | `session host` | 允许联机的独立测试住宅 | 回环房主已启动，脚本另查系统监听表 |
 | `session join` | 同上，使用本端预配置端口 | 回环握手完成，会话就绪 |
 | `session disconnect` | 仅有房主的空闲监听 | 本端网络关闭 |
@@ -141,6 +144,17 @@ python tools/live_check.py pair build/host.json build/guest.json
 ```
 
 `act` 只能取当前 `available` 中的 `alley`、`desert` 或 `lab`。`preference` 可取 `normal`、`hard`、`crazy` 或 `impossible`，`normal_only=true` 时仅可选 `normal`。难度是路线协议的偏好，不能证明原版实际应用该难度。请求走面板使用的同一条路线意图队列。接受后需要分别核对两端的会话、轮次、章节、偏好和 `agreed`，不能只看单端回执。
+
+示例假设本地编号为 1 和 2，两只猫原来都是 `Colorless`，第一只已获得焦点。每步都可用 `prep inspect` 检查实际焦点、标签和按钮。已有职业保持原样。职业参数用游戏内名，例如医师为 `Medic`。若焦点已在下一只猫上，跳过切换命令。
+
+```jsonl
+{"id":9,"command":"class select","cat":1,"job":"Fighter"}
+{"id":10,"command":"prep focus","cat":2}
+{"id":11,"command":"class select","cat":2,"job":"Medic"}
+{"id":12,"command":"class confirm"}
+```
+
+整备命令只认本轮 `adventure prepare` 或 `box ready` 时记录的本端两猫，联机还核验出发会话、名单指纹和已同意的路线。只在原版按钮更新时复核归属链、触发时机和可用性，按游戏的按下或普通点击路径调用。若标签另有按下回调、原版弹出意外提示、焦点切换中或职业选择不唯一，停止操作。按钮派发本身不能证明成功。
 
 正常派发的 `session join` 遇到会话拒绝时返回 `failed`。固定的 `reason` 区分 `build_incompatible`、`resources_incompatible`、`handshake_refused` 和普通的 `connection_unavailable`。对端消息、名称和版本哈希不会出现在控制回执中。单条拒绝回执不能证明由哪一端发起，定位时另查双方握手记录。
 

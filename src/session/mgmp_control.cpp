@@ -8,6 +8,8 @@
 #endif
 #include "mgmp_control_wire.h"
 #include "mgmp_control_box.h"
+#include "mgmp_control_prep.h"
+#include "mgmp_inspect_prep.h"
 #include "mgmp_lab_pipe.h"
 #include "mgmp_addresses.h"
 #include "mgmp_config.h"
@@ -93,6 +95,20 @@ bool departure(Op op,Departure& out,bool prompt=false) {
     return out.run && out.roster && !box.local().ready && !box.together() &&
            box.local().cats[0].key==keys[0] && box.local().cats[1].key==keys[1];
 }
+PrepParty prepared;
+bool owns_prep() {
+    if (!prepared.valid() || !hooks_is_live(T_ButtonUpdate)) return false;
+    const auto& trip=expedition::trip();
+    if (!prepared.run) return trip.stage()==expedition::Stage::Off && solo() &&
+        savefile_local_selected() && inspect_solo_home();
+    const auto& box=expedition::box();
+    return session_ready() && session_native_box() && net_peer_count()==2 &&
+        trip.stage()==expedition::Stage::Prep && trip.id()==prepared.run &&
+        expedition::route_view().phase==expedition::RoutePhase::Agreed &&
+        !expedition::private_map_pending() && !box.packed(false) && box.together() &&
+        box.fingerprint()==prepared.roster && box.local().cats[0].key==prepared.ids[0] &&
+        box.local().cats[1].key==prepared.ids[1];
+}
 bool permitted(Op op) {
 #ifdef MGMP_LAB_PAIR
     if (!pair::writes_allowed()) return false;
@@ -100,6 +116,7 @@ bool permitted(Op op) {
     if (!enabled() || !redirect_ready() || session_request_pending()) return false;
     if (op==Op::Play || op==Op::LoadLab)
         return solo() && !savefile_local_selected() && page()==(op==Op::Play?Page::Menu:Page::Picker);
+    if (prep_op(op)) return page()==Page::Prep && !leave_scene_attached("YesNoPrompt") && owns_prep();
     if (page()!=Page::Home) return false;
 #ifdef MGMP_LAB_PAIR
     if (steam_op(op)) {
@@ -133,6 +150,8 @@ struct Result {
     Arguments args{};
     uint64_t other=0;
     Departure departure{};
+    PrepParty party{};
+    PrepPlan plan{};
     bool dispatched=false,confirmed=false;
     const char* status=nullptr;
     const char* reason=nullptr;
@@ -219,11 +238,23 @@ void start(Op op,const Arguments& args) {
         return finish("refused","paired_request_missing");
 #endif
     if (route_op(op)) if (auto why=route_refusal(op,args)) return finish("refused",why);
+    PrepParty party;
+    PrepPlan plan;
+    if (depart_op(op)) {
+        prepared={};
+        party=capture_party(d.a,d.b,d.run,d.roster);
+    }
+    if (prep_op(op)) {
+        PrepTarget unused;
+        if (auto why=plan_prep(prepared,op,args,plan,unused)) return finish("refused",why);
+    }
     {
         Lock lock;
         if (GetTickCount64()>=latest.deadline) return latest.finish("timeout","deadline");
-        if (op==Op::Play || op==Op::LoadLab || box_op(op) || depart_op(op)) {
+        if (op==Op::Play || op==Op::LoadLab || box_op(op) || depart_op(op) || prep_op(op)) {
             latest.departure=d;
+            latest.party=party;
+            latest.plan=plan;
             armed.store(op);
             return;
         }
@@ -264,7 +295,10 @@ void advance() {
 #endif
     if (!enabled() || lockstep_halted() || savefile_solo_issue())
         return finish("failed","safety_gate");
-    if (!r.dispatched) return;
+    if (!r.dispatched) {
+        if (prep_op(r.op) && !permitted(r.op)) finish("refused","scene_or_profile_changed");
+        return;
+    }
     switch (r.op) {
         case Op::Propose:
         case Op::Accept: {
@@ -282,16 +316,27 @@ void advance() {
             else if (v.phase==RoutePhase::Agreed) finish("success","route_agreed");
             break;
         }
+        case Op::PrepFocus:
+        case Op::ClassSelect:
+        case Op::ClassConfirm:
+            if (prepared.run && (!session_ready() || expedition::trip().id()!=prepared.run ||
+                expedition::trip().stage()==expedition::Stage::Aborted))
+                finish("failed","roster_or_session_changed");
+            else if (page()==Page::Prompt) finish("failed","unexpected_prompt");
+            else if (permitted(r.op) && observed_prep(prepared,r.op,r.args,r.plan))
+                finish("success",r.op==Op::ClassSelect?"class_observed":
+                       r.op==Op::PrepFocus?"focus_observed":"storage_observed");
+            break;
         case Op::Prepare:
             if (!solo()) finish("failed","scene_or_profile_changed");
-            else if (page()==Page::Prep) finish("success","prep_observed");
+            else if (page()==Page::Prep) {prepared=r.party;finish("success","prep_observed");}
             break;
         case Op::Ready:
             if (!session_ready() || !session_native_box() ||
                 expedition::trip().id()!=r.departure.run ||
                 expedition::box().fingerprint()!=r.departure.roster)
                 finish("failed","roster_or_session_changed");
-            else if (expedition::box().local().ready) finish("success","ready_observed");
+            else if (expedition::box().local().ready) {prepared=r.party;finish("success","ready_observed");}
             break;
         case Op::BoxAdd:
         case Op::BoxRemove:
@@ -450,6 +495,28 @@ void tick() noexcept {
 
 void button_updated(void* button) {
     const auto op=armed.load();
+    if (button && prep_op(op)) {
+        try {
+            if (!inspect::prep::candidate(button,op==Op::ClassSelect?"class_tag":
+                    op==Op::PrepFocus?"selector_2":"chooser_1")) return;
+            Result r;
+            {Lock lock;r=latest;}
+            if (r.op!=op || r.status || r.dispatched) return;
+            if (!permitted(op)) return finish("refused","scene_or_profile_changed");
+            PrepTarget target;
+            PrepPlan now;
+            if (auto why=plan_prep(prepared,op,r.args,now,target)) return finish("refused",why);
+            if (!(now==r.plan)) return finish("refused","prep_changed");
+            if (target.button!=button) return;
+            const auto click=reinterpret_cast<void(*)(void*,bool)>(addr_of_call(C_ButtonClick));
+            if (!click) return finish("refused","button_unavailable");
+            // Mirror the native press handler's call only for a press-bound
+            // tag with no additional press callback. Button::Click itself
+            // rechecks input ownership, scene, state, mode and cooldown.
+            if (claim(op,r.id)) click(button,target.press);
+        } catch (...) {finish("failed","control_error");}
+        return;
+    }
     const bool prompt=pending_prompt.load();
     if (!button || (!prompt && op!=Op::Play && !depart_op(op))) return;
     const char* target=op==Op::Play?kBtnName_MainMenuPlay:"Depart_Sign";

@@ -1,17 +1,18 @@
 #pragma once
 // One local message type. No payload strings, filenames, addresses, script
 // text, ports or button identifiers are accepted from the controlling process.
+#include "mgmp_lab_jobs.h"
 #include <cstdint>
 #include <string>
 
 namespace mgmp::control {
 enum class Op : uint32_t {
     Play=1, LoadLab, Host, Join, Disconnect, BoxAdd, BoxRemove, Prepare, Ready, Propose, Accept,
-    SteamHost,SteamJoin,SteamApprove
+    SteamHost,SteamJoin,SteamApprove,PrepFocus,ClassSelect,ClassConfirm
 };
 struct Arguments {
     uint64_t cat=0,run=0,round=0;
-    uint32_t act=0,level=0;
+    uint32_t act=0,level=0; // ClassSelect reuses act for the fixed job index.
     bool operator==(const Arguments& a) const {
         return cat==a.cat && run==a.run && round==a.round && act==a.act && level==a.level;
     }
@@ -20,7 +21,13 @@ inline bool box_op(Op op) { return op==Op::BoxAdd || op==Op::BoxRemove; }
 inline bool depart_op(Op op) { return op==Op::Prepare || op==Op::Ready; }
 inline bool route_op(Op op) { return op==Op::Propose || op==Op::Accept; }
 inline bool steam_op(Op op) { return op==Op::SteamHost || op==Op::SteamJoin || op==Op::SteamApprove; }
+inline bool prep_op(Op op) {return op==Op::PrepFocus || op==Op::ClassSelect || op==Op::ClassConfirm;}
+inline bool has_cat(Op op) {return box_op(op) || op==Op::PrepFocus || op==Op::ClassSelect;}
 inline bool allowed(Op op,const Arguments& a) {
+    if (op==Op::ClassConfirm) return a==Arguments{};
+    if (op==Op::PrepFocus || op==Op::ClassSelect)
+        return a.cat && a.cat<=INT64_MAX && !a.run && !a.round && !a.level &&
+            (op==Op::ClassSelect?lab::job_choice(a.act):!a.act);
     if (steam_op(op)) return a==Arguments{};
     if (route_op(op))
         return !a.cat && a.run && a.act>=1 && a.act<=3 && a.level<4 &&

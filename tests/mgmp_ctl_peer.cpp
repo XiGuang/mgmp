@@ -33,6 +33,7 @@ void scene(const char*,bool,bool);
 #ifdef MGMP_OBSERVER_FIXTURE
 bool battle_scene(const std::string&);
 bool prep_scene(const std::string&);
+void tick_prep_fixture();
 void poll_battle_fixture();
 #ifdef MGMP_LAB_PAIR
 void lab_callbacks();
@@ -149,7 +150,7 @@ struct Sim {
             expected_button=nullptr;
             if (in_classes) {
                 page=UI::Classes;
-                scene("ClassChooser",false,false);
+                CHECK(prep_scene("prep-control"));
             }
         } else if (page==UI::Prompt) {
             uint8_t button[768]{};
@@ -162,10 +163,10 @@ struct Sim {
             CHECK(expected_button || !prompt_playing());
             if (!expected_button) {
                 page=UI::Classes;
-                scene("ClassChooser",false,false);
+                CHECK(prep_scene("prep-control"));
             }
             expected_button=nullptr;
-        }
+        } else if (page==UI::Classes) tick_prep_fixture();
     }
 #endif
 

@@ -191,6 +191,7 @@ set_target_properties(mgmp_ctl PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINA
 add_executable(test_ctl_observer test_ctl_observer.cpp mgmp_ctl_peer.cpp observer_battle.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_control.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_control_box.cpp
+    ${CMAKE_SOURCE_DIR}/src/session/mgmp_control_prep.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect_battle.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect_map.cpp
@@ -345,6 +346,9 @@ if(MGMP_TEST_PYTHON)
     add_test(NAME test_ctl_live COMMAND "${MGMP_TEST_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test_ctl_live.py" "$<TARGET_FILE:mgmp_ctl>" "$<TARGET_FILE:test_ctl_observer>")
     set_tests_properties(test_ctl_live PROPERTIES TIMEOUT 60 LABELS tcp)
+    add_test(NAME test_ctl_prep COMMAND "${MGMP_TEST_PYTHON}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_ctl_prep.py" "$<TARGET_FILE:mgmp_ctl>" "$<TARGET_FILE:test_ctl_observer>")
+    set_tests_properties(test_ctl_prep PROPERTIES TIMEOUT 45 LABELS tcp)
     add_test(NAME test_mgmp_ctl COMMAND "${MGMP_TEST_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test_mgmp_ctl.py" "$<TARGET_FILE:mgmp_ctl>")
     set_tests_properties(test_mgmp_ctl PROPERTIES TIMEOUT 65 LABELS tcp)

@@ -5,6 +5,7 @@
 #include <charconv>
 #include <iostream>
 #include <cstring>
+#include <set>
 
 namespace ctl {
 namespace {
@@ -15,6 +16,7 @@ constexpr const char* help=
     "game play | game load-lab | session host | session join | session disconnect\n"
     "box add | box remove   (requires a positive integer cat from the local lab home)\n"
     "adventure prepare (solo) | box ready (connected)\n"
+    "prep focus (cat) | class select (cat, job) | class confirm\n"
     "route propose | route accept   (requires run, round, act and preference)\n"
     "Requires an explicitly enabled local control build and MGMP_LAB_KEY from this lab run.\n";
 
@@ -37,6 +39,9 @@ Op parse(const std::string& name) {
     if (name=="session disconnect") return Op::Disconnect;
     if (name=="box add") return Op::BoxAdd;
     if (name=="box remove") return Op::BoxRemove;
+    if (name=="prep focus") return Op::PrepFocus;
+    if (name=="class select") return Op::ClassSelect;
+    if (name=="class confirm") return Op::ClassConfirm;
     if (name=="adventure prepare") return Op::Prepare;
     if (name=="box ready") return Op::Ready;
     if (name=="route propose") return Op::Propose;
@@ -96,20 +101,31 @@ Json send(unsigned pid,uint64_t id,Op op,uint32_t wait,const Arguments& args,uin
 
 Json control_request(unsigned pid,const std::string& line,uint64_t deadline) {
     if (line.size()>512) return error("request_too_long");
-    auto r=Json::parse(line,nullptr,false);
-    if (!r.is_object() || !r["id"].is_number_unsigned() || r["id"]==0 || !r["command"].is_string())
+    std::set<std::string> fields;
+    bool invalid=false;
+    auto r=Json::parse(line,[&](int depth,Json::parse_event_t e,Json& v) {
+        if (depth>1 || e==Json::parse_event_t::array_start ||
+            (e==Json::parse_event_t::key && !fields.insert(v.get<std::string>()).second)) invalid=true;
+        return true;
+    },false);
+    if (invalid || !r.is_object() || !r["id"].is_number_unsigned() || r["id"]==0 || !r["command"].is_string())
         return error("invalid_request");
     auto op=parse(r["command"].get<std::string>());
     if (op==Op{}) return error("unknown_command");
     for (const auto& item:r.items()) {
-        if (box_op(op) && item.key()=="cat") continue;
+        if (has_cat(op) && item.key()=="cat") continue;
+        if (op==Op::ClassSelect && item.key()=="job") continue;
         if (route_op(op) && (item.key()=="run" || item.key()=="round" ||
                              item.key()=="act" || item.key()=="preference")) continue;
         if (item.key()!="id" && item.key()!="command" && item.key()!="timeout_ms")
             return error("unexpected_field");
     }
     Arguments args;
-    if (box_op(op)) {
+    if (op==Op::ClassSelect) {
+        if (!r["job"].is_string() || !(args.act=mgmp::lab::job_id(r["job"].get_ref<const std::string&>())))
+            return error("invalid_job");
+    }
+    if (has_cat(op)) {
         if (!r["cat"].is_number_unsigned()) return error("invalid_cat");
         args.cat=r["cat"].get<uint64_t>();
     }

@@ -42,12 +42,16 @@ bool active(const void* scene,int type,std::vector<const void*>& result) {
     return true;
 }
 
-const char* binding(const View& view,const void* handler,int& index) {
-    char raw[256]{};
+std::string_view native_lambda(const void* handler,char (&raw)[256]) {
     std::string_view type=rtti_class_name(handler,raw,sizeof(raw));
     constexpr std::string_view prefix=".?AV?$_Func_impl_no_alloc@V<lambda_";
-    if (type.substr(0,prefix.size())!=prefix) return nullptr;
-    type.remove_prefix(prefix.size());
+    return type.substr(0,prefix.size())==prefix?type.substr(prefix.size()):std::string_view{};
+}
+
+const char* binding(const View& view,const void* handler,int& index) {
+    char raw[256]{};
+    const auto type=native_lambda(handler,raw);
+    if (type.empty()) return nullptr;
     const void* owner=nullptr;
     if (!read(handler,sizeof(void*),owner) || !owner) return nullptr;
     const void* context=nullptr;
@@ -94,6 +98,18 @@ const char* blocked_by(const void* b,Button& result) {
     return nullptr;
 }
 } // namespace
+
+bool candidate(const void* button,const char* kind) {
+    // Cheap filter for unrelated Button::update callbacks. The full ownership
+    // chain, screen, state and entry are checked again before dispatch.
+    const void* handler=nullptr;
+    if (!read(button,kBtn_ClickHandler,handler) || !handler) return false;
+    char raw[256]{};
+    const auto name=native_lambda(handler,raw);
+    if (!strcmp(kind,"selector_2")) return name.find("2>@?1??init@CatSelector@glaiel@@")==0;
+    if (!strcmp(kind,"chooser_1")) return name.find("1>@?1??init@ClassChooser@glaiel@@")==0;
+    return !strcmp(kind,"class_tag") && name.find("1>@?1??init@ClassTagBox@glaiel@@")==0;
+}
 
 const char* sample(bool classes,View& v) {
     v={};

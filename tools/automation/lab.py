@@ -31,7 +31,7 @@ BUILD = "P57-R1"
 STEAM_BUILD = "25143593"
 BOOT_NAMES = ("MainMenu", "SaveSelectionScreen", "House", "Map", "Battle", "Tutorial",
               "Cutscene", "PauseMenu", "YesNoPrompt", "ClassChooser", "StorageItems", "ActSelection")
-PREP_SCENARIOS = ("prep", "prep-view")
+PREP_SCENARIOS = ("prep", "prep-view", "classes")
 CONTROL_SCENARIOS = ("home", "listen", "box", *PREP_SCENARIOS)
 PREP_ERRORS = ("outside_prep", "prep_blocked", "prep_detached", "prep_controller_unavailable",
                "prep_focus_pending", "prep_roster_pending", "prep_roster_invalid", "prep_entries_unavailable", "prep_tag_unreadable",
@@ -49,7 +49,11 @@ OUTCOMES = ("picker_observed", "lab_home_observed", "loopback_listener", "connec
             "proposal_observed", "route_agreed", "route_changed", "stale_route", "wrong_role",
             "route_not_editable", "route_unavailable", "disconnected", "deadline", "precondition",
             "build_incompatible", "resources_incompatible", "handshake_refused", "scene_or_profile_changed",
-            "safety_gate",
+            "safety_gate", *PREP_ERRORS, "invalid_job", "prep_unavailable", "prep_party_changed",
+            "prep_assignment_invalid", "not_local_cat", "already_focused", "prep_index_limit",
+            "wrong_prep_page", "unassigned_class", "wrong_focus", "class_already_set",
+            "class_unavailable", "ambiguous_class", "ambiguous_prep_button", "prep_button_unavailable",
+            "prep_binding_changed", "prep_changed", "focus_observed", "class_observed", "storage_observed",
             "button_unavailable", "connection_unavailable", "control_error", "reader_left",
             "invalid_request", "stale_or_conflicting_id", "busy", "control_unavailable",
             "pid_mismatch", "missing_lab_key", "reply_timeout", "reply_lost", "pipe_busy")
@@ -235,10 +239,13 @@ def startup(history, state):
 
 
 def control(folder, pid, key, request_id, command, timeout_ms=10000, *, cat=None, run=None,
-            round=None, act=None, preference=None):
+            round=None, act=None, preference=None, job=None):
     request = dict(id=request_id, command=command, timeout_ms=timeout_ms)
     if cat is not None:
         request["cat"] = cat
+    if job is not None:
+        check(command == "class select" and cat is not None, "invalid_class_fields")
+        request["job"] = job
     if any(x is not None for x in (run, round, act, preference)):
         check(command in ("route propose", "route accept") and cat is None, "invalid_route_fields")
         request.update(run=run, round=round, act=act, preference=preference)
@@ -404,8 +411,9 @@ class Lab:
     def read(self, role):
         return snapshot(self.root / role, self.clients[role]["pid"])
 
-    def act(self, command, timeout_ms=10000, *, cat=None):
-        return self.dispatch("solo", command, timeout_ms, cat=cat)
+    def act(self, command, timeout_ms=10000, *, cat=None, job=None):
+        params = {} if job is None else dict(job=job)
+        return self.dispatch("solo", command, timeout_ms, cat=cat, **params)
 
     def check_control(self, role, command):
         check(role in self.keys and set(self.clients) == set(self.keys) and
@@ -456,6 +464,10 @@ class Lab:
         check(len(keys) >= 2 and all(type(i) is int and 0 < i < 2**63 for i in keys)
               and len(set(keys)) == len(keys), "need_two_eligible_residents")
         check(not home["state"].get("local", {}).get("ids"), "box_already_in_use")
+        if self.scenario == "classes":
+            keys = [c["id"] for c in home["data"]["cats"]
+                    if not c.get("unavailable") and c.get("job") == "Colorless"]
+            check(len(keys) >= 2, "need_two_colorless_residents")
         first, second = sorted(keys)[:2]
         moves = [("add", first, [first]), ("add", second, [first, second])]
         if self.scenario == "box":
@@ -512,7 +524,7 @@ class Lab:
                           "unexpected_assignment", "FAIL")
                     summary["assigned"] = len(assigned)
                 current = (p, data)
-                ready = page != "ClassChooser" or any(
+                ready = page != "ClassChooser" or len(assigned) == len(cats) or any(
                     b["kind"] == "class_tag" and b["ready"] for b in buttons)
                 if previous == current and data["entries"] and ready:
                     self.mark("stable_" + page)
@@ -524,6 +536,32 @@ class Lab:
                 previous = None
             time.sleep(.1)
         raise Stop("prep_unconfirmed", "INCONCLUSIVE")
+
+    def classes(self, cats):
+        view = self.inspect_prep(cats)
+        self.report["class_view"] = self.report["prep_view"]
+        expected = {}
+        for cat, job in zip(cats, ("Fighter", "Medic"), strict=True):
+            if view["state"]["prep"]["cat"] != cat:
+                self.act("prep focus", cat=cat)
+                view = self.inspect_prep(cats)
+            check(view["state"]["prep"]["cat"] == cat, "focus_unconfirmed", "FAIL")
+            data = view["data"]["prep"]
+            options = [i for i, e in enumerate(data["entries"])
+                       if e["job"] == job and e["assigned_to"] is None]
+            check(len(options) == 1 and any(b["kind"] == "class_tag" and b.get("entry") == options[0]
+                  and b["ready"] and b.get("trigger") == "press" and b.get("on_press") is False
+                  for b in data["buttons"]), "class_unavailable")
+            self.act("class select", cat=cat, job=job)
+            view = self.inspect_prep(cats)
+            expected[cat] = job
+            assignments = {e["assigned_to"]: e["job"] for e in view["data"]["prep"]["entries"]
+                           if e["assigned_to"] is not None}
+            check(assignments == expected, "class_result_mismatch", "FAIL")
+            self.report["selected_jobs"] = list(expected.values())
+        self.act("class confirm")
+        self.inspect_prep(cats, "StorageItems")
+        self.mark("native_classes_to_storage")
 
     def home(self):
         picker = self.act("game play")
@@ -547,6 +585,8 @@ class Lab:
             self.mark("native_prep_page")
             if self.scenario == "prep-view":
                 self.inspect_prep(cats)
+            elif self.scenario == "classes":
+                self.classes(cats)
         if self.scenario == "listen":
             s = self.act("session host")["state"]
             check(s["role"] == "host" and not s["connected"], "listener_not_idle", "FAIL")
