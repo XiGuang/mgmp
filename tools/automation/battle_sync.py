@@ -15,6 +15,22 @@ def digest(value, n=16):
     return type(value) is str and len(value) == n and value != '0'*n and re.fullmatch('[0-9a-f]+', value)
 
 
+def valid_skill(skill):
+    return (type(skill) is dict and set(skill) == {'kind', 'index'}
+            and skill['kind'] in ('move', 'attack', 'bonus', 'spell')
+            and number(skill['index'], 63 if skill['kind'] == 'spell' else 0))
+
+
+def vector(v):
+    return type(v) is list and len(v) == 2 and all(type(i) is int and -(2**31) <= i < 2**31 for i in v)
+
+
+def ability(a):
+    return (type(a) is dict and set(a) == {'kind', 'skill', 'target', 'direction'}
+            and a['kind'] == 'ability' and valid_skill(a['skill']) and vector(a['target'])
+            and vector(a['direction']))
+
+
 def receipt(b, turn):
     """The native counter includes AI, independently of the network counters."""
     a = b.get('last_apply')
@@ -29,9 +45,7 @@ def receipt(b, turn):
         return set(a) == {'actor', 'turn', 'kind'}
     if a.get('kind') != 'ability' or set(a) != {'actor', 'turn', 'kind', 'target', 'direction'}:
         return False
-    return all(type(v) is list and len(v) == 2 and
-               all(type(i) is int and -(2**31) <= i < 2**31 for i in v)
-               for v in (a['target'], a['direction']))
+    return vector(a['target']) and vector(a['direction'])
 
 
 def player(b, turn, applied):
@@ -52,9 +66,7 @@ def player(b, turn, applied):
     del data['owner'], data['applied']
     if data.get('kind') == 'ability':
         skill = data.pop('skill', None)
-        if (type(skill) is not dict or set(skill) != {'kind', 'index'} or
-                skill['kind'] not in ('move', 'attack', 'bonus', 'spell') or
-                not number(skill['index'], 63 if skill['kind'] == 'spell' else 0)):
+        if not valid_skill(skill):
             return False
     if not receipt(dict(count=b['count'], native_applies=b['native_applies'], last_apply=data), turn):
         return False
@@ -190,37 +202,127 @@ def end_request(states):
 
 
 def end_confirmed(before, after):
-    """Compare a pair of settled checkpoints. The last native action can already be AI."""
+    """Compatibility entry point for the one-shot paired end-turn command."""
+    return action_confirmed(before, after, dict(kind='endturn'))
+
+
+def ability_confirmed(before, after, expected):
+    """Audit an exact skill request. Never treat an observed slot as permission to act."""
+    if not ability(expected):
+        return dict(scope='battle_player_receipt', status='INCONCLUSIVE', reason='invalid_expectation',
+                    compared_turns=0)
+    return action_confirmed(before, after, expected)
+
+
+def action_confirmed(before, after, expected):
+    """Audit one player decision. The most recent native application may already be AI."""
     first, last = compare(before), compare(after)
-    if first['status'] != 'PASS' or last['status'] != 'PASS':
-        return first if first['status'] != 'PASS' else last
+    for status in ('FAIL', 'INCONCLUSIVE'):
+        for point in (first, last):
+            if point['status'] == status:
+                return point
 
     def stop(why, status='FAIL'):
         return dict(last, status=status, reason=why, compared_turns=0)
 
-    if not end_request(before) or 'player_base' not in last:
+    end = expected == {'kind': 'endturn'}
+    if not end and not ability(expected):
+        return stop('invalid_expectation', 'INCONCLUSIVE')
+    if 'player_base' not in first or 'player_base' not in last or end and not end_request(before):
         return stop('missing_player_receipt', 'INCONCLUSIVE')
     if last['battle_id'] != first['battle_id']:
         return stop('battle_changed', 'INCONCLUSIVE')
     if last['applied'] == first['applied']:
-        return stop('end_turn_not_applied', 'INCONCLUSIVE')
+        return stop('end_turn_not_applied' if end else 'ability_not_applied', 'INCONCLUSIVE')
     if (last['applied'] != first['applied']+1 or last['player_base'] != first['player_base']
             or last['native_applies'] <= first['native_applies']):
         return stop('unexpected_action_count')
-    expected = dict(owner=first['owner'], actor=first['actor'], turn=first['turn'],
-                    applied=first['applied']+1, kind='endturn')
-    if last['last_player'] != expected:
+    decision = dict(expected, owner=first['owner'], actor=first['actor'], turn=first['turn'],
+                    applied=first['applied']+1)
+    if last['last_player'] != decision:
         return stop('unexpected_player_action')
+    if not end:
+        for side in SIDES:
+            poll = before[side]['battle']['input']
+            slots = poll.get('slots')
+            if (poll.get('slots_read') is not True or type(slots) is not list or len(slots) > 67
+                    or not all(valid_skill(s) for s in slots) or slots.count(expected['skill']) != 1):
+                return stop('unconfirmed_ability_slot', 'INCONCLUSIVE')
+    if last['native_applies'] == first['native_applies']+1:
+        native = {k: v for k, v in decision.items() if k not in ('owner', 'applied', 'skill')}
+        if after['host']['battle']['last_apply'] != native:
+            return stop('unexpected_native_application')
     for side in SIDES:
         if last[side+'_sent'] != first[side+'_sent'] + int(first['owner'] == side):
             return stop('unexpected_sender')
-        prior = before[side]['battle']['input']['request']
+        prior = before[side]['battle']['input']
         current = after[side]['battle']
-        if current['last_player']['request'] != prior:
+        if current['last_player']['request'] != prior['request']:
             return stop('unexpected_player_request')
-        if current['input']['request'] <= prior or last['turn'] <= first['turn']:
-            return stop('no_new_player_turn', 'INCONCLUSIVE')
-    return dict(last, reason='end_turn_synchronized')
+        if current['input']['frame'] <= prior['frame']:
+            return stop('stale_poll', 'INCONCLUSIVE')
+        if (current['input']['request'] <= prior['request'] or last['turn'] < first['turn']
+                or end and last['turn'] == first['turn']):
+            return stop('no_new_player_turn' if end else 'no_new_player_request', 'INCONCLUSIVE')
+    if end:
+        return dict(last, reason='end_turn_synchronized')
+    advanced = last['turn'] > first['turn']
+    if not advanced:
+        # These observations are captured at the turn boundary, not per action.
+        for k in ('rng_hash', 'state_hash', 'queue_depth'):
+            if before['host'][k] != after['host'][k]:
+                return stop('changed_turn_boundary')
+    return dict(last, scope='battle_player_receipt', reason='ability_applied_both',
+                next_boundary='agreed' if advanced else 'not_observed', compared_turns=int(advanced))
+
+
+def agreed(summary):
+    """Require a current successful check with two fresh samples, not a cached earlier success."""
+    saved = summary.get('last_agreed')
+    checks = summary.get('battle_checks')
+    if type(saved) is not dict or type(checks) is not list or not checks:
+        raise ValueError
+    pair, event = saved.get('readings'), saved.get('event')
+    if (type(pair) is not list or len(pair) != 2 or type(event) is not dict
+            or event.get('status') != 'PASS' or checks[-1] != event):
+        raise ValueError
+    result = stable(*pair)
+    if result['status'] == 'PASS':
+        for key in ('battle_id', 'turn', 'actor', 'owner', 'applied', 'host_sent', 'guest_sent'):
+            if type(event.get(key)) is not type(result[key]) or event[key] != result[key]:
+                raise ValueError
+    return result, pair
+
+
+def audit(before, after, expected):
+    """Two station reports, before and after one decision. No game access."""
+    if (not number(before.get('generation')) or not before['generation']
+            or not digest(before.get('kit_commit'), 40)
+            or not all(type(before.get(k)) is str and before[k] for k in ('started', 'mode'))
+            or any(type(before[k]) is not type(after.get(k)) or before[k] != after[k]
+                   for k in ('started', 'generation', 'kit_commit', 'mode'))):
+        raise ValueError
+    if expected != {'kind': 'endturn'} and not ability(expected):
+        raise ValueError
+    for summary in (before, after):
+        fault = first_fault(summary)
+        if fault or summary.get('first_divergence') or summary.get('status') == 'FAIL':
+            return dict(scope='battle_player_receipt', status='FAIL',
+                        reason=fault or 'station_failed', compared_turns=0)
+    first, last = agreed(before), agreed(after)
+    for status in ('FAIL', 'INCONCLUSIVE'):
+        for result, _ in (first, last):
+            if result['status'] == status:
+                return result
+    # The two sample windows must not overlap.
+    if any(last[1][0][s]['battle']['input']['frame'] <= first[1][1][s]['battle']['input']['frame']
+           for s in SIDES):
+        return dict(scope='battle_player_receipt', status='INCONCLUSIVE', reason='stale_poll', compared_turns=0)
+    result = action_confirmed(first[1][-1], last[1][-1], expected)
+    if result['status'] == 'PASS' and any(s.get('writes_frozen') is not False or s.get('action_error')
+                                          for s in (before, after)):
+        return dict(scope='battle_player_receipt', status='INCONCLUSIVE', reason='station_frozen', compared_turns=0)
+    return result
 
 
 def unique(pairs):
@@ -269,10 +371,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('summary', type=Path)
     parser.add_argument('repeat', nargs='?', type=Path)
+    parser.add_argument('--expect', type=Path, help='Strict JSON action file. Requires two fresh paired reports.')
     args = parser.parse_args()
     try:
         first = load(args.summary)
-        if args.repeat:
+        if args.expect:
+            if not args.repeat:
+                raise ValueError
+            second = load(args.repeat)
+            summaries = [first, second]
+            report = audit(first, second, load(args.expect))
+        elif args.repeat:
             second = load(args.repeat)
             if (not number(first.get('generation')) or not first['generation'] or
                     not first.get('started') or not first.get('kit_commit') or

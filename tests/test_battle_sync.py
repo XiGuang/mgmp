@@ -64,6 +64,134 @@ def settled(frame=5):
     return pair
 
 
+def ability(kind='move', index=0):
+    return dict(kind='ability', skill=dict(kind=kind, index=index), target=[5, 2], direction=[1, 0])
+
+
+def action_views(frame, expected, owner='guest', applied=False, reactions=False):
+    views = ready(frame)
+    for side, state in views.items():
+        poll = state['battle']['input']
+        poll['slots'] = [dict(expected['skill'])]
+        poll.update(owner=owner, local_poll=side == owner)
+        state.update(owner=owner, local_poll=side == owner)
+        if not applied:
+            continue
+        state['actions']['applied'] += 1
+        state['actions']['sent'] += int(side == owner)
+        record = dict(expected, actor=22, turn=5, owner=owner, request=poll['request'], applied=9)
+        poll['request'] += 1
+        last = {k: v for k, v in record.items() if k not in ('owner', 'applied', 'skill', 'request')}
+        state['battle'].update(last_player=record, last_apply=last, native_applies=16)
+        if reactions:
+            state.update(turn=7, state_hash='4'*16)
+            state['battle'].update(agreements=8, native_applies=18, last_apply=dict(kind='endturn', turn=6, actor=4))
+    return views
+
+
+def snapshot(a, b):
+    event = sync.stable(a, b)
+    return dict(last_agreed=dict(readings=[a, b], event=event), battle_checks=[event], mode='fixture',
+                generation=1, started='a', kit_commit='b'*40, writes_frozen=False)
+
+
+class Actions(unittest.TestCase):
+    def test_same_turn_is_a_receipt_and_not_a_new_boundary(self):
+        for owner in sync.SIDES:
+            for action in (ability(), ability('attack'), ability('spell', 4), ability('bonus')):
+                with self.subTest(owner=owner, skill=action['skill']):
+                    first = action_views(1, action, owner)
+                    last = action_views(3, action, owner, applied=True)
+                    result = sync.ability_confirmed(first, last, action)
+                    self.assertEqual((result['status'], result['compared_turns']), ('PASS', 0))
+                    self.assertEqual(result['next_boundary'], 'not_observed')
+                    self.assertEqual(result['last_player']['owner'], owner)
+                    self.assertNotIn('request', result['last_player'])
+                    later = action_views(7, action, owner, applied=True, reactions=True)
+                    result = sync.ability_confirmed(first, later, action)
+                    self.assertEqual((result['status'], result['compared_turns']), ('PASS', 1))
+                    self.assertEqual(result['next_boundary'], 'agreed')
+
+    def test_exact_skill_target_direction_and_native_confirmation(self):
+        order = ability('spell', 2)
+        first, last = action_views(1, order), action_views(4, order, applied=True)
+        for wrong in (ability('spell', 3), ability('attack'), dict(order, target=[5, 1]),
+                      dict(order, direction=[0, -1])):
+            self.assertEqual(sync.ability_confirmed(first, last, wrong)['reason'], 'unexpected_player_action')
+        for side in sync.SIDES:
+            last[side]['battle']['last_apply']['target'] = [0, 1]
+        self.assertEqual(sync.ability_confirmed(first, last, order)['reason'], 'unexpected_native_application')
+        final = settled()
+        for state in final.values():
+            state['battle']['native_applies'] = 16
+        self.assertEqual(sync.end_confirmed(ready(), final)['reason'], 'unexpected_native_application')
+
+    def test_no_evidence_from_preview_alone(self):
+        order = ability()
+        first = action_views(1, order)
+        first['guest']['battle']['input'].update(preview=order, preview_status='observed')
+        self.assertEqual(sync.ability_confirmed(first, action_views(3, order), order)['status'], 'INCONCLUSIVE')
+        for field, value in [('slots_read', False), ('slots', []), ('slots', [order['skill']]*2),
+                             ('slots', [dict(kind='move', index=False)])]:
+            first = change(action_views(1, order), 'battle.input.'+field, value)
+            self.assertEqual(sync.ability_confirmed(first, action_views(3, order, applied=True),
+                                                    order)['reason'], 'unconfirmed_ability_slot')
+
+    def test_no_false_receipts_from_coercion(self):
+        for order in (dict(ability(), target=[True, 1]), dict(ability(), direction=[-2**31-1, 1]),
+                      dict(ability(), target=[0, 2**31]), dict(ability(), extra=1), {}, None, [],
+                      ability('attack', 1), ability('spell', 64), ability('spell', True)):
+            self.assertEqual(sync.ability_confirmed(None, None, order)['reason'], 'invalid_expectation')
+
+    def test_current_and_ordered_polls_only(self):
+        order = ability()
+        first = action_views(2, order)
+        for path, value, reason in [('battle.last_player.request', 99, 'unexpected_player_request'),
+                                    ('battle.input.frame', 1, 'stale_poll'),
+                                    ('battle.input.request', 19, 'no_new_player_request')]:
+            last = change(action_views(3, order, applied=True), path, value)
+            self.assertEqual(sync.ability_confirmed(first, last, order)['reason'], reason)
+        last = action_views(4, order, applied=True)
+        for state in last.values():
+            state['rng_hash'] = 'f'*16
+        self.assertEqual(sync.ability_confirmed(first, last, order)['reason'], 'changed_turn_boundary')
+
+    def test_full_reports_require_both_stable_points(self):
+        action = ability('attack')
+        first = snapshot(action_views(1, action), action_views(2, action))
+
+        def finish(n=3):
+            return snapshot(action_views(n, action, applied=True), action_views(n+1, action, applied=True))
+
+        self.assertEqual(sync.audit(first, finish(), action)['status'], 'PASS')
+        self.assertEqual(sync.audit(first, finish(2), action)['reason'], 'stale_poll')
+        for key, value in [('generation', True), ('mode', 'two_real_steam'), ('kit_commit', 'a'*40),
+                           ('started', 'different'), ('generation', 2), ('battle_checks', [dict(status='FAIL')]),
+                           ('last_agreed', None)]:
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                sync.audit(first, dict(finish(), **{key: value}), action)
+        last = finish()
+        last['last_agreed']['event']['actor'] = 0
+        with self.assertRaises(ValueError):
+            sync.audit(first, last, action)
+        for key in ('action_error', 'writes_frozen'):
+            self.assertEqual(sync.audit(first, dict(finish(), **{key: True}), action)['status'], 'INCONCLUSIVE')
+        self.assertEqual(sync.audit(first, dict(finish(), first_divergence={'private': 1}), action)['status'], 'FAIL')
+
+    def test_expect_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b, cmd = (Path(tmp)/k for k in ('a', 'b', 'cmd'))
+            a.write_text(json.dumps(snapshot(ready(1), ready(2))), encoding='utf8')
+            b.write_text(json.dumps(snapshot(settled(4), settled(5))), encoding='utf8')
+            for order, status in [({'kind': 'endturn'}, 0), (ability(), 1), ({'private': 1}, 2)]:
+                cmd.write_text(json.dumps(order), encoding='utf8')
+                r = subprocess.run([sys.executable, '-B', sync.__file__, a, b, '--expect', cmd],
+                                   text=True, capture_output=True)
+                self.assertEqual((r.returncode, r.stderr), (status, ''))
+                self.assertNotIn('private', r.stdout)
+                self.assertEqual(json.loads(r.stdout)['status'], ('PASS', 'FAIL', 'INCONCLUSIVE')[status])
+
+
 class Turns(unittest.TestCase):
     def test_end_requires_new_schema_and_both_sides(self):
         self.assertIsNone(sync.end_request(samples()))

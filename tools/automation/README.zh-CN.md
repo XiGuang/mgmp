@@ -298,6 +298,19 @@ python tools/automation/mixed.py reject-build
 python -B tools/automation/battle_sync.py first.json second.json
 ```
 
+### 离线复核一次玩家操作
+
+在一次操作的前后分别完成 `{"battle":"sync-check"}`，在下一次操作之前各自另存该轮的 `summary.json`。准备只含期望操作的 JSON 文件，坐标和方向为两个有符号整数。下面用普通攻击举例。
+
+```powershell
+'{"kind":"ability","skill":{"kind":"attack","index":0},"target":[5,2],"direction":[1,0]}' | Set-Content -Encoding ascii expected.json
+python -B tools/automation/battle_sync.py before.json after.json --expect expected.json
+```
+
+- `--expect` 仅复核回执。不会连接工作站、发起攻击或判断目标合法性。支持 `move`、`attack`、`bonus` 的 0 号槽与 `spell` 的 0 到 63 号槽。结束回合使用 `{"kind":"endturn"}`，仍要求先前按钮可用且回合前进。
+- 要求同一工作站轮次，每份报告都含两次稳定读取，且两组轮询没有重叠。双方须确认技能槽和实际动作，核对所属端发送数、双方应用数、各自的原始请求号、目标格及方向。行动预览或仅一端发送成功不能代替这些证据。
+- `ability_applied_both` 表示两端均应用了这次玩家操作。若新请求仍在同一回合，`next_boundary=not_observed`、`compared_turns=0`。本回合起点哈希不作为新操作之后的状态证明。后续还要比较下一个共同逻辑边界和完整日志。证据不足返回 2，回执冲突返回 1。
+
 ## 双端战斗日志严格判定
 
 ```powershell
