@@ -36,6 +36,29 @@ Get-Content .\route.jsonl | ForEach-Object { ($_ | ConvertFrom-Json).state } |
 
 游戏端仅通过本地单向管道发出快照，同一登录会话的其他进程也能读取。诊断版仅在测试副本、原生冒险箱和观察开关同时启用时开放接口。命令行工具在外部筛选数据，无法操作游戏或要求游戏存档。游戏和加载器仍按测试副本的正常流程读写。找不到观察端时会报错，不会切到模拟数据。
 
+### 战斗观察
+
+```powershell
+Get-Content -Encoding UTF8 .\queries.jsonl | .\mgmp_ctl.exe --live --json --pid 1234
+.\mgmp_ctl.exe --live --json --pid 1234 battle status
+.\mgmp_ctl.exe --live --json --pid 1234 battle actors
+.\mgmp_ctl.exe --live --json --pid 1234 battle actions
+```
+
+输入文件可写一行 `{"id":1,"command":"game status"}`，也可直接传入 `snapshot`。只有显式构建并开启观察的测试副本才会提供战斗信息。命令行仅筛选本地快照。
+
+| 查询 | 返回 | 有效时机 |
+| --- | --- | --- |
+| `game status`、`battle status` | `state.battle` 摘要。观察不到战斗时为 `observed=false` 并说明原因 | 任意场景 |
+| `battle actors` | `data` 为开战槽位、控制方、存活状态、血量、护盾、位置、朝向及可读时的被动摘要 | 当前战斗已观测到回合边界 |
+| `battle actions` | `data` 为最近的玩家输入等待、角色槽位、归属、本机是否走原版轮询、技能槽和请求编号 | 前台场景是 Battle，原版玩家输入等待在最近 750 毫秒内有更新 |
+| `snapshot` | 同帧读取 `state.battle`、`data.actors` 和可用时的 `state.battle.input` | 自动化应优先读取此项 |
+
+- 角色表记录的是第 `turn` 次边界（从 0 开始），包括场景物件。移除的角色保留槽位，召唤物未纳入起始表。时间与输入轮询的 `poll_ms` 分开。仅在 `membership_read`、`present` 和 `readable` 均为真时使用角色属性。缺少位置或被动时不要填零。
+- 联机 `battle_id`、`rng_hash`、`state_hash` 和 `queue_depth` 直接复用该回合的锁步记录。只比较相同战斗、相同回合的有效测量。单端 `ordinal` 仅在本进程内计数，单机没有共同战斗 ID 或同步哈希。联机 `actions` 与 `agreements` 覆盖整个会话，`native_applies` 记录本场进到原生应用入口的动作，可能包含 AI 和被动，不能当作玩家操作数。
+- `input` 只描述游戏最近一次请求。切换节点、暂停、停止轮询或出现 HALT 时不得据此操作。技能槽来自最近一次新输入请求，`slots_read=false` 表示列表可能不全。`legal_targets=null` 表示尚未取得合法性证据，不能当作没有目标或允许任意目标。初始槽位不代表永久猫身份，`cat_id` 只在当前角色可读时提供。
+- 原始快照仅供本机排查。需归档时使用[脱敏严格判定](automation/README.zh-CN.md)并另记客户端来源。
+
 ### 从命令行等待场景并核对两端
 
 在源码目录使用 Python 3.13。先按上文预检并进入游戏。以下命令相互独立，默认调用 `build_inspect/Release/mgmp_ctl.exe`，用 `--ctl` 可改路径。工具通过 `--live --json snapshot` 一次读取同一帧的 `state`、`data.party` 和可用时的 `data.cats`。原始快照含私有信息，脚本只输出筛选后的 JSON。

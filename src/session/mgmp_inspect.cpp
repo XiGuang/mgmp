@@ -139,7 +139,8 @@ Json snapshot() {
     }
     const auto attached=scenes();
     out["scenes"]=visible(attached);
-    bool house=false;
+    bool house=false,battle=false;
+    for (const auto& a:attached) if (a.name=="Battle") battle=true;
     for (const char* name:{"PauseMenu","Inventory","ActSelection","StorageItems","ClassChooser",
                            "WorldEvent","Shop","NPCOffice","Battle","Map","House",
                            "SaveSelectionScreen","MainMenu"}) {
@@ -153,6 +154,7 @@ Json snapshot() {
     if (house && !savefile_switching() && (t.stage()==Stage::Off || t.stage()==Stage::Local))
         residence(out,t.stage()==Stage::Off);
     if (t.stage()!=Stage::Off && session_native_box()) party(out);
+    out["battle"]=battle_snapshot(battle,out["scene"]=="Battle" && !savefile_switching(),GetTickCount64());
     if (t.id()) out["run"]=std::to_string(t.id());
     if (t.launch_hash()) out["launch_hash"]=std::to_string(t.launch_hash());
     return out;

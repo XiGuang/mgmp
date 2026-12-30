@@ -30,6 +30,9 @@
 #include "mgmp_mem.h"
 #include "mgmp_split.h"
 #include "mgmp_spawn_control.h"
+#ifdef MGMP_LIVE_INSPECT
+#include "mgmp_inspect_battle.h"
+#endif
 #include "mgmp_rtti.h"
 #include "mgmp_rng.h"
 #include "mgmp_log.h"
@@ -3384,5 +3387,59 @@ LockstepStats lockstep_stats() {
     s.pending = g.pend_count;
     return s;
 }
+
+#ifdef MGMP_LIVE_INSPECT
+// The inspector must never rebuild the hash, call any element query, take a
+// message out of the ring or allocate spawn IDs. Copy what was actually used.
+inspect::Link inspect::read_lockstep(Boundary* out) noexcept {
+    static_assert(kMaxCats==roster_limit);
+    Guard guard;
+    Link l;
+    if (!g.active) return l;
+    l.active=true;
+    l.id=g.battles.current;
+    l.snapped=g.snapped;
+    l.next_turn=g.turn;
+    l.sent=g.stats.sent;
+    l.applied=g.stats.applied;
+    l.pending=g.pend_count;
+    l.desyncs=g.stats.desyncs;
+    l.agreements=g.agreements;
+    l.halted=g.halted;
+    l.diverged=g.diverged;
+    l.controlled=g.control_checked;
+    l.barrier_open=g.barrier_said_open;
+    l.outstanding=g.outstanding;
+    if (!out || !g.snapped || !g.turn) return l;
+    const auto* h=g.my_hash.find(l.id,g.turn-1);
+    if (!h) return l;
+    out->id=h->battle_id;
+    out->turn=h->turn;
+    out->rng=h->rng_hash;
+    out->state=h->state_hash;
+    out->queue=h->queue_depth;
+    out->queue_read=true;
+    const bool hashed=g.state_hash_on && g.hashed_valid && g.hashed_turn==h->turn;
+    out->membership=hashed && g.hashed_membership;
+    out->count=g.cat_count;
+    const bool host=net_role()==NetRole::Host;
+    const bool pair=net_peer_count()==2;
+    for (unsigned i=0;i<out->count;++i) {
+        auto& a=out->actors[i];
+        a.key=g.cats[i];
+        a.generation=g.cat_generation[i];
+        if (!g.human_cat[i]) a.owner=Control::AI;
+        else if (pair)
+            a.owner=owns_control_slot(uint8_t(i))==host?Control::Host:Control::Guest;
+        if (!hashed || i>=g.hashed_count) continue;
+        const auto& s=g.hashed[i];
+        a.present=s.in_battle; a.readable=s.readable; a.linked=s.linked; a.dead=s.dead;
+        a.hp=s.hp; a.max_hp=s.maxhp; a.shield=s.shield; a.divine=s.divine_shield;
+        a.x=s.tx; a.y=s.ty; a.dx=s.fx; a.dy=s.fy;
+        a.passives_read=s.passives_ok; a.passive_count=s.passive_count; a.passive_hash=s.passive_hash;
+    }
+    return l;
+}
+#endif
 
 } // namespace mgmp

@@ -49,6 +49,7 @@
 #include "mgmp_session.h"
 #ifdef MGMP_LIVE_INSPECT
 #include "mgmp_inspect.h"
+#include "mgmp_inspect_battle.h"
 #endif
 #include "mgmp_expedition.h"
 #include "mgmp_ui.h"
@@ -215,7 +216,11 @@ void __fastcall h_NextTurn(void* self) {
     // Before the original: snapshot the roster on the first boundary of a
     // battle, then exchange this turn's hash while the queue is still the one
     // the turn ended with.
-    if (lockstep_active()) lockstep_turn_boundary(self);
+    const bool online=lockstep_active();
+    if (online) lockstep_turn_boundary(self);
+#ifdef MGMP_LIVE_INSPECT
+    inspect::battle_boundary(self,online);
+#endif
     Who      w(self, "tc");
     log_line("NEXTTURN", ">>> turn %u begins  %s", t, w.text);
 
@@ -283,7 +288,12 @@ void* __fastcall h_GetChoice(void* self, void* out) {
 void* __fastcall h_PlayerOnRequestAction(void* self, void* out) {
     if (hold_offline_choice(out)) return out;
     if (lockstep_active()) {
-        if (lockstep_pre_player_choice(self, out)) return out;
+        if (lockstep_pre_player_choice(self, out)) {
+#ifdef MGMP_LIVE_INSPECT
+            inspect::battle_poll(self,out,true);
+#endif
+            return out;
+        }
     }
 
     void* ret = o_PlayerOnRequestAction(self, out);
@@ -291,6 +301,9 @@ void* __fastcall h_PlayerOnRequestAction(void* self, void* out) {
     if (lockstep_active()) {
         lockstep_post_player_choice(self, ret);
     }
+#ifdef MGMP_LIVE_INSPECT
+    inspect::battle_poll(self,ret,false);
+#endif
     return ret;
 }
 
@@ -345,6 +358,9 @@ void __fastcall h_ApplyAction(void* self, void* ta) {
     log_line("APPLY", "%s rng=%016llx", d.text, (unsigned long long)rng_fingerprint());
 
     if (lockstep_active()) lockstep_on_applied(ta, current_actor(self));
+#ifdef MGMP_LIVE_INSPECT
+    inspect::battle_apply(self,ta);
+#endif
 
     o_ApplyAction(self, ta);
 }
@@ -589,6 +605,9 @@ void __fastcall h_EnterNode(void* self, void* node) {
     // o_EnterNode, the MinHook trampoline, which bypasses this detour outright.
     bool sent = false;
     if (expedition::native_waiting() || !follow_on_enter_node(self, node, &sent)) return;
+#ifdef MGMP_LIVE_INSPECT
+    inspect::forget_battle();
+#endif
     o_EnterNode(self, node);
 }
 
@@ -600,8 +619,12 @@ void __fastcall h_MapUpdate(void* self) {
     // as close as we can get to the native call site (a UI callback fired from
     // inside this same function).
     if (!o_EnterNode) return;
-    if (void* node = follow_map_update(self))
+    if (void* node = follow_map_update(self)) {
+#ifdef MGMP_LIVE_INSPECT
+        inspect::forget_battle();
+#endif
         o_EnterNode(self, node);
+    }
 }
 
 // --- the decision screens --------------------------------------------------

@@ -142,6 +142,83 @@ class LiveReader(unittest.TestCase):
         self.assertEqual([r['id'] for r in rows], [1, 2, 3])
         self.assertEqual(len({r['state']['tick_ms'] for r in rows}), 3)
 
+    def test_battle_boundary_input_and_apply(self):
+        p, _ = self.server('solo')
+        outside = self.query(p, 'game status')['state']['battle']
+        self.assertEqual(outside, dict(observed=False, reason='outside_battle'))
+        self.query(p, 'battle actors', False)
+        self.query(p, 'battle end-turn', False)
+        self.drive(p, 'scene battle')
+        r = self.query(p, 'snapshot')
+        b = r['state']['battle']
+        self.assertTrue(b['observed'] and b['waiting_input'])
+        self.assertEqual((b['turn'], b['queue_depth'], b['lockstep']), (0, 3, False))
+        for key in ('rng_hash', 'state_hash', 'battle_id'):
+            self.assertIsNone(b[key])
+        cat = r['data']['actors'][0]
+        self.assertEqual((cat['slot'], cat['owner'], cat['tile'], cat['facing']), (0, 'solo', [3, 4], [-1, 0]))
+        self.assertEqual((cat['hp'], cat['max_hp'], cat['shield'], cat['divine_shield']), (7, 10, 1, 2))
+        choices = self.query(p, 'battle actions')['data']
+        self.assertEqual(choices['request'], b['input']['request'])
+        self.assertEqual((choices['actor'], choices['cat_id'], choices['local_poll']), (0, '12', True))
+        self.assertIsNone(choices['legal_targets'])
+        self.assertEqual([(a['kind'], a['index'], a['name']) for a in choices['slots']],
+                         [('move', 0, 'test'), ('attack', 0, 'test'), ('spell', 1, 'test')])
+        self.drive(p, 'scene reordered')
+        r = self.query(p, 'battle actors')
+        self.assertEqual((r['data'][0]['hp'], r['data'][0]['slot']), (5, 0))
+        self.assertEqual(r['state']['battle']['turn'], 1)
+        self.assertGreater(r['state']['battle']['input']['request'], choices['request'])
+        self.drive(p, 'scene applied')
+        self.query(p, 'battle actions', False)
+        b = self.query(p, 'battle status')['state']['battle']
+        self.assertEqual(b['native_applies'], 1)
+        self.assertEqual(b['last_apply'], dict(actor=0, turn=1, kind='ability', target=[2, 5]))
+        self.drive(p, 'scene removed')
+        rows = self.query(p, 'battle actors')['data']
+        self.assertFalse(rows[0]['present'])
+        self.assertNotIn('hp', rows[0])
+        self.assertTrue(rows[1]['present'])
+
+    def test_battle_poll_lifetime(self):
+        p, _ = self.server('solo')
+        for event in ('frozen', 'stale', 'reused', 'start', 'invalid'):
+            self.drive(p, 'scene battle')
+            self.query(p, 'battle actions')
+            self.drive(p, 'scene ' + event)
+            if event == 'stale':
+                time.sleep(.8)
+            self.query(p, 'battle actions', False)
+            if event in ('start', 'invalid'):
+                self.query(p, 'battle actors', False)
+
+    def test_network_observer_fixture(self):
+        p, _ = self.server('solo')
+        self.drive(p, 'scene network')
+        r = self.query(p, 'snapshot')
+        b = r['state']['battle']
+        self.assertTrue(b['lockstep'] and b['control_checked'] and b['barrier_open'])
+        self.assertEqual((b['turn'], b['agreements'], b['queue_depth']), (2, 3, 2))
+        self.assertEqual((b['battle_id'], b['rng_hash'], b['state_hash']),
+                         tuple(f'{n:016x}' for n in (11, 15, 12)))
+        self.assertEqual(b['actions'], dict(sent=4, applied=7, pending=1, outstanding=False))
+        self.assertEqual((b['input']['owner'], b['input']['local_poll']), ('guest', False))
+        self.assertEqual(r['data']['actors'][0]['passives']['count'], 2)
+        self.assertEqual(r['data']['actors'][1]['owner'], 'host')
+        self.drive(p, 'scene unmeasured')
+        r = self.query(p, 'battle actors')
+        self.assertFalse(r['state']['battle']['membership_read'])
+        self.assertFalse(r['state']['battle']['waiting_input'])
+        self.assertIsNone(r['data'][0]['present'])
+        self.assertNotIn('hp', r['data'][0])
+        self.drive(p, 'scene halted')
+        b = self.query(p, 'battle status')['state']['battle']
+        self.assertTrue(b['halted'])
+        self.assertEqual(b['desyncs'], 1)
+        self.assertFalse(b['waiting_input'])
+        self.drive(p, 'scene newnode')
+        self.query(p, 'battle actors', False)
+
     def ready_pair(self, profile):
         h, port = self.server(profile)
         g, _ = self.server(profile, port)

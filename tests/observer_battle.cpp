@@ -1,0 +1,146 @@
+// Synthetic objects for the diagnostic callbacks. Nothing is mapped from a
+// game, a profile or a save. The publisher and reader are the production code.
+#include <cstddef>
+#include <cstring>
+#include <string>
+#include "mgmp_addresses.h"
+#include "mgmp_ability.h"
+#include "mgmp_turnaction.h"
+#include "mgmp_inspect_battle.h"
+
+namespace fixture {
+using namespace mgmp;
+using namespace mgmp::inspect;
+void scene(const char*,bool,bool);
+namespace {
+template<size_t N>
+struct Storage {
+    uint64_t gen=1;
+    uint8_t data[N]{};
+    template<class T>
+    void put(size_t off,T value) {
+        if (off+sizeof(T)>N) std::abort();
+        std::memcpy(data+off,&value,sizeof(T));
+    }
+};
+struct Board {
+    Storage<0x100> tc,component,sub,list,brain,tile,ability,definition;
+    Storage<0x2000> holder,cat;
+    Storage<0x500> actor,other;
+    void* keys[2]{};
+    void* spells[2]{};
+    bool poll=false,remote=false;
+    Link link{};
+    Boundary boundary{};
+    void init() {
+        keys[0]=actor.data;
+        keys[1]=other.data;
+        tc.put(kTC_Scene,component.data);
+        tc.put(kTC_QueueCount,3u);
+        component.put(kScene_Sub,sub.data);
+        sub.put(kSub_Holder,holder.data);
+        holder.put(kHolder_List,list.data);
+        list.put(kList_Count,2u);
+        list.put(kList_Data,keys);
+        brain.put(kBrain_Character,actor.data);
+        actor.put(kChar_Brain,brain.data);
+        actor.put(kChar_TObj,tile.data);
+        actor.put(kChar_HP,7);
+        actor.put(kChar_MaxHP,10);
+        actor.put(kChar_Shield,1);
+        actor.put(kChar_DivineShield,2);
+        actor.put(kChar_Facing,-1);
+        actor.put(kChar_CatData,cat.data);
+        cat.put(kCatData_Uid,int64_t(12));
+        tile.put(kTObj_Owner,actor.data);
+        tile.put(kTObj_Tile,3);
+        tile.put(kTObj_Tile+4,4);
+        actor.put(kCharAbilMove,ability.data);
+        actor.put(kCharAbilAttack,ability.data);
+        spells[1]=ability.data;
+        actor.put(kCharSpellData,spells);
+        actor.put(kCharSpellCount,2u);
+        ability.put(kAbilData,definition.data);
+        std::memcpy(definition.data+kAbilDataName,"test",4);
+        definition.put(kAbilDataName+16,uint64_t(4));
+        definition.put(kAbilDataName+24,uint64_t(15));
+        poll=true;
+    }
+};
+Board board;
+} // namespace
+
+void poll_battle_fixture() {
+    if (!board.poll) return;
+    const uint32_t none=TA_None;
+    battle_poll(board.brain.data,&none,board.remote);
+}
+
+bool battle_scene(const std::string& name) {
+    auto& f=board;
+    if (name=="battle" || name=="network" || name=="invalid") {
+        forget_battle();
+        f={};
+        f.init();
+        scene("Battle",false,false);
+        if (name=="invalid") f.list.put(kList_Count,roster_limit+1);
+        if (name=="network") {
+            f.remote=true;
+            auto& l=f.link;
+            l.active=l.snapped=l.controlled=l.barrier_open=true;
+            l.id=11; l.next_turn=3; l.sent=4; l.applied=7; l.agreements=3; l.pending=1;
+            auto& b=f.boundary;
+            b.id=l.id; b.turn=2; b.rng=15; b.state=12; b.queue=2; b.queue_read=true;
+            b.count=2; b.membership=true;
+            auto& a=b.actors[0];
+            a.key=f.actor.data; a.generation=1; a.owner=Control::Guest;
+            a.readable=a.present=a.linked=a.passives_read=true;
+            a.passive_count=2; a.passive_hash=123; a.hp=8; a.max_hp=10; a.x=2; a.y=1;
+            b.actors[1].owner=Control::Host;
+        }
+        battle_boundary(f.tc.data,f.link.active);
+    } else if (name=="reordered") {
+        f.keys[0]=f.other.data;
+        f.keys[1]=f.actor.data;
+        f.actor.put(kChar_HP,5);
+        battle_boundary(f.tc.data,false);
+    } else if (name=="removed") {
+        f.keys[0]=f.other.data;
+        f.list.put(kList_Count,1u);
+        battle_boundary(f.tc.data,false);
+    } else if (name=="reused") {
+        ++f.actor.gen;
+    } else if (name=="halted") {
+        f.link.halted=true;
+        f.link.desyncs=1;
+    } else if (name=="newnode") {
+        ++f.link.id;
+    } else if (name=="stale") {
+        f.poll=false;
+    } else if (name=="applied") {
+        TurnAction a{};
+        a.actor=f.actor.data;
+        a.type=TA_Ability;
+        a.target_x=2;
+        a.target_y=5;
+        f.poll=false;
+        battle_apply(f.tc.data,&a);
+    } else if (name=="frozen") {
+        scene("Battle",true,false);
+    } else if (name=="unmeasured") {
+        f.boundary.membership=false;
+        battle_boundary(f.tc.data,true);
+    } else {
+        f.poll=false;
+        return false;
+    }
+    return true;
+}
+} // namespace fixture
+
+namespace mgmp::inspect {
+Link read_lockstep(Boundary* out) noexcept {
+    if (out) *out=fixture::board.boundary;
+    return fixture::board.link;
+}
+}

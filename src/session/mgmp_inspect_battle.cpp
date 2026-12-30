@@ -1,0 +1,301 @@
+// Observer only. All native reads happen inside the existing simulation
+// callbacks. Frame publication works from bounded copies, never saved objects.
+#include "mgmp_inspect_battle.h"
+#include "mgmp_inspect_json.h"
+#include "mgmp_config.h"
+#include "mgmp_mem.h"
+#include "mgmp_addresses.h"
+#include "mgmp_ability.h"
+#include "mgmp_rtti.h"
+#include "mgmp_turnaction.h"
+#include <windows.h>
+#include <cstdio>
+
+namespace mgmp::inspect {
+namespace {
+constexpr uint64_t max_poll_age=750;
+constexpr unsigned spell_limit=64;
+struct Skill {
+    uint8_t kind=0,index=0;
+    char name[96]{};
+};
+struct Poll {
+    int slot=-1;
+    bool waiting=false,intercepted=false,complete=false;
+    uint64_t tick=0,request=0;
+    int64_t uid=0;
+    uint32_t count=0;
+    Skill skills[3+spell_limit]{};
+};
+struct Apply {
+    int slot=-1;
+    uint32_t type=0,turn=0;
+    int x=0,y=0;
+};
+struct Battle {
+    const void* list=nullptr; // comparison only
+    bool online=false;
+    uint64_t ordinal=0,tick=0,applies=0;
+    Boundary boundary{};
+    Poll poll{};
+    Apply last{};
+};
+Battle sample;
+uint64_t ordinal=0,request=0;
+SRWLOCK gate=SRWLOCK_INIT;
+struct Access {
+    Access() { AcquireSRWLockExclusive(&gate); }
+    ~Access() { ReleaseSRWLockExclusive(&gate); }
+};
+
+bool enabled() noexcept {
+    const auto& c=config();
+    return c.test_copy && c.live_inspect && c.net_native_box;
+}
+template<class T>
+bool read(const void* p,size_t off,T& v) noexcept {
+    return p && mem_read(static_cast<const uint8_t*>(p)+off,&v,sizeof(v));
+}
+bool generation(const void* p,uint64_t& v) noexcept {
+    return p && mem_read(static_cast<const uint8_t*>(p)-sizeof(v),&v,sizeof(v));
+}
+int match(const Boundary& b,const void* actor) noexcept {
+    uint64_t gen=0;
+    if (generation(actor,gen)) for (unsigned i=0;i<b.count;++i)
+        if (b.actors[i].key==actor && b.actors[i].generation==gen) return int(i);
+    return -1; // a summon or unreadable actor cannot inherit a stale slot
+}
+Actor solo_actor(const void* key,uint64_t gen) noexcept {
+    Actor a;
+    a.key=key;
+    a.generation=gen;
+    a.present=true;
+    const void *brain=nullptr,*object=nullptr,*owner=nullptr;
+    if (read(key,kChar_Brain,brain) && brain) {
+        char name[96]{};
+        rtti_class_name(brain,name,sizeof(name));
+        if (strstr(name,"PlayerBrain") || strstr(name,"MountBrain")) a.owner=Control::Solo;
+        else if (*name && *name!='?') a.owner=Control::AI;
+    }
+    uint8_t dead=0;
+    a.readable=read(key,kChar_HP,a.hp) && read(key,kChar_MaxHP,a.max_hp) &&
+               read(key,kChar_Shield,a.shield) && read(key,kChar_DivineShield,a.divine) &&
+               read(key,kChar_Dead,dead) && read(key,kChar_Facing,a.dx) && read(key,kChar_Facing+4,a.dy);
+    a.dead=dead!=0;
+    a.linked=read(key,kChar_TObj,object) && read(object,kTObj_Owner,owner) && owner==key &&
+             read(object,kTObj_Tile,a.x) && read(object,kTObj_Tile+4,a.y);
+    return a;
+}
+
+// Solo has no shared hash or authoritative split. Keep starting slots stable
+// through a reorder, death or summon; never follow a missing actor's pointer.
+bool solo_boundary(Battle& s,const void* tc) noexcept {
+    const void *scene=nullptr,*sub=nullptr,*holder=nullptr,*list=nullptr,*data=nullptr;
+    uint32_t count=0;
+    if (!read(tc,kTC_Scene,scene) || !read(scene,kScene_Sub,sub) ||
+        !read(sub,kSub_Holder,holder) || !read(holder,kHolder_List,list) ||
+        !read(list,kList_Count,count) || !count || count>roster_limit || !read(list,kList_Data,data))
+        return false;
+    const bool fresh=s.online || !s.ordinal || s.list!=list;
+    if (fresh) {
+        s={};
+        s.ordinal=++ordinal;
+        s.list=list;
+        s.boundary.count=count;
+    } else ++s.boundary.turn;
+    auto& b=s.boundary;
+    b.queue_read=read(tc,kTC_QueueCount,b.queue);
+    for (unsigned i=0;i<b.count;++i) b.actors[i].present=false;
+    for (unsigned i=0;i<count;++i) {
+        const void* key=nullptr;
+        uint64_t gen=0;
+        if (!read(data,sizeof(void*)*i,key) || !generation(key,gen)) return false;
+        const int index=fresh?int(i):match(b,key);
+        if (index<0) continue;
+        if (b.actors[index].present) return false;
+        b.actors[index]=solo_actor(key,gen);
+    }
+    b.membership=true;
+    return true;
+}
+void skills(Poll& p,const void* actor) noexcept {
+    const void* cat=nullptr;
+    if (read(actor,kChar_CatData,cat)) read(cat,kCatData_Uid,p.uid);
+    auto add=[&](uint8_t kind,uint8_t index,const void* base,size_t offset) {
+        const void* ptr=nullptr;
+        if (!read(base,offset,ptr)) return false;
+        if (ptr) {
+            auto& skill=p.skills[p.count++];
+            skill.kind=kind;
+            skill.index=index;
+            ability_gon_name(ptr,skill.name,sizeof(skill.name));
+        }
+        return true;
+    };
+    if (!add(SLOT_MOVE,0,actor,kCharAbilMove) || !add(SLOT_ATTACK,0,actor,kCharAbilAttack) ||
+        !add(SLOT_BONUS,0,actor,kCharAbilBonus)) return;
+    uint32_t spells=0;
+    const void* data=nullptr;
+    if (!read(actor,kCharSpellCount,spells) || spells>spell_limit) return;
+    if (spells && !read(actor,kCharSpellData,data)) return;
+    for (uint8_t i=0;i<spells;++i) if (!add(SLOT_SPELL,i,data,i*sizeof(void*))) return;
+    p.complete=true;
+}
+
+Json hex64(uint64_t v) {
+    if (!v) return nullptr;
+    char buf[17]{};
+    std::snprintf(buf,sizeof(buf),"%016llx",static_cast<unsigned long long>(v));
+    return buf;
+}
+const char* owner(Control c) {
+    switch (c) {
+        case Control::AI: return "ai";
+        case Control::Solo: return "solo";
+        case Control::Host: return "host";
+        case Control::Guest: return "guest";
+        default: return "unknown";
+    }
+}
+Json actor_json(const Actor& a,unsigned slot,bool membership) {
+    Json r={{"slot",slot},{"owner",owner(a.owner)},{"present",membership?Json(a.present):Json(nullptr)},
+            {"readable",membership && a.present && a.readable}};
+    if (!membership || !a.present || !a.readable) return r;
+    r["hp"]=a.hp;
+    r["max_hp"]=a.max_hp;
+    r["shield"]=a.shield;
+    r["divine_shield"]=a.divine;
+    r["dead"]=a.dead;
+    r["facing"]={a.dx,a.dy};
+    if (a.linked) r["tile"]={a.x,a.y};
+    else r["tile"]=nullptr;
+    if (a.passives_read) {
+        r["passives"]={{"count",a.passive_count},{"hash",hex64(a.passive_hash)}};
+    }
+    return r;
+}
+} // namespace
+
+void forget_battle() noexcept {
+    Access lock;
+    if (sample.ordinal) sample={};
+}
+
+void battle_boundary(const void* tc,bool online) noexcept {
+    if (!enabled()) return;
+    Boundary b{};
+    Link link{};
+    if (online) link=read_lockstep(&b);
+    Access lock;
+    if (online) {
+        if (!link.active || !b.count || !b.id || b.turn+1!=link.next_turn) {sample={};return;}
+        if (!sample.online || b.id!=sample.boundary.id || !b.turn) {
+            sample={};
+            sample.ordinal=++ordinal;
+        }
+        sample.online=true;
+        sample.boundary=b;
+    } else if (!solo_boundary(sample,tc)) {sample={};return;}
+    sample.tick=GetTickCount64();
+    sample.poll={};
+}
+
+void battle_poll(const void* brain,const void* result,bool intercepted) noexcept {
+    if (!enabled()) return;
+    const void* actor=nullptr;
+    uint32_t type=0;
+    const bool waiting=read(brain,kBrain_Character,actor) && read(result,0,type) && type==TA_None;
+    Access lock;
+    auto& p=sample.poll;
+    if (!sample.ordinal || !waiting) {p={};return;}
+    const int slot=match(sample.boundary,actor);
+    const auto now=GetTickCount64();
+    if (slot<0 || !sample.boundary.membership || !sample.boundary.actors[slot].present) {p={};return;}
+    const bool same=p.waiting && p.slot==slot && p.intercepted==intercepted && now-p.tick<=max_poll_age;
+    if (!same) {
+        p={};
+        p.slot=slot;
+        p.request=++request;
+        p.waiting=true;
+        p.intercepted=intercepted;
+        skills(p,actor);
+    }
+    p.tick=now;
+    if (!sample.online) sample.boundary.actors[slot].owner=Control::Solo;
+}
+
+void battle_apply(const void* tc,const void* action) noexcept {
+    if (!enabled()) return;
+    TurnAction ta{};
+    if (!read(action,0,ta) || (ta.type!=TA_Ability && ta.type!=TA_EndTurn)) return;
+    Access lock;
+    if (!sample.ordinal) return;
+    const auto* actor=ta.actor?ta.actor:current_actor(tc);
+    sample.poll={};
+    ++sample.applies;
+    sample.last={match(sample.boundary,actor),ta.type,sample.boundary.turn,
+                 ta.type==TA_Ability?ta.target_x:0,ta.type==TA_Ability?ta.target_y:0};
+}
+
+Json battle_snapshot(bool in_battle,bool can_play,uint64_t now) {
+    if (!in_battle) {
+        forget_battle();
+        return {{"observed",false},{"reason","outside_battle"}};
+    }
+    Battle s;
+    {Access lock;s=sample;}
+    const auto link=read_lockstep();
+    Json out={{"observed",false},{"lockstep",link.active},{"halted",link.halted},
+              {"diverged",link.diverged},{"waiting_input",false}};
+    if (link.active) {
+        out["actions"]={{"sent",link.sent},{"applied",link.applied},{"pending",link.pending},
+                        {"outstanding",link.outstanding}};
+        out["desyncs"]=link.desyncs;
+        out["agreements"]=link.agreements;
+        out["control_checked"]=link.controlled;
+        out["barrier_open"]=link.barrier_open;
+    }
+    const auto& b=s.boundary;
+    if (!s.ordinal || s.online!=link.active ||
+        (s.online && (!link.snapped || link.id!=b.id || link.next_turn!=b.turn+1))) {
+        out["reason"]="no_current_boundary";
+        return out;
+    }
+    out["observed"]=true;
+    out["ordinal"]=s.ordinal;
+    out["battle_id"]=hex64(b.id);
+    out["turn"]=b.turn;
+    out["boundary_ms"]=s.tick;
+    out["membership_read"]=b.membership;
+    out["rng_hash"]=hex64(b.rng);
+    out["state_hash"]=hex64(b.state);
+    out["queue_depth"]=b.queue_read?Json(b.queue):Json(nullptr);
+    out["native_applies"]=s.applies;
+    if (s.applies) {
+        const auto& a=s.last;
+        out["last_apply"]={{"turn",a.turn},{"actor",a.slot<0?Json(nullptr):Json(a.slot)},
+                           {"kind",a.type==TA_Ability?"ability":"endturn"}};
+        if (a.type==TA_Ability) out["last_apply"]["target"]={a.x,a.y};
+    }
+    auto& rows=out["actors"]=Json::array();
+    for (unsigned i=0;i<b.count;++i) rows.push_back(actor_json(b.actors[i],i,b.membership));
+    const auto& p=s.poll;
+    out["input"]=nullptr;
+    if (can_play && !link.halted && !link.diverged && p.waiting && now>=p.tick &&
+        now-p.tick<=max_poll_age && (!s.online || (link.controlled && link.barrier_open))) {
+        const auto& a=b.actors[p.slot];
+        auto& input=out["input"];
+        out["waiting_input"]=true;
+        input={{"actor",p.slot},{"owner",owner(a.owner)},{"local_poll",!p.intercepted},
+               {"request",p.request},{"poll_ms",p.tick},{"slots_read",p.complete},
+               {"slots",Json::array()},{"legal_targets",nullptr}};
+        if (p.uid>0) input["cat_id"]=std::to_string(p.uid);
+        constexpr const char* labels[]={"","move","attack","bonus","spell"};
+        for (unsigned i=0;i<p.count;++i) {
+            const auto& k=p.skills[i];
+            input["slots"].push_back({{"kind",labels[k.kind]},{"index",k.index},{"name",k.name}});
+        }
+    }
+    return out;
+}
+} // namespace mgmp::inspect

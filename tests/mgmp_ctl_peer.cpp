@@ -28,6 +28,10 @@ uint64_t local_account();
 void live_open();
 void live_close();
 void scene(const char*,bool,bool);
+#ifdef MGMP_OBSERVER_FIXTURE
+bool battle_scene(const std::string&);
+void poll_battle_fixture();
+#endif
 }
 
 namespace mgmp {
@@ -136,6 +140,7 @@ struct Sim {
         }
         if (in_classes && route_view().phase==RoutePhase::Agreed) agreed=route_view();
 #ifdef MGMP_OBSERVER_FIXTURE
+        poll_battle_fixture();
         inspect::tick();
 #endif
     }
@@ -227,6 +232,7 @@ struct Sim {
 
     const char* execute(const Words& w,Json& out,bool check_only) {
 #ifdef MGMP_OBSERVER_FIXTURE
+        if (w.size()==2 && w[0]=="scene" && battle_scene(w[1])) return nullptr;
         if (w==Words{"scene","act"}) {scene("ActSelection",false,false);return nullptr;}
         if (w==Words{"scene","suspended"}) {scene("ActSelection",true,false);return nullptr;}
         if (w==Words{"scene","start"}) {

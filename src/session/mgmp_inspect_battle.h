@@ -1,0 +1,37 @@
+#pragma once
+// Diagnostic-only copies. No hooks installed here. Native addresses are
+// opaque equality keys inside the process, never part of a JSON response.
+#include <cstdint>
+
+namespace mgmp::inspect {
+constexpr unsigned roster_limit=254;
+enum class Control { Unknown, AI, Solo, Host, Guest };
+struct Actor {
+    const void* key=nullptr;
+    uint64_t generation=0;
+    Control owner=Control::Unknown;
+    bool present=false,readable=false,linked=false,dead=false,passives_read=false;
+    int hp=0,max_hp=0,shield=0,divine=0,x=0,y=0,dx=0,dy=0;
+    unsigned passive_count=0;
+    uint64_t passive_hash=0;
+};
+struct Boundary {
+    uint64_t id=0,rng=0,state=0;
+    uint32_t turn=0,queue=0,count=0;
+    bool membership=false,queue_read=false;
+    Actor actors[roster_limit]{};
+};
+struct Link {
+    uint64_t id=0;
+    uint32_t next_turn=0,sent=0,applied=0,pending=0,desyncs=0,agreements=0;
+    bool active=false,snapped=false,halted=false,diverged=false,controlled=false;
+    bool barrier_open=false,outstanding=false;
+};
+// Only the NextTurn callback requests the large copy. Frame queries
+// request counters only and never dereference a stored actor key.
+Link read_lockstep(Boundary* out=nullptr) noexcept;
+void battle_boundary(const void* turn_control,bool online) noexcept;
+void battle_poll(const void* brain,const void* result,bool intercepted) noexcept;
+void battle_apply(const void* turn_control,const void* action) noexcept;
+void forget_battle() noexcept;
+} // namespace mgmp::inspect

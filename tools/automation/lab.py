@@ -267,6 +267,9 @@ class Lab:
                                          for row in s["scenes"]):
                 check(len(list(folder.glob("mgmp_trace_*.log"))) == 1, "missing_trace")
                 self.mark(role + "_menu_and_trace")
+                check(s.get("battle") == {"observed": False, "reason": "outside_battle"},
+                      "unexpected_menu_battle_state", "FAIL")
+                self.mark(role + "_outside_battle")
                 return
             time.sleep(.25)
         raise Stop(role + "_menu_timeout", "INCONCLUSIVE")

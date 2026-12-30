@@ -84,7 +84,11 @@ Json observe(unsigned pid,const std::string& line) {
     const bool list=words==Words{"cats","list"};
     const bool party=words==Words{"party","inspect"};
     const bool snapshot=words==Words{"snapshot"};
-    if (!one && !list && !party && !snapshot && words!=Words{"status"} && words!=Words{"route","status"})
+    const bool battle=words==Words{"battle","status"};
+    const bool actors=words==Words{"battle","actors"};
+    const bool actions=words==Words{"battle","actions"};
+    if (!one && !list && !party && !snapshot && !battle && !actors && !actions &&
+        words!=Words{"status"} && words!=Words{"game","status"} && words!=Words{"route","status"})
         throw std::invalid_argument("read-only mode, use help for supported queries");
     auto s=receive(pid?pid:discover());
     Json result={{"ok",true}};
@@ -97,6 +101,25 @@ Json observe(unsigned pid,const std::string& line) {
         }
     }
     if (party) result["data"]=s.at("party");
+    if ((battle || actors || actions) && !s.contains("battle"))
+        throw std::runtime_error("battle observation unavailable on this build");
+    if (actors || actions) {
+        auto& b=s.at("battle");
+        if (!b.value("observed",false)) throw std::runtime_error("no current battle boundary");
+        if (actions && !b.value("waiting_input",false))
+            throw std::runtime_error("no fresh player input poll");
+        result["data"]=std::move(b.at(actors?"actors":"input"));
+    }
+    if (s.contains("battle") && !snapshot) {
+        auto& b=s.at("battle");
+        b.erase("actors");
+        if (actions) b.erase("input");
+        else if (b.contains("input") && b["input"].is_object()) b["input"].erase("slots");
+    }
+    if (snapshot && s.contains("battle") && s["battle"].contains("actors")) {
+        result["data"]["actors"]=std::move(s["battle"].at("actors"));
+        s["battle"].erase("actors");
+    }
     if (snapshot) {
         // A missing home is distinct from an observed empty home. Keep both
         // views from the same frame even during a native scene transition.
