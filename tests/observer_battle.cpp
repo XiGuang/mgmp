@@ -7,6 +7,7 @@
 #include "mgmp_ability.h"
 #include "mgmp_turnaction.h"
 #include "mgmp_inspect_battle.h"
+#include "mgmp_inspect.h"
 
 namespace fixture {
 using namespace mgmp;
@@ -68,9 +69,29 @@ struct Board {
     }
 };
 Board board;
+struct Route {
+    Storage<0x180> screen,marker,nodes[3];
+    void* pointers[3]{};
+    bool tick=false;
+    void start() {
+        screen.put(kMap_NodeCount,3u);
+        screen.put(kMap_NodeData,pointers);
+        screen.put(kMap_Marker,marker.data);
+        for (unsigned i=0;i<3;++i) {
+            pointers[i]=nodes[i].data;
+            nodes[i].put(kNode_Type,i==0?2u:i==1?5u:12u);
+            for (unsigned j=0;j<4;++j) nodes[i].put(kNode_Seed+j*8,uint64_t(11+i*4+j));
+        }
+        marker.put(kMarker_AtNode,pointers[0]);
+        marker.put(kMarker_Selected,pointers[1]);
+        tick=true;
+    }
+};
+Route route;
 } // namespace
 
 void poll_battle_fixture() {
+    if (route.tick) map_updated(route.screen.data);
     if (!board.poll) return;
     const uint32_t none=TA_None;
     battle_poll(board.brain.data,&none,board.remote);
@@ -78,6 +99,26 @@ void poll_battle_fixture() {
 
 bool battle_scene(const std::string& name) {
     auto& f=board;
+    if (name=="map" || name=="seed" || name=="wrongmarker" || name=="manynodes" ||
+        name=="stationary" || name=="different") {
+        f.poll=false;
+        route.start();
+        if (name=="stationary" || name=="different")
+            route.marker.put(kMarker_Selected,static_cast<void*>(nullptr));
+        if (name=="different") route.nodes[1].put(kNode_Seed+24,uint64_t(93));
+        if (name=="seed") route.nodes[1].put(kNode_Seed+24,uint64_t(91));
+        if (name=="wrongmarker") route.marker.put(kMarker_AtNode,route.marker.data);
+        if (name=="manynodes") route.screen.put(kMap_NodeCount,10000u);
+        scene("Map",false,false);
+        return true;
+    }
+    route.tick=false;
+    if (name=="mapstale") return true;
+    if (name=="entry") {
+        map_updated(route.screen.data,route.nodes[1].data);
+        scene("Battle",false,false);
+        return true;
+    }
     if (name=="battle" || name=="network" || name=="invalid") {
         forget_battle();
         f={};

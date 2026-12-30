@@ -29,6 +29,24 @@ class LabTests(unittest.TestCase):
         guest["net"]["own_cats"] = False
         self.assertTrue(host["net"]["own_cats"])
 
+    def test_menu_overlays_and_private_scene_names(self):
+        history = []
+        scenes = [{"name": n, "suspended": n == "Tutorial"}
+                  for n in ("MainMenu", "PauseMenu", "Tutorial", "private")]
+        s = dict(scene="PauseMenu", switching=False, scenes=scenes)
+        self.assertFalse(lab.startup(history, s))
+        self.assertFalse(lab.startup(history, dict(s, scene="MainMenu")))
+        self.assertEqual(history, [["MainMenu", "Tutorial_suspended", "PauseMenu"]])
+        scenes[1]["suspended"] = True
+        s["scene"] = "MainMenu"
+        self.assertTrue(lab.startup(history, s))
+        self.assertFalse(lab.startup(history, dict(s, switching=True)))
+        for i in range(50):
+            scenes[0]["suspended"] = bool(i % 2)
+            self.assertEqual(lab.startup(history, s), not i % 2)
+        self.assertEqual(len(history), 32)
+        self.assertNotIn("private", json.dumps(history))
+
     def test_positive_preflight_only(self):
         good = b"LAB     12345678\nVERIFIED   4 files"
         lab.verify_preflight(0, good)

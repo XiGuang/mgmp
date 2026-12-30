@@ -142,6 +142,38 @@ class LiveReader(unittest.TestCase):
         self.assertEqual([r['id'] for r in rows], [1, 2, 3])
         self.assertEqual(len({r['state']['tick_ms'] for r in rows}), 3)
 
+    def test_map_observations(self):
+        p, _ = self.server('solo')
+        self.query(p, 'map inspect', False)
+        self.drive(p, 'scene map')
+        r = self.query(p, 'map inspect')
+        m = r['state']['map']
+        self.assertEqual((m['at'], m['selected'], m['next'], m['count']), (0, 1, None, 3))
+        self.assertTrue(m['marker_read'])
+        self.assertIsNone(m['reachable'])
+        self.assertEqual([n['type'] for n in r['data']], [2, 5, 12])
+        self.assertEqual([n['index'] for n in r['data'] if n['combat']], [1])
+        self.assertNotIn('seed', json.dumps(r))
+        self.drive(p, 'scene seed')
+        s = self.query(p, 'snapshot')
+        self.assertEqual(s['data']['nodes'], r['data'])
+        self.assertNotEqual(s['state']['map']['fingerprint'], m['fingerprint'])
+        self.drive(p, 'scene entry')
+        s = self.query(p, 'status')['state']
+        self.assertEqual(s['scene'], 'Battle')
+        self.assertFalse(s['map']['observed'])
+        self.assertEqual(s['map']['last_entry_request']['index'], 1)
+        self.query(p, 'map inspect', False)
+        self.drive(p, 'scene wrongmarker')
+        m = self.query(p, 'map inspect')['state']['map']
+        self.assertFalse(m['marker_read'])
+        self.assertIsNone(m['at'])
+        self.drive(p, 'scene mapstale')
+        time.sleep(.27)
+        self.query(p, 'map inspect', False)
+        self.drive(p, 'scene manynodes')
+        self.query(p, 'map inspect', False)
+
     def test_battle_boundary_input_and_apply(self):
         p, _ = self.server('solo')
         outside = self.query(p, 'game status')['state']['battle']
@@ -283,6 +315,16 @@ class LiveReader(unittest.TestCase):
             self.check_report('pair', *files, fixture=False, ok=False)
             self.check_report('pair', files[0], files[0], ok=False)
             files[1].write_text(json.dumps(dict(reports[1], receipt='0'*64)))
+            self.assertIn('mismatch', self.check_report('pair', *files, ok=False)['error'])
+            for path, p in zip(files, (h, g)):
+                self.drive(p, 'scene stationary')
+                r = self.check_report('shared-map', '--pid', p.pid)
+                self.assertEqual((r['node_index'], r['node_count'], r['node_type']), (0, 3, 2))
+                self.assertNotIn('fingerprint', r)
+                path.write_text(json.dumps(r))
+            self.assertEqual(self.check_report('pair', *files)['verified'], 'shared-map')
+            self.drive(g, 'scene different')
+            files[1].write_text(json.dumps(self.check_report('shared-map', '--pid', g.pid)))
             self.assertIn('mismatch', self.check_report('pair', *files, ok=False)['error'])
 
 

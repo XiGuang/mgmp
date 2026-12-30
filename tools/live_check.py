@@ -11,7 +11,7 @@ SCENES = ("MainMenu", "SaveSelectionScreen", "House", "ClassChooser",
           "StorageItems", "ActSelection", "Map", "PauseMenu")
 ROLES = ("host", "guest")
 ACTS = ("alley", "desert", "lab")
-GOALS = ("menu", "home", "boxed", "act", "map", "joint")
+GOALS = ("menu", "home", "boxed", "act", "map", "joint", "shared-map")
 STAGES = ("off", "picking", "locked", "staging", "house", "home", "route", "prep",
           "loading", "adventure", "prepared", "confirming", "review", "applied", "aborted")
 
@@ -60,18 +60,43 @@ def joint(state, party):
     return dict(role=state["role"], chapter=act, receipt=digest)
 
 
+def shared_map(state, data):
+    """Only stationary, fresh, complete map ticks can substantiate a common node."""
+    m = state.get("map", {})
+    if (state.get("scene") != "Map" or m.get("observed") is not True
+            or m.get("marker_read") is not True or m.get("at") is None
+            or m["next"] is not None or m["selected"] is not None):
+        return None
+    count, at = m["count"], m["at"]
+    if (type(count) is not int or not 1 <= count <= 512 or type(at) is not int or not 0 <= at < count
+            or not re.fullmatch("[0-9a-f]{16}", m["fingerprint"]) or int(m["fingerprint"], 16) == 0
+            or type(m["sample_ms"]) is not int or not 0 <= state["tick_ms"]-m["sample_ms"] < 250
+            or len(data["nodes"]) != count):
+        raise Failure("invalid map observation")
+    types = []
+    for i, node in enumerate(data["nodes"]):
+        if (type(node["index"]) is not int or node["index"] != i or type(node["type"]) is not int
+                or not 0 <= node["type"] < 2**32 or node["combat"] is not (5 <= node["type"] <= 8)):
+            raise Failure("invalid map nodes")
+        types.append(node["type"])
+    result = joint(state, data["party"])
+    evidence = [result["receipt"], m["fingerprint"], at, types]
+    result["receipt"] = hashlib.sha256(json.dumps(evidence).encode()).hexdigest()
+    return dict(result, node_count=count, node_index=at, node_type=types[at])
+
+
 def compare(files, source):
     reports = [json.loads(path.read_text(encoding="utf-8-sig")) for path in files]
     for r in reports:
-        if (r["ok"] is not True or r["goal"] != "joint" or r["source"] != source
+        if (r["ok"] is not True or r["goal"] not in ("joint", "shared-map") or r["source"] != source
                 or r["chapter"] not in ACTS or not re.fullmatch("[0-9a-f]{64}", r["receipt"])):
             raise Failure("expected two successful joint reports")
     a, b = reports
     if {a["role"], b["role"]} != set(ROLES):
         raise Failure("expected one host and one guest")
-    if a["receipt"] != b["receipt"] or a["chapter"] != b["chapter"]:
+    if a["goal"] != b["goal"] or a["receipt"] != b["receipt"] or a["chapter"] != b["chapter"]:
         raise Failure("joint evidence mismatch")
-    return dict(chapter=a["chapter"])
+    return dict(chapter=a["chapter"], verified=a["goal"])
 
 
 class Timeline:
@@ -80,6 +105,7 @@ class Timeline:
         self.first = self.previous = self.sequence = None
         self.last_view = None
         self.home = self.party = None
+        self.map_candidate = None
 
     def sample(self, state, data):
         now = state["tick_ms"]
@@ -130,6 +156,8 @@ class Timeline:
         self.last_view, self.home, self.party = view, cats, party
         if state["stage"] == "aborted":
             raise Failure("session aborted")
+        if state["switching"] or state["stage"] != "adventure" or "Map" not in active:
+            self.map_candidate = None
         if state["switching"]:
             return False
         goal = self.report["goal"]
@@ -146,6 +174,13 @@ class Timeline:
         if goal == "joint" and state["stage"] == "adventure" and "Map" in active:
             self.report.update(joint(state, party))
             return True
+        if goal == "shared-map" and state["stage"] == "adventure" and "Map" in active:
+            candidate = shared_map(state, data)
+            if candidate and self.map_candidate and self.map_candidate[0] == candidate:
+                if state["map"]["sample_ms"] > self.map_candidate[1]:
+                    self.report.update(candidate)
+                    return True
+            self.map_candidate = (candidate, state["map"]["sample_ms"]) if candidate else None
         return False
 
 

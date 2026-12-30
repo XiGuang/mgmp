@@ -607,6 +607,7 @@ void __fastcall h_EnterNode(void* self, void* node) {
     if (expedition::native_waiting() || !follow_on_enter_node(self, node, &sent)) return;
 #ifdef MGMP_LIVE_INSPECT
     inspect::forget_battle();
+    inspect::map_updated(self,node);
 #endif
     o_EnterNode(self, node);
 }
@@ -622,9 +623,13 @@ void __fastcall h_MapUpdate(void* self) {
     if (void* node = follow_map_update(self)) {
 #ifdef MGMP_LIVE_INSPECT
         inspect::forget_battle();
+        inspect::map_updated(self,node);
 #endif
         o_EnterNode(self, node);
     }
+#ifdef MGMP_LIVE_INSPECT
+    else inspect::map_updated(self);
+#endif
 }
 
 // --- the decision screens --------------------------------------------------

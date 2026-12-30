@@ -5,7 +5,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from live_check import Failure, Timeline, joint
+from live_check import Failure, Timeline, joint, shared_map
 
 
 def scene(name, suspended=False):
@@ -66,6 +66,32 @@ class TimelineTests(unittest.TestCase):
 
 
 class JointTests(unittest.TestCase):
+    def test_stationary_map_needs_two_updates_and_valid_nodes(self):
+        report = dict(goal="shared-map", starts=0, act="unobserved", events=[])
+        sample = Timeline(report).sample
+        m = dict(at=0, count=1, next=None, selected=None, sample_ms=10, observed=True,
+                 marker_read=True, fingerprint="0123456789abcdef")
+        state = dict(frame(10, scene("Map")), scene="Map", stage="adventure", map=m, role="guest",
+                     connected=True, run="1", launch_hash="2", actual="alley.gon", peer_chapter="alley.gon",
+                     route=dict(phase="agreed", act="alley", preference="normal", round=1))
+        data = dict(nodes=[dict(index=0, type=2, combat=False)],
+                    party=[dict(identity=n, source="verified_launch", owner="host" if n<3 else "guest")
+                           for n in range(1, 5)])
+        for change in (dict(selected=0), dict(next=0), dict(at=None), dict(marker_read=False)):
+            self.assertIsNone(shared_map(dict(state, map=dict(m, **change)), data))
+        for change in (dict(at=1), dict(sample_ms=11), dict(fingerprint="x"), dict(count=0)):
+            with self.assertRaises(Failure):
+                shared_map(dict(state, map=dict(m, **change)), data)
+        for change in (dict(index=1), dict(type=5), dict(combat=0)):
+            with self.assertRaises(Failure):
+                shared_map(state, dict(data, nodes=[dict(data['nodes'][0], **change)]))
+        self.assertFalse(sample(state, data))
+        self.assertFalse(sample(dict(state, tick_ms=15), data))
+        self.assertFalse(sample(dict(state, tick_ms=20, switching=True), data))
+        self.assertFalse(sample(dict(state, tick_ms=25, map=dict(m, sample_ms=25)), data))
+        self.assertTrue(sample(dict(state, tick_ms=30, map=dict(m, sample_ms=30)), data))
+        self.assertNotIn(m["fingerprint"], json.dumps(report))
+
     def test_receipt_binds_run_map_agreement_and_ownership(self):
         route = dict(phase="agreed", act="alley", preference="normal", round=1)
         state = dict(role="host", connected=True, route=route, actual="data/maps/alley.gon",

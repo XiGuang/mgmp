@@ -22,6 +22,8 @@ RESULTS = ROOT / "build/test-results"
 BINARIES = ("mgmp_loader.exe", "mgmp_preflight.exe", "mgmp_ctl.exe", "mgmp.dll")
 BUILD = "P57-R1"
 STEAM_BUILD = "25143593"
+BOOT_NAMES = ("MainMenu", "SaveSelectionScreen", "House", "Map", "Battle", "Tutorial",
+              "Cutscene", "PauseMenu")
 
 
 class Stop(Exception):
@@ -176,6 +178,18 @@ def focus(pid):
     return owner.value == pid if owner.value else None
 
 
+def startup(history, state):
+    """Keep only known scene transitions, including suspended tutorial overlays."""
+    current = [(name if row["suspended"] is False else name + "_suspended")
+               for name in BOOT_NAMES for row in state["scenes"] if row["name"] == name]
+    if not history or history[-1] != current:
+        if len(history) == 32:
+            history.pop(1)
+        history.append(current)
+    return (state["scene"] == "MainMenu" and "MainMenu" in current
+            and state["switching"] is False and "PauseMenu" not in current)
+
+
 class Lab:
     def __init__(self, scenario, build, guest_path=False):
         self.bin = build.resolve() / "Release"
@@ -254,6 +268,7 @@ class Lab:
         check(len(found) == 1, role + "_missing_module")
         check(processes_match(all_games, self.clients), "unexpected_process")
         self.mark(role + "_module_and_pid")
+        history = self.report.setdefault("startup", {}).setdefault(role, [])
         until = time.monotonic() + 45
         while time.monotonic() < until:
             try:
@@ -263,8 +278,7 @@ class Lab:
                     raise
                 time.sleep(.25)
                 continue
-            if s["role"] == role and any(row["name"] == "MainMenu" and not row["suspended"]
-                                         for row in s["scenes"]):
+            if startup(history, s) and s["role"] == role:
                 check(len(list(folder.glob("mgmp_trace_*.log"))) == 1, "missing_trace")
                 self.mark(role + "_menu_and_trace")
                 check(s.get("battle") == {"observed": False, "reason": "outside_battle"},

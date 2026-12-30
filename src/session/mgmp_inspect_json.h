@@ -5,6 +5,7 @@
 namespace mgmp::inspect {
 using Json=nlohmann::json;
 Json battle_snapshot(bool in_battle,bool can_play,uint64_t now);
+Json map_snapshot(bool on_map,bool in_node,uint64_t now);
 inline constexpr const char* acts[]={"","alley","desert","lab"};
 inline constexpr const char* levels[]={"normal","hard","crazy","impossible"};
 inline constexpr const char* phases[]={"off","waiting","editing","proposed","accepted","locking","agreed"};

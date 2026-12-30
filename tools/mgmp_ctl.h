@@ -50,6 +50,6 @@ inline constexpr const char* live_help=
     "mgmp_ctl --live [--pid N] [--json] [--batch] [--watch COUNT] [query]\n"
     "Watch 1..2400 samples, 250ms apart. Default query: status.\n"
     "Read-only lab queries: status | game status | snapshot | route status | cats list | cat inspect ID | party inspect | "
-    "battle status | battle actors | battle actions | quit";
+    "map inspect | battle status | battle actors | battle actions | quit";
 Json observe(unsigned pid,const std::string& line);
 }

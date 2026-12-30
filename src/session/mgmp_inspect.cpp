@@ -117,7 +117,7 @@ Json snapshot() {
     const auto& t=trip();
     const auto d=last_departure();
     Json out={{"schema",version},{"build",kBuildLabel},{"pid",GetCurrentProcessId()},
-              {"tick_ms",GetTickCount64()},{"stage",stage_name(t.stage())},
+              {"stage",stage_name(t.stage())},
               {"role",net_role()==NetRole::Host?"host":net_role()==NetRole::Client?"guest":"solo"},
               {"connected",session_ready()},{"switching",savefile_switching()},
               {"scene","unknown"},{"scenes",Json::array()},{"party",Json::array()},
@@ -142,7 +142,7 @@ Json snapshot() {
     bool house=false,battle=false;
     for (const auto& a:attached) if (a.name=="Battle") battle=true;
     for (const char* name:{"PauseMenu","Inventory","ActSelection","StorageItems","ClassChooser",
-                           "WorldEvent","Shop","NPCOffice","Battle","Map","House",
+                           "WorldEvent","Shop","NPCOffice","Battle","Map","House","Cutscene","Tutorial",
                            "SaveSelectionScreen","MainMenu"}) {
         if (std::none_of(attached.begin(),attached.end(),[=](const Scene& s){
             return !s.suspended && s.name==name;
@@ -155,8 +155,11 @@ Json snapshot() {
         residence(out,t.stage()==Stage::Off);
     if (t.stage()!=Stage::Off && session_native_box()) party(out);
     out["battle"]=battle_snapshot(battle,out["scene"]=="Battle" && !savefile_switching(),GetTickCount64());
+    out["map"]=map_snapshot(out["scene"]=="Map" && !savefile_switching(),
+                            battle || out["scene"]=="WorldEvent" || out["scene"]=="Shop",GetTickCount64());
     if (t.id()) out["run"]=std::to_string(t.id());
     if (t.launch_hash()) out["launch_hash"]=std::to_string(t.launch_hash());
+    out["tick_ms"]=GetTickCount64();
     return out;
 }
 
