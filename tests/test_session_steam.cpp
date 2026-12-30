@@ -27,13 +27,20 @@ struct Direction {
 };
 struct Channel {
     Direction into_host, into_guest;
+#ifdef MGMP_LAB_PAIR
+    Direction lab_host,lab_guest;
+    volatile LONG lab_request;
+#endif
     Invite invite;
     volatile LONG invited, requested;
     char code[96];
 };
 Channel* shared=nullptr;
 HANDLE handle=nullptr;
-Direction *incoming, *outgoing;
+Direction *incoming, *outgoing,*reading;
+#ifdef MGMP_LAB_PAIR
+Direction *lab_in,*lab_out;
+#endif
 uint64_t me, partner;
 bool room_mode, is_guest, accepted, declined;
 bool omit_offer, omit_ack, omit_all;
@@ -55,7 +62,7 @@ int offer_count() { return offers; }
 uintptr_t setup_steam(bool guest,bool room,uintptr_t inherited) {
     is_guest=guest;
     room_mode=room;
-    if (guest) handle=reinterpret_cast<HANDLE>(inherited);
+    if (inherited) handle=reinterpret_cast<HANDLE>(inherited);
     else {
         SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES),nullptr,TRUE};
         handle=CreateFileMappingW(INVALID_HANDLE_VALUE,&sa,PAGE_READWRITE,0,sizeof(Channel),nullptr);
@@ -65,6 +72,10 @@ uintptr_t setup_steam(bool guest,bool room,uintptr_t inherited) {
     CHECK(shared);
     incoming=guest?&shared->into_guest:&shared->into_host;
     outgoing=guest?&shared->into_host:&shared->into_guest;
+#ifdef MGMP_LAB_PAIR
+    lab_in=guest?&shared->lab_guest:&shared->lab_host;
+    lab_out=guest?&shared->lab_host:&shared->lab_guest;
+#endif
     me=guest?guest_id:host_id;
     partner=guest?host_id:guest_id;
     return uintptr_t(handle);
@@ -92,6 +103,15 @@ void join_steam_host() {
         session_request_steam(false,steam::invited_by());
     }
 }
+#ifdef MGMP_LAB_PAIR
+void lab_callbacks() {
+    if (!shared || is_guest || !steam_request) return;
+    if (!accepted && InterlockedExchange(&shared->lab_request,0)) {
+        Id id{0,0,partner};
+        steam_request->run(&id);
+    }
+}
+#endif
 void steam_callbacks() {
     if (!shared || !room_mode || is_guest || session_ready()) return;
     if (InterlockedExchange(&shared->requested,0)) {
@@ -161,11 +181,28 @@ API bool SteamAPI_ISteamNetworkingMessages_AcceptSessionWithUser(void*,const Id*
     return true;
 }
 API bool SteamAPI_ISteamNetworkingMessages_CloseChannelWithUser(void*,const Id* v,int channel) {
+#ifdef MGMP_LAB_PAIR
+    if (channel==0x4d58) return v->id==partner;
+#endif
     CHECK(v->id==partner && channel==0x4d47);
     return true;
 }
 API int SteamAPI_ISteamNetworkingMessages_SendMessageToUser(void*,const Id* v,const void* data,
                                                             uint32_t size,int flags,int channel) {
+#ifdef MGMP_LAB_PAIR
+    if (channel==0x4d58) {
+        CHECK(v->id==partner && flags==9);
+        const LONG n=value(lab_out->write);
+        if (n-value(lab_out->read)>=16) return 25;
+        auto& p=lab_out->packets[n%16];
+        CHECK(size && size<=sizeof(p.data));
+        p.size=size;
+        std::memcpy(p.data,data,size);
+        InterlockedIncrement(&lab_out->write);
+        if (is_guest) InterlockedExchange(&shared->lab_request,1);
+        return 1;
+    }
+#endif
     CHECK(v->id==partner && (flags==8 || flags==9) && channel==0x4d47);
     const LONG n=value(outgoing->write);
     if (n-value(outgoing->read)>=16) return 25;
@@ -222,10 +259,16 @@ API int SteamAPI_ISteamNetworkingMessages_SendMessageToUser(void*,const Id* v,co
     return 1;
 }
 API int SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel(void*,int channel,Msg** out,int count) {
-    CHECK(count==1 && channel==0x4d47 && !current.data);
-    const LONG n=value(incoming->read);
-    if (n==value(incoming->write) || (room_mode && !is_guest && !accepted)) return 0;
-    auto& packet=incoming->packets[n%16];
+    CHECK(count==1 && !current.data);
+    reading=incoming;
+#ifdef MGMP_LAB_PAIR
+    if (channel==0x4d58) reading=lab_in;
+    else
+#endif
+    CHECK(channel==0x4d47);
+    const LONG n=value(reading->read);
+    if (n==value(reading->write) || (room_mode && !is_guest && !accepted)) return 0;
+    auto& packet=reading->packets[n%16];
     current={packet.data,int(packet.size),0,{0,0,partner}};
     *out=&current;
     return 1;
@@ -233,5 +276,5 @@ API int SteamAPI_ISteamNetworkingMessages_ReceiveMessagesOnChannel(void*,int cha
 API void SteamAPI_SteamNetworkingMessage_t_Release(Msg* msg) {
     CHECK(msg==&current && current.data);
     current={};
-    InterlockedIncrement(&incoming->read);
+    InterlockedIncrement(&reading->read);
 }

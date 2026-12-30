@@ -96,6 +96,7 @@ struct Config {
     // control build and the isolated link fixture parse these settings.
     bool     live_control = false;
     char     control_key[33]{};
+    uint32_t pair_station = 0; // local PID, only used by explicit paired builds
 };
 
 // dll_dir must be the directory containing mgmp.dll (no trailing slash).

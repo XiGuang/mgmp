@@ -70,6 +70,7 @@ public:
     bool hosting() const {return host_;}
     uint64_t peer() const {return peer_;}
     uint64_t owner() const {return me_;}
+    uint64_t local_deadline() const {return local_.deadline;}
     bool frozen() const {return frozen_;}
     const steam::room::Code& room() const {return room_;}
     void freeze() {
@@ -189,6 +190,13 @@ public:
         if (e.action==Action::Complete || e.action==Action::Poll) {
             if (!station) return;
             if (e.action==Action::Complete) {
+                // The worker may return after the game clock expired this
+                // action. Retain the timeout and drain only its late receipt.
+                if (frozen_ && e.call.valid() && (e.call.id<local_.call.id ||
+                    (local_.result==Result::TimedOut && e.call==local_.call))) {
+                    out.result=Result::Available;
+                    return;
+                }
                 if (!local_.pending() || !local_.forwarded || !(e.call==local_.call) ||
                     !e.size || e.size>rpc::max_response) return;
                 local_.complete(e.text,e.size);

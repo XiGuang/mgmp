@@ -177,6 +177,9 @@ target_link_libraries(mgmp_link_fixture PUBLIC mgmp_expedition ws2_32 bcrypt)
 add_executable(test_expedition_link test_expedition_link.cpp)
 target_link_libraries(test_expedition_link PRIVATE mgmp_link_fixture)
 add_executable(mgmp_ctl ${CMAKE_SOURCE_DIR}/tools/mgmp_ctl.cpp
+    ${CMAKE_SOURCE_DIR}/tools/mgmp_lab_rpc.cpp
+    ${CMAKE_SOURCE_DIR}/tools/mgmp_pair_client.cpp
+    ${CMAKE_SOURCE_DIR}/tools/mgmp_ctl_pair.cpp
     ${CMAKE_SOURCE_DIR}/tools/mgmp_ctl_control.cpp
     ${CMAKE_SOURCE_DIR}/tools/mgmp_ctl_live.cpp mgmp_ctl_peer.cpp)
 target_link_libraries(mgmp_ctl PRIVATE mgmp_link_fixture)
@@ -193,6 +196,11 @@ add_executable(test_ctl_observer test_ctl_observer.cpp mgmp_ctl_peer.cpp observe
     ${CMAKE_SOURCE_DIR}/src/core/mgmp_rtti.cpp)
 target_compile_definitions(test_ctl_observer PRIVATE MGMP_OBSERVER_FIXTURE)
 target_link_libraries(test_ctl_observer PRIVATE mgmp_link_fixture advapi32)
+if(MGMP_LAB_PAIR)
+    target_compile_definitions(mgmp_link_fixture PRIVATE MGMP_LAB_PAIR)
+    target_compile_definitions(test_ctl_observer PRIVATE MGMP_LAB_PAIR)
+    target_sources(test_ctl_observer PRIVATE ${CMAKE_SOURCE_DIR}/src/session/mgmp_pair.cpp)
+endif()
 set(tcp_outcomes box_bonus box_inventory_wait box_event_wait box_busy box_pause_map box_disconnect box_failed box_rng box_timeout box_moved box_unlock
                  box box_solo box_lost_ack box_abort box_mismatch box_change success fail halt drop drop_review drop_draft wrong_turn no_loot slot_changed stage_fail changed_mirror
                  guest_drop host_saved guest_saved slot_panel guest_quit host_quit slow_guest early_return
@@ -310,6 +318,7 @@ if(MGMP_TEST_PYTHON)
     add_test(NAME test_live_check COMMAND "${MGMP_TEST_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test_live_check.py")
     add_executable(test_station_rpc test_station_rpc.cpp
+        ${CMAKE_SOURCE_DIR}/tools/mgmp_pair_client.cpp
         ${CMAKE_SOURCE_DIR}/tools/mgmp_lab_rpc.cpp
         ${CMAKE_SOURCE_DIR}/tools/mgmp_ctl_control.cpp
         ${CMAKE_SOURCE_DIR}/tools/mgmp_ctl_live.cpp)
@@ -322,6 +331,12 @@ if(MGMP_TEST_PYTHON)
         "${CMAKE_CURRENT_SOURCE_DIR}/test_station_rpc.py" "$<TARGET_FILE:mgmp_ctl>"
         "$<TARGET_FILE:test_ctl_observer>" "$<TARGET_FILE:test_station_rpc>")
     set_tests_properties(test_station_rpc PROPERTIES TIMEOUT 45 LABELS tcp)
+    if(MGMP_LAB_PAIR)
+        add_test(NAME test_pair_station COMMAND "${MGMP_TEST_PYTHON}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_pair_station.py" "$<TARGET_FILE:mgmp_ctl>"
+            "$<TARGET_FILE:test_ctl_observer>" "$<TARGET_FILE:test_station_rpc>")
+        set_tests_properties(test_pair_station PROPERTIES TIMEOUT 60)
+    endif()
     add_test(NAME test_ctl_live COMMAND "${MGMP_TEST_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test_ctl_live.py" "$<TARGET_FILE:mgmp_ctl>" "$<TARGET_FILE:test_ctl_observer>")
     set_tests_properties(test_ctl_live PROPERTIES TIMEOUT 60 LABELS tcp)

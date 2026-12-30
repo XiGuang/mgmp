@@ -2,6 +2,9 @@
 // FrameBegin never waits for I/O. Native UI actions are claimed once in their
 // own updated callback, with the original button and save redirect guards.
 #include "mgmp_control.h"
+#ifdef MGMP_LAB_PAIR
+#include "mgmp_pair.h"
+#endif
 #include "mgmp_control_wire.h"
 #include "mgmp_control_box.h"
 #include "mgmp_lab_pipe.h"
@@ -85,6 +88,9 @@ bool departure(Op op,Departure& out,bool prompt=false) {
            box.local().cats[0].key==keys[0] && box.local().cats[1].key==keys[1];
 }
 bool permitted(Op op) {
+#ifdef MGMP_LAB_PAIR
+    if (!pair::writes_allowed()) return false;
+#endif
     if (!enabled() || !redirect_ready() || session_request_pending()) return false;
     if (op==Op::Play || op==Op::LoadLab)
         return solo() && !savefile_local_selected() && page()==(op==Op::Play?Page::Menu:Page::Picker);
@@ -219,6 +225,9 @@ void advance() {
     {Lock lock;r=latest;}
     if (!r.id || r.status) return;
     if (GetTickCount64()>=r.deadline) return finish("timeout","deadline");
+#ifdef MGMP_LAB_PAIR
+    if (!pair::writes_allowed()) return finish("failed","safety_gate");
+#endif
     if (!enabled() || lockstep_halted() || savefile_solo_issue())
         return finish("failed","safety_gate");
     if (!r.dispatched) return;
@@ -313,6 +322,13 @@ struct Server {
     void accept(const Request& q) {
         Result r{q.id,q.deadline,q.op,q.args};
         const auto now=GetTickCount64();
+#ifdef MGMP_LAB_PAIR
+        ULONG caller=0;
+        if (config().pair_station && (!GetNamedPipeClientProcessId(pipe,&caller) || !pair::authorized(caller,q))) {
+            r.finish("refused","invalid_request");
+            return reply(r);
+        }
+#endif
         if (q.schema!=version || q.pid!=GetCurrentProcessId() || !q.id || !allowed(q.op,q.args) || q.reserved ||
             memcmp(q.key,config().control_key,sizeof(q.key))) r.finish("refused","invalid_request");
         else if (q.deadline<=now || q.deadline-now>max_wait_ms) r.finish("timeout","deadline");
@@ -367,6 +383,9 @@ struct Server {
 
 void tick() noexcept {
     if (!enabled()) return;
+#ifdef MGMP_LAB_PAIR
+    pair::tick();
+#endif
     static Server server;
     try { server.poll(); }
     catch (...) {

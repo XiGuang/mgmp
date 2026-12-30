@@ -16,7 +16,7 @@ Json failure(uint64_t id,const char* reason,const char* result="refused");
 class Station {
 public:
     explicit Station(uint32_t pid):pid_(pid) {}
-    Json invoke(const Call&);
+    Json invoke(const Call&,uint64_t deadline=0);
     void sample(const Json& frame);
     void stop() { frozen_=true; }
     bool frozen() const { return frozen_; }
@@ -30,7 +30,7 @@ private:
     lab_digest::History history_;
     Call last_{};
     Json receipt_,last_action_,latest_;
-    Json execute(const Call&);
+    Json execute(const Call&,uint64_t deadline);
     Json roster(const Json&,const Json&);
 };
 } // namespace lab_rpc

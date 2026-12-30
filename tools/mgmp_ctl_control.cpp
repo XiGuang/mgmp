@@ -41,13 +41,14 @@ Op parse(const std::string& name) {
     return {};
 }
 
-Json send(unsigned pid,uint64_t id,Op op,uint32_t wait,const Arguments& args) {
+Json send(unsigned pid,uint64_t id,Op op,uint32_t wait,const Arguments& args,uint64_t deadline) {
     Request q;
     q.op=op;
     q.pid=pid;
     q.id=id;
     q.args=args;
     q.deadline=GetTickCount64()+wait;
+    if (deadline && deadline<q.deadline) q.deadline=deadline;
     Pipe pipe;
     const auto name=endpoint(pid);
     for (;;) {
@@ -90,7 +91,7 @@ Json send(unsigned pid,uint64_t id,Op op,uint32_t wait,const Arguments& args) {
 }
 } // namespace
 
-Json control_request(unsigned pid,const std::string& line) {
+Json control_request(unsigned pid,const std::string& line,uint64_t deadline) {
     if (line.size()>512) return error("request_too_long");
     auto r=Json::parse(line,nullptr,false);
     if (!r.is_object() || !r["id"].is_number_unsigned() || r["id"]==0 || !r["command"].is_string())
@@ -130,7 +131,7 @@ Json control_request(unsigned pid,const std::string& line) {
         wait=value.get<uint32_t>();
     }
     const auto id=r["id"].get<uint64_t>();
-    auto result=send(pid,id,op,wait,args);
+    auto result=send(pid,id,op,wait,args,deadline);
     result["id"]=id;
     result["command"]=r.at("command");
     return result;

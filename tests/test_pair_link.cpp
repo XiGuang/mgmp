@@ -135,6 +135,9 @@ void expiry() {
     EXPECT(l.g.frozen() && !l.g.allows(1,play.kind,b+10051));
     EXPECT(ask(l.h,Action::Remote,a+10291,play).result==Result::TimedOut);
     EXPECT(l.h.frozen());
+    auto ack=ask(l.g,Action::Complete,b+10051,play,true,true);
+    EXPECT(ack.result==Result::Available && ack.frozen && l.g.active());
+    EXPECT(!l.g.allows(1,play.kind,b+10051));
     l.g.advance(b+10050+stale);
     EXPECT(!l.g.active() && !l.g.start(redeem,guest,b+26000));
     Lab k;

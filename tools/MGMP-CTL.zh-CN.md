@@ -245,3 +245,25 @@ ctest --test-dir build_inspect -C Release -R test_ctl_live --output-on-failure
 cmake --build build --config Release --target test_station_rpc test_ctl_observer mgmp_ctl
 ctest --test-dir build -C Release -R '^test_(station_rpc|ctl_live)$' --output-on-failure
 ```
+
+## 配对通道与开发机 CLI
+
+`MGMP_LAB_PAIR` 默认为 OFF，须显式同时启用测试、观察和控制。只有启动了本轮配对工作站、私有副本和停机校验的诊断进程才会建立通道。测试用的 Steam 消息使用单独的通道。普通游戏房间、局域网和公网均无测试命令入口。主机以外的站点不能发起操作。两端的本机密钥都不经网络传输。
+
+```powershell
+cmake -S . -B build_pair -A x64 -DMGMP_BUILD_TESTS=ON -DMGMP_LIVE_INSPECT=ON -DMGMP_LIVE_CONTROL=ON -DMGMP_LAB_PAIR=ON
+cmake --build build_pair --config Release --target mgmp mgmp_ctl test_ctl_observer test_station_rpc test_pair_link
+ctest --test-dir build_pair -C Release -R '^test_(pair_station|pair_link|station_rpc)$' --output-on-failure
+```
+
+在已配对的开发机进程环境中，`$gamePid` 为房主本机的测试游戏 PID。`--status` 只显示配对是否成立和操作是否已被锁定。每端独立编号，`--batch` 在首条失败处退出。外层进程使用本机的 `MGMP_LAB_KEY`，不得把它写入命令行参数、脚本或测试报告。
+
+```powershell
+$cli = '.\build_pair\Release\mgmp_ctl.exe'
+& $cli --pair --pid $gamePid --json --status
+'{"id":1,"command":"game status"}' | & $cli --pair --pid $gamePid --side host --json
+'{"id":1,"command":"game status"}' | & $cli --pair --pid $gamePid --side guest --json
+'{"id":2,"command":"diagnostic summary"}' | & $cli --pair --pid $gamePid --side guest --json
+```
+
+配对邀请限五分钟内使用。检查发送方、本轮两端随机值、消息类型和长度、命令顺序及截止时间。只有本机工作站进程可以领取配对请求。工作站退出、Steam 掉线或会话到期会关闭通道。到达截止时间后，迟到的回执无法将超时改为成功。被拒绝的命令无权重新激活会话。收到超时或回执丢失时，不要换新编号重发操作，先取诊断并核实实际结果。Steam 和游戏仍在运行时，游戏房间中止后可继续诊断。游戏进程退出后保留已收到的证据。

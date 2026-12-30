@@ -177,12 +177,13 @@ Json Station::roster(const Json& s,const Json& d) {
     return rows;
 }
 
-Json Station::execute(const Call& q) {
+Json Station::execute(const Call& q,uint64_t deadline) {
     if (frozen_ && !read(q.kind)) return failure(q.id,"writes_frozen");
     auto result=Json{{"id",q.id},{"ok",true},{"result","success"},{"reason","observed"},
                      {"dispatched",false},{"replayed",false}};
     Json frame;
-    const auto until=GetTickCount64()+q.timeout_ms;
+    auto until=GetTickCount64()+q.timeout_ms;
+    if (deadline && until>deadline) until=deadline;
     try {
         frame=ctl::observe(pid_,"snapshot");
         sample(frame);
@@ -229,7 +230,7 @@ Json Station::execute(const Call& q) {
     auto now=GetTickCount64();
     if (until<now+250) return failure(q.id,"deadline","timeout");
     local["timeout_ms"]=until-now;
-    const auto answer=ctl::control_request(pid_,local.dump());
+    const auto answer=ctl::control_request(pid_,local.dump(),until);
     result["result"]=label(answer,"result",{"success","refused","failed","timeout"});
     result["reason"]=clean_reason(answer);
     for (const auto key:{"ok","dispatched","replayed","confirmation_dispatched"})
@@ -239,7 +240,7 @@ Json Station::execute(const Call& q) {
     return result;
 }
 
-Json Station::invoke(const Call& q) {
+Json Station::invoke(const Call& q,uint64_t deadline) {
     if (!q.valid()) return failure(q.id,"invalid_request");
     if (q==last_) {
         auto r=receipt_;
@@ -248,7 +249,7 @@ Json Station::invoke(const Call& q) {
     }
     if (q.id<=last_.id) return failure(q.id,"stale_or_conflicting_id");
     last_=q;
-    try { receipt_=execute(q); }
+    try { receipt_=execute(q,deadline); }
     catch (...) {receipt_=failure(q.id,"station_error","failed");}
     if (receipt_["result"]=="failed" || receipt_["result"]=="timeout") stop();
     receipt_["frozen"]=frozen_;

@@ -1,6 +1,10 @@
 #include "mgmp_steam.h"
 #include "mgmp_steam_wire.h"
 #include "mgmp_log.h"
+#ifdef MGMP_LAB_PAIR
+#include "mgmp_pair.h"
+#include "mgmp_pair_link.h"
+#endif
 #include <windows.h>
 #include <bcrypt.h>
 #include <atomic>
@@ -683,4 +687,7 @@ const char* flush(const uint8_t* data, size_t length, size_t& consumed) {
     }
     return nullptr;
 }
+#ifdef MGMP_LAB_PAIR
+#include "mgmp_lab_steam.inl"
+#endif
 } // namespace mgmp::steam

@@ -52,6 +52,7 @@ inline constexpr const char* live_help=
     "Read-only lab queries: status | game status | snapshot | route status | cats list | cat inspect ID | party inspect | "
     "prep inspect | map inspect | battle status | battle actors | battle actions | quit";
 Json observe(unsigned pid,const std::string& line);
-Json control_request(unsigned pid,const std::string& line);
+Json control_request(unsigned pid,const std::string& line,uint64_t deadline=0);
+int pair_cli(int argc,char** argv);
 int control_cli(int argc,char** argv);
 }

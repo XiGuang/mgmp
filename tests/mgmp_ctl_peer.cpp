@@ -34,6 +34,9 @@ void scene(const char*,bool,bool);
 bool battle_scene(const std::string&);
 bool prep_scene(const std::string&);
 void poll_battle_fixture();
+#ifdef MGMP_LAB_PAIR
+void lab_callbacks();
+#endif
 void init_box_fixture(const std::string&);
 void tick_box_fixture();
 void prompt_button(void*,const std::string&);
@@ -177,6 +180,14 @@ struct Sim {
     }
     unsigned connect(const std::string& profile,unsigned port) {
 #ifdef MGMP_OBSERVER_FIXTURE
+#ifdef MGMP_LAB_PAIR
+        const bool paired=profile.rfind("control-pair",0)==0;
+        if (paired) {
+            char mapping[32]{};
+            CHECK(GetEnvironmentVariableA("MGMP_FIXTURE_MAPPING",mapping,sizeof mapping)>0);
+            setup_steam(guest,true,std::stoull(mapping));
+        } else
+#endif
         setup_steam(false,false,0); // synthetic account for lab slot resolution only
 #endif
         init_fixtures({});
@@ -196,6 +207,14 @@ struct Sim {
             debug["control_key"]=key;
             debug["desync_halt"]=profile!="control-nohalt";
             disabled_play=profile=="control-disabled";
+#ifdef MGMP_LAB_PAIR
+            if (paired) {
+                char pid[32]{};
+                CHECK(GetEnvironmentVariableA("MGMP_FIXTURE_STATION",pid,sizeof pid)>0);
+                debug["pair_station"]=std::stoul(pid);
+                disabled_play=profile=="control-pair-disabled";
+            }
+#endif
             disabled_depart=profile=="control-no-depart";
             if (profile.rfind("control-prompt",0)==0) popup=profile;
         }
@@ -252,6 +271,9 @@ struct Sim {
         }
         if (in_classes && route_view().phase==RoutePhase::Agreed) agreed=route_view();
 #ifdef MGMP_OBSERVER_FIXTURE
+#ifdef MGMP_LAB_PAIR
+        if (config().pair_station) lab_callbacks();
+#endif
         poll_battle_fixture();
         inspect::tick();
         control_tick();

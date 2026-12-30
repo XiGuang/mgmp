@@ -397,6 +397,14 @@ void config_load(const wchar_t* dll_dir) {
                 s.find_first_not_of('0')!=s.npos) {
                 memcpy(g_cfg.control_key,s.data(),32);
                 g_cfg.live_control=true;
+#ifdef MGMP_LAB_PAIR
+                const auto* station=member(*d,"pair_station");
+                if (station && station->is_number_unsigned() && *station<=UINT32_MAX)
+                    g_cfg.pair_station=station->get<uint32_t>();
+#ifndef MGMP_SESSION_TEST
+                if (!g_cfg.pair_station) g_cfg.live_control=false;
+#endif
+#endif
             }
         }
 #endif
