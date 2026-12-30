@@ -269,6 +269,8 @@ void station(bool hosting=false,bool continuous=false,bool round=false) {
     if (prompt && MessageBoxW(nullptr,message.c_str(),title,MB_YESNO|MB_DEFBUTTON2|MB_SETFOREGROUND)!=IDYES) return;
 #ifdef MGMP_LAB_PAIR
     if (!worker.running()) return;
+    if (worker.active) check(attended::activity()==attended::Activity::Idle,
+                            L"Steam is not idle. No new game was launched.");
 #endif
     check(before==campaigns(),L"Campaign changed before launch.");
     const auto start=now();
@@ -304,7 +306,11 @@ void station(bool hosting=false,bool continuous=false,bool round=false) {
     if (paired.active) {
         trace.open(kit.here);
         local.follow(trace);
-        if (worker.active) local.attach(worker.cycle);
+        if (worker.active) {
+            check(attended::activity()==attended::Activity::Playing,
+                  L"Steam did not confirm this game's active status. Stopping continuous mode.");
+            local.attach(worker.cycle);
+        }
         if (!worker.running()) return;
         paired.start(pid,worker.cycle.generation>1);
         if (worker.active) worker.ready(pid);

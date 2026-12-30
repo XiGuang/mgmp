@@ -186,6 +186,7 @@ class Monitor {
             case 1:text=L"测试中，接受配对端的固定游戏命令";break;
             case 2:text=L"游戏已关闭，正在验证签名更新";break;
             case 3:text=L"正在核对本轮退出结果";break;
+            case 4:text=L"等待 Steam 确认上一轮游戏已退出";break;
         }
         wchar_t label[256]{};
         swprintf_s(label,L"%s   ·   第 %u 轮   ·   测试版 #%u   ·   剩余 %02llu:%02llu\n\n%s",
@@ -274,10 +275,51 @@ bool idle_for_round() {
     } while (Process32NextW(list.h,&e));
     return GetLastError()==ERROR_NO_MORE_FILES;
 }
+// Windows can signal process exit before Steam stops tracking the app.
+// Read local status only. Do not change the client, cloud or registry.
+enum class Activity { Unknown,Busy,Playing,Idle };
+Activity activity() {
+    auto read=[](const wchar_t* name) {
+        DWORD v=2,n=sizeof v;
+        auto error=RegGetValueW(HKEY_CURRENT_USER,LR"(Software\Valve\Steam\Apps\686060)",
+                                name,RRF_RT_REG_DWORD,nullptr,&v,&n);
+        return !error && n==sizeof v && v<=1?v:DWORD(2);
+    };
+    const auto running=read(L"Running"),updating=read(L"Updating");
+    if (running>1 || updating>1 || read(L"Installed")!=1) return Activity::Unknown;
+    if (updating) return Activity::Busy;
+    return running?Activity::Playing:Activity::Idle;
+}
+struct SteamExit {
+    uint64_t idle_since=0;
+    bool ready(Activity state,uint64_t now) {
+        if (state!=Activity::Idle) {
+            idle_since=0;
+            return false;
+        }
+        if (!idle_since || now<idle_since) idle_since=now;
+        return now-idle_since>=2000;
+    }
+};
+bool wait_for_steam(Monitor& view) {
+    view.phase=4;
+    SteamExit app;
+    const auto end=GetTickCount64()+30000;
+    while (view.running()) {
+        auto now=GetTickCount64();
+        if (now>=end) break;
+        const auto state=activity();
+        if (state==Activity::Unknown) break;
+        if (app.ready(state,now)) return view.running() && idle_for_round();
+        Sleep(200);
+    }
+    return false;
+}
 Notice one_round(const fs::path& root,const station_update::Index& receipt,Monitor& view,const Boot& boot) {
     check(station_update::verified(root,receipt) &&
           station_update::local(root,kStationPublicPoint).envelope==receipt.envelope &&
-          idle_for_round() && view.running(),L"Session stopped or verified station changed.");
+          idle_for_round() && activity()==Activity::Idle && view.running(),
+          L"Station changed, session stopped, or Steam is not idle.");
     Handle pipe{mgmp::lab::local_pipe(endpoint_for(GetCurrentProcessId()),sizeof(Boot),sizeof(Notice))};
     check(pipe.h!=INVALID_HANDLE_VALUE,L"Cannot open local station channel.");
     const auto exe=root/L"mgmp_station.exe";
@@ -363,6 +405,10 @@ void supervise(fs::path root,station_update::Index receipt,invitation::Run& init
         game_closed();
         check(campaigns()==original,L"Campaign check failed. Keep all local files.");
         if (!next.value || !view.running()) break;
+        if (!wait_for_steam(view)) {
+            if (!view.running()) break;
+            throw L"Steam did not confirm a clean idle interval. No new game was launched.";
+        }
         boot.access.expected_peer=next.peer;
         boot.previous_clean=1;
         ++boot.generation;
@@ -376,6 +422,13 @@ void supervise(fs::path root,station_update::Index receipt,invitation::Run& init
     SecureZeroMemory(&boot,sizeof boot);
 }
 bool self_test() {
+    SteamExit idle;
+    for (auto state:{Activity::Playing,Activity::Busy,Activity::Unknown}) {
+        if (idle.ready(state,1000) || idle.ready(Activity::Idle,2000) ||
+            idle.ready(Activity::Idle,3999) || idle.ready(state,4000) ||
+            idle.ready(Activity::Idle,7000) || !idle.ready(Activity::Idle,9000) ||
+            idle.ready(Activity::Idle,8000)) return false;
+    }
     const auto h=mgmp::steam::room::kIndividual+317;
     const auto now=GetTickCount64();
     invitation::Run initial;
