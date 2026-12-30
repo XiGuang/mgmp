@@ -1,6 +1,10 @@
 // Lab-only observer. No commands cross into the game. A reader receives
 // one frame on an outbound-only, per-logon pipe and closes its handle.
 #include "mgmp_inspect.h"
+#ifdef MGMP_LAB_PAIR
+#include "mgmp_pair.h"
+#include "mgmp_pair_link.h"
+#endif
 #include "mgmp_inspect_json.h"
 #include "mgmp_inspect_wire.h"
 #include "mgmp_config.h"
@@ -124,6 +128,14 @@ Json snapshot() {
               {"home_source","unavailable"},{"route",vote_json(d.vote)},
               {"last_preview",prep_name(d.last)},{"start_callbacks",d.callbacks},
               {"act_seen",d.saw_act},{"act_active",false}};
+#ifdef MGMP_LAB_PAIR
+    if (config().pair_station) {
+        const auto& p=pair::link();
+        out["pair"]={{"ready",p.ready()},{"hosting",p.hosting()},{"frozen",p.frozen()},
+                     {"offer",p.ready() && !p.hosting() && p.room().token!=0},
+                     {"applicant",pair::applicant()!=0},{"matched",pair::room_matches()}};
+    }
+#endif
 #ifdef MGMP_SESSION_TEST
     out["source"]="fixture";
 #else

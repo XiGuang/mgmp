@@ -5,7 +5,8 @@
 namespace mgmp::rpc {
 enum class Kind : uint32_t {
     Status=1, Cats, Party, Route, Diagnostic, Battle,
-    Play, LoadLab, BoxAdd, BoxRemove, Ready, Propose, Accept
+    Play, LoadLab, BoxAdd, BoxRemove, Ready, Propose, Accept,
+    SteamHost, SteamJoin, SteamApprove
 };
 inline bool read(Kind k) { return k>=Kind::Status && k<=Kind::Battle; }
 inline bool box(Kind k) { return k==Kind::BoxAdd || k==Kind::BoxRemove; }
@@ -22,7 +23,8 @@ struct Call {
             round<UINT32_MAX && (kind!=Kind::Accept || round);
         if (round || act || level) return false;
         if (box(kind)) return cat>0 && cat<=128;
-        return !cat && (read(kind) || kind==Kind::Play || kind==Kind::LoadLab || kind==Kind::Ready);
+        return !cat && (read(kind) || kind==Kind::Play || kind==Kind::LoadLab || kind==Kind::Ready ||
+            kind==Kind::SteamHost || kind==Kind::SteamJoin || kind==Kind::SteamApprove);
     }
     bool operator==(const Call& q) const {
         return id==q.id && kind==q.kind && timeout_ms==q.timeout_ms && cat==q.cat &&

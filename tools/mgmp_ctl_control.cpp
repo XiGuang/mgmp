@@ -29,6 +29,9 @@ Json error(const char* why,const char* result="refused") {
 Op parse(const std::string& name) {
     if (name=="game play") return Op::Play;
     if (name=="game load-lab") return Op::LoadLab;
+    if (name=="session steam-host") return Op::SteamHost;
+    if (name=="session steam-join") return Op::SteamJoin;
+    if (name=="session steam-approve") return Op::SteamApprove;
     if (name=="session host") return Op::Host;
     if (name=="session join") return Op::Join;
     if (name=="session disconnect") return Op::Disconnect;

@@ -267,3 +267,18 @@ $cli = '.\build_pair\Release\mgmp_ctl.exe'
 ```
 
 配对邀请限五分钟内使用。检查发送方、本轮两端随机值、消息类型和长度、命令顺序及截止时间。只有本机工作站进程可以领取配对请求。工作站退出、Steam 掉线或会话到期会关闭通道。到达截止时间后，迟到的回执无法将超时改为成功。被拒绝的命令无权重新激活会话。收到超时或回执丢失时，不要换新编号重发操作，先取诊断并核实实际结果。Steam 和游戏仍在运行时，游戏房间中止后可继续诊断。游戏进程退出后保留已收到的证据。
+
+### 只连接本轮配对的 Steam 房间
+
+两端在独立住宅各装入两只不同的猫后，依次执行以下命令。配对通道只传递本轮房主提供的邀请。CLI 不接受外部房间码、地址、端口、Steam ID 或第三方申请。
+
+| 目标 | 命令 | 成功依据 |
+|---|---|---|
+| 房主 | `session steam-host` | `room_created`，房间已创建且有效 |
+| 客机 | `game status` | `state.pair.offer` 为 true |
+| 客机 | `session steam-join` | `request_delivered`，申请送达，尚未获准 |
+| 房主 | `game status` | `state.pair.applicant` 为 true，只有已配对端申请 |
+| 房主 | `session steam-approve` | `paired_connected`，当前尝试、已配对身份和联机状态均已核对 |
+| 两端 | `party inspect` | 均已连接，`party.four` 为 true，分别有两个房主和客机成员 |
+
+随后双方各自执行 `box ready`，查询路线。若已自动约定，无须再次提案。首次同意不能代替共同地图和战斗同步的核验。

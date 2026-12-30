@@ -287,6 +287,16 @@ class LiveReader(unittest.TestCase):
             r = self.control(p, 5, 'adventure prepare', 'timeout', timeout_ms=400)
             self.assertFalse(r['confirmation_dispatched'])
 
+    def test_unpaired_steam_controls_rejected(self):
+        p, _ = self.server('control')
+        self.pack(p)
+        for n, cmd in enumerate(('session steam-host', 'session steam-join', 'session steam-approve'), 5):
+            r = self.control(p, n, cmd, 'refused', code='not-a-room')
+            self.assertEqual(r['reason'], 'unexpected_field')
+            r = self.control(p, n, cmd, 'refused')
+            self.assertFalse(r['dispatched'])
+            self.assertEqual(r['reason'], 'precondition')
+
     def control_ready_pair(self):
         h, port = self.server('control')
         g, _ = self.server('control', port)

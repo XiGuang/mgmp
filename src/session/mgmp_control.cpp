@@ -4,6 +4,7 @@
 #include "mgmp_control.h"
 #ifdef MGMP_LAB_PAIR
 #include "mgmp_pair.h"
+#include "mgmp_pair_link.h"
 #endif
 #include "mgmp_control_wire.h"
 #include "mgmp_control_box.h"
@@ -40,7 +41,12 @@ bool enabled() noexcept {
 enum class Page { Other, Menu, Picker, Home, Prep, Prompt };
 Page page() {
     if (savefile_switching() || continuity::blocks_input() || continuity::block_gameplay() ||
-        lockstep_halted() || steam::active()) return Page::Other;
+        lockstep_halted()) return Page::Other;
+#ifdef MGMP_LAB_PAIR
+    if (steam::active() && !pair::room_matches()) return Page::Other;
+#else
+    if (steam::active()) return Page::Other;
+#endif
     Page p=Page::Other;
     for (const auto& s:inspect::scenes()) {
         if (!s.controllable) continue;
@@ -95,6 +101,18 @@ bool permitted(Op op) {
     if (op==Op::Play || op==Op::LoadLab)
         return solo() && !savefile_local_selected() && page()==(op==Op::Play?Page::Menu:Page::Picker);
     if (page()!=Page::Home) return false;
+#ifdef MGMP_LAB_PAIR
+    if (steam_op(op)) {
+        const auto& p=pair::link();
+        if (!p.ready() || p.hosting()!=(op!=Op::SteamJoin)) return false;
+        if (op==Op::SteamApprove)
+            return pair::room_matches() && net_role()==NetRole::Host && !steam::peer_id() && !session_ready();
+        uint64_t keys[4]{};
+        size_t n=0;
+        return solo() && !steam::active() && savefile_local_ready() && inspect_solo_home() &&
+            inspect_solo_box(keys,n) && n==2 && keys[0] && keys[1] && keys[0]!=keys[1];
+    }
+#endif
     if (route_op(op)) return session_native_box() && session_ready() && net_peer_count()==2 &&
         expedition::trip().stage()==expedition::Stage::Prep && house_box_home() &&
         !leave_scene_attached("YesNoPrompt");
@@ -189,6 +207,17 @@ const char* route_refusal(Op op,const Arguments& a) {
 void start(Op op,const Arguments& args) {
     Departure d;
     if (!permitted(op) || (depart_op(op) && !departure(op,d))) return finish("refused","precondition");
+#ifdef MGMP_LAB_PAIR
+    std::string code;
+    uint64_t attempt=0;
+    if (op==Op::SteamJoin) {
+        const auto& p=pair::link();
+        if (p.room().host!=p.peer() || (code=steam::room::encode(p.room())).empty())
+            return finish("refused","room_unavailable_for_pair");
+    }
+    if (op==Op::SteamApprove && !(attempt=pair::applicant()))
+        return finish("refused","paired_request_missing");
+#endif
     if (route_op(op)) if (auto why=route_refusal(op,args)) return finish("refused",why);
     {
         Lock lock;
@@ -200,6 +229,11 @@ void start(Op op,const Arguments& args) {
         }
         latest.dispatched=true;
     }
+#ifdef MGMP_LAB_PAIR
+    if (op==Op::SteamHost) session_request_room(nullptr);
+    if (op==Op::SteamJoin) session_request_room(code.c_str());
+    if (op==Op::SteamApprove) session_room_decide(pair::link().peer(),attempt,true);
+#endif
     if (op==Op::Host) session_request_host(config().net_port);
     if (op==Op::Join) session_request_join("127.0.0.1",config().net_port);
     if (op==Op::Disconnect) session_request_disconnect();
@@ -272,6 +306,26 @@ void advance() {
         case Op::LoadLab:
             if (page()==Page::Home && savefile_local_selected() && inspect_solo_home())
                 finish("success","lab_home_observed");
+            break;
+        case Op::SteamHost:
+        case Op::SteamJoin:
+        case Op::SteamApprove:
+#ifdef MGMP_LAB_PAIR
+            if (session_request_pending()) break;
+            if (!pair::room_matches() || !net_active())
+                finish("failed","room_open_failed");
+            else if (r.op==Op::SteamHost && net_role()==NetRole::Host && steam::room_seconds_left())
+                finish("success","room_created");
+            else if (r.op==Op::SteamJoin && net_role()==NetRole::Client && steam::room_request_delivered())
+                finish("success","request_delivered");
+            else if (r.op==Op::SteamApprove) {
+                if (steam::peer_id()!=pair::link().peer()) finish("failed","paired_handshake_failed");
+                else if (session_ready() && net_role()==NetRole::Host && net_peer_count()==2)
+                    finish("success","paired_connected");
+            }
+#else
+            finish("refused","precondition");
+#endif
             break;
         case Op::Host:
         case Op::Join:

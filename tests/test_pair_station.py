@@ -133,6 +133,56 @@ class Paired(unittest.TestCase):
         time.sleep(.08)
         self.assertEqual(self.run_cli(self.g, self.guestkey, ok=False)['reason'], 'link_stopped')
 
+    def test_paired_room_and_departure(self):
+        self.pair()
+        self.request('guest', 1, 'session steam-join', False)
+        self.request('host', 1, 'session steam-host', False, port=27600)
+        for side in ('host', 'guest'):
+            self.request(side, 2, 'game play')
+            self.request(side, 3, 'game load-lab')
+            self.request(side, 4, 'cats list')
+            self.request(side, 5, 'box add', cat=1)
+            self.request(side, 6, 'session steam-host', False)
+            self.request(side, 7, 'box add', cat=2)
+        self.request('guest', 8, 'session steam-host', False)
+        self.request('host', 8, 'session steam-join', False)
+        self.assertEqual(self.request('guest', 9, 'session steam-join', False)['reason'],
+                         'room_unavailable_for_pair')
+        self.assertEqual(self.request('host', 9, 'session steam-host')['reason'], 'room_created')
+        self.assertEqual(self.request('host', 10, 'session steam-approve', False)['reason'],
+                         'paired_request_missing')
+        self.wait_offer()
+        self.assertEqual(self.request('guest', 20, 'session steam-join')['reason'], 'request_delivered')
+        self.assertFalse(self.request('guest', 21, 'game status')['state']['connected'])
+        self.assertTrue(self.request('host', 20, 'game status')['state']['pair']['applicant'])
+        self.assertEqual(self.request('host', 21, 'session steam-approve')['reason'], 'paired_connected')
+        for p, side in ((self.h, 'host'), (self.g, 'guest')):
+            self.wait(p, lambda s: s['stage']=='home' and len(s['remote']['ids'])==2)
+            r = self.request(side, 22, 'party inspect')
+            self.assertTrue(r['party']['four'])
+            self.assertTrue(r['state']['connected'] and r['state']['pair']['matched'])
+            self.assertEqual(r['state']['role'], side)
+            self.request(side, 23, 'session steam-approve', False)
+        self.request('guest', 24, 'box ready')
+        self.request('host', 24, 'box ready')
+        self.wait(self.h, lambda s: s['stage']=='route')
+        vote = self.request('host', 25, 'route status')['route']
+        choice = dict(act='alley', preference='normal')
+        self.request('host', 26, 'route propose', round=vote['round'], **choice)
+        self.wait(self.g, lambda s: s['route']['phase']=='proposed')
+        offered = self.request('guest', 25, 'route status')['route']
+        self.request('guest', 26, 'route accept', round=offered['round'], **choice)
+        for p, side in ((self.h, 'host'), (self.g, 'guest')):
+            self.wait(p, lambda s: s['stage']=='prep')
+            self.assertEqual(self.request(side, 27, 'game status')['state']['scene'], 'ClassChooser')
+
+    def wait_offer(self):
+        for n in range(10,20):
+            if self.request('guest', n, 'game status')['state']['pair']['offer']:
+                return
+            time.sleep(.05)
+        self.fail('room offer missing')
+
     def test_wrong_invitation_and_key(self):
         self.h, _ = self.start('--host')
         self.g, _ = self.start('--wrong')

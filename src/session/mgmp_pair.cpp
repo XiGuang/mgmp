@@ -80,6 +80,9 @@ rpc::Kind request_kind(control::Op op) {
     using control::Op;
     using rpc::Kind;
     switch (op) {
+        case Op::SteamHost:return Kind::SteamHost;
+        case Op::SteamJoin:return Kind::SteamJoin;
+        case Op::SteamApprove:return Kind::SteamApprove;
         case Op::Play:return Kind::Play;
         case Op::LoadLab:return Kind::LoadLab;
         case Op::BoxAdd:return Kind::BoxAdd;
@@ -102,6 +105,16 @@ void tick() noexcept {
     }
 }
 const Link& link() {return bridge;}
+bool room_matches() noexcept {
+    if (!bridge.ready() || !steam::in_room()) return false;
+    return steam::peer_id()==bridge.peer() || (!steam::peer_id() && bridge.hosting());
+}
+uint64_t applicant() noexcept {
+    const auto& applicants=steam::requests();
+    if (!room_matches() || !bridge.hosting() || steam::peer_id() || applicants.size()!=1 ||
+        applicants.front().id!=bridge.peer()) return 0;
+    return applicants.front().epoch;
+}
 bool writes_allowed() noexcept {
     if (!config().pair_station) return true;
     return bridge.ready() && !bridge.frozen();

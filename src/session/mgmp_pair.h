@@ -3,6 +3,8 @@
 namespace mgmp::pair {
 class Link;
 void tick() noexcept;
+bool room_matches() noexcept;
+uint64_t applicant() noexcept;
 bool writes_allowed() noexcept;
 bool authorized(uint32_t caller,const control::Request& request) noexcept;
 const Link& link();

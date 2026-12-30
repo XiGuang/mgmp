@@ -6,7 +6,8 @@
 
 namespace mgmp::control {
 enum class Op : uint32_t {
-    Play=1, LoadLab, Host, Join, Disconnect, BoxAdd, BoxRemove, Prepare, Ready, Propose, Accept
+    Play=1, LoadLab, Host, Join, Disconnect, BoxAdd, BoxRemove, Prepare, Ready, Propose, Accept,
+    SteamHost,SteamJoin,SteamApprove
 };
 struct Arguments {
     uint64_t cat=0,run=0,round=0;
@@ -18,7 +19,9 @@ struct Arguments {
 inline bool box_op(Op op) { return op==Op::BoxAdd || op==Op::BoxRemove; }
 inline bool depart_op(Op op) { return op==Op::Prepare || op==Op::Ready; }
 inline bool route_op(Op op) { return op==Op::Propose || op==Op::Accept; }
+inline bool steam_op(Op op) { return op==Op::SteamHost || op==Op::SteamJoin || op==Op::SteamApprove; }
 inline bool allowed(Op op,const Arguments& a) {
+    if (steam_op(op)) return a==Arguments{};
     if (route_op(op))
         return !a.cat && a.run && a.act>=1 && a.act<=3 && a.level<4 &&
                (op==Op::Propose?a.round<UINT64_MAX:a.round!=0);

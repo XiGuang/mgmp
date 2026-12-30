@@ -14,6 +14,8 @@ struct Label {Kind kind;const char* text;};
 constexpr Label commands[]={
     {Kind::Status,"game status"},{Kind::Cats,"cats list"},{Kind::Party,"party inspect"},
     {Kind::Route,"route status"},{Kind::Diagnostic,"diagnostic summary"},{Kind::Battle,"battle status"},
+    {Kind::SteamHost,"session steam-host"},{Kind::SteamJoin,"session steam-join"},
+    {Kind::SteamApprove,"session steam-approve"},
     {Kind::Play,"game play"},{Kind::LoadLab,"game load-lab"},{Kind::BoxAdd,"box add"},
     {Kind::BoxRemove,"box remove"},{Kind::Ready,"box ready"},{Kind::Propose,"route propose"},
     {Kind::Accept,"route accept"}
@@ -22,6 +24,8 @@ Json clean_reason(const Json& r) {
     return label(r,"reason",{"precondition","safety_gate","missing_lab_key","invalid_request",
         "stale_or_conflicting_id","busy","deadline","pipe_busy","reply_timeout","reader_left",
         "reply_lost","control_unavailable","write_failed","invalid_reply","control_error",
+        "room_created","request_delivered","paired_connected","room_unavailable_for_pair",
+        "room_open_failed","paired_handshake_failed","paired_request_missing",
         "picker_observed","lab_home_observed","box_add_observed","box_remove_observed",
         "ready_observed","proposal_observed","route_agreed","button_unavailable",
         "roster_or_session_changed","scene_or_profile_changed","route_changed",
@@ -48,6 +52,10 @@ Json status(const Json& s) {
     p["role"]=label(s,"role",{"host","guest","solo"});
     p["home"]=label(s,"home_source",{"last_lab_save","session_home","unavailable"});
     for (auto key:{"local","remote"}) p[key]=side_status(s,key);
+    if (s.contains("pair")) {
+        for (auto key:{"ready","hosting","offer","applicant","matched","frozen"})
+            p["pair"][key]=flag(s.at("pair"),key);
+    }
     const auto& b=s.at("battle");
     for (auto key:{"halted","diverged","waiting_input","lockstep","barrier_open"})
         p[key]=flag(b,key);
