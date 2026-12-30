@@ -487,6 +487,9 @@ void run(std::wostringstream& status) {
 }
 }
 
+#ifdef MGMP_LAB_STATION
+#include "mgmp_station.inl"
+#else
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,wchar_t* args,int) {
     std::wostringstream status;
     bool ok=false;
@@ -527,3 +530,4 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,wchar_t* args,int) {
                      MB_OK | (ok?MB_ICONINFORMATION:MB_ICONWARNING) | MB_SETFOREGROUND);
     return ok?0:1;
 }
+#endif

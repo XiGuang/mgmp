@@ -1,0 +1,239 @@
+// Alternative GUI entry point for the read-only, two-machine test kit.
+// Compiled only with MGMP_LAB_STATION. Reuse the normal preflight checks
+// and the CLI's outbound-only reader. No command transport or account input.
+#include "mgmp_ctl.h"
+#include "mgmp_build.h"
+#include <regex>
+#include <set>
+namespace {
+using ctl::Json;
+constexpr wchar_t title[]=L"mgmp P57-R1 | Two-PC lab";
+constexpr wchar_t game_sha[]=L"4127cd6a792ae528bca6f65a8873dd61789591937d87656c2b586a5e30eb77ea";
+Json profile() {
+    return {{"game","auto"},{"log","mgmp_trace.log"},
+        {"net",{{"role","off"},{"addr","127.0.0.1"},{"port",27600},{"control","auto"},
+                {"own_cats",true},{"native_box",true},{"loopback_only",true}}},
+        {"ui",{{"enabled",true},{"visible",false},{"key","F1"}}},
+        {"debug",{{"test_copy",true},{"live_inspect",true},{"follow",true},
+                  {"follow_delay_ms",0},{"join_barrier",true},{"desync_halt",true}}}};
+}
+bool verified(const std::wstring& s) {
+    return s.find(L"\nLAB     ")!=s.npos && s.find(L"\nVERIFIED   ")!=s.npos && s.find(L"STOP")==s.npos;
+}
+std::string now() {
+    SYSTEMTIME t{};
+    GetSystemTime(&t);
+    char s[40]{};
+    sprintf_s(s,"%04d-%02d-%02dT%02d:%02d:%02dZ",t.wYear,t.wMonth,t.wDay,t.wHour,t.wMinute,t.wSecond);
+    return s;
+}
+Files campaigns() {
+    Files v;
+    const auto root=folder(FOLDERID_RoamingAppData)/L"Glaiel Games"/L"Mewgenics";
+    static const std::wregex formal(L"(steam)?campaign[0-9]+\\.sav",std::regex::icase);
+    for (const auto& item:scan(root))
+        if (std::regex_match(item.first.filename().wstring(),formal)) v.insert(item);
+    check(!v.empty(),L"No real campaign found.");
+    return v;
+}
+struct Handle {
+    HANDLE h=nullptr;
+    ~Handle() { if (h && h!=INVALID_HANDLE_VALUE) CloseHandle(h); }
+};
+struct Installation {
+    fs::path here,game,slot;
+    std::wstring dll,loader,lab;
+    void inspect() const {
+        for (auto key:{L"MGMP_DLL",L"MGMP_WAIT",L"MGMP_NOINJECT",L"MGMP_NOFOLLOW",L"MGMP_FOLLOW_TIMEOUT"})
+            check(!GetEnvironmentVariableW(key,nullptr,0),L"Unexpected loader override.");
+        check(!fs::exists(here/L"mgmp-update.enabled") && !fs::exists(game.parent_path()/L"steam_appid.txt") &&
+              fs::is_regular_file(game.parent_path()/L"steam_api64.dll") && installed_game()==game &&
+              sha(bytes(game))==game_sha,L"Expected registered Steam build 25143593, game 1.1.21239.");
+        for (auto key:{L"mgmp.json",L"mgmp.dll",L"mgmp_loader.exe"}) plain(here/key);
+        check(Json::parse(bytes(here/L"mgmp.json"))==profile(),L"Not the read-only test profile.");
+        check(dll==sha(bytes(here/L"mgmp.dll")) && loader==sha(bytes(here/L"mgmp_loader.exe")),
+              L"Mod deployment changed.");
+        game_closed();
+    }
+    fs::path user_slot() const {
+        DWORD user=0,n=sizeof(user);
+        check(!RegGetValueW(HKEY_CURRENT_USER,L"Software\\Valve\\Steam\\ActiveProcess",L"ActiveUser",
+                            RRF_RT_DWORD,nullptr,&user,&n) && user,L"Steam user unavailable.");
+        return here/L"mgmp-lab"/std::to_wstring(76561197960265728ULL+user)/L"campaign01.sav";
+    }
+    void check_lab() const {
+        plain(slot.parent_path().parent_path()); plain(slot.parent_path()); plain(slot);
+        check(slot==user_slot() && fs::hard_link_count(slot)==1 && sha(bytes(slot))==lab,
+              L"The lab copy or active account changed.");
+    }
+    DWORD launch() const {
+        inspect(); check_lab();
+        const auto path=here/L"mgmp_loader.exe";
+        std::wstring command=L"\""+path.wstring()+L"\" --no-update";
+        STARTUPINFOW startup{sizeof(startup)};
+        PROCESS_INFORMATION pi{};
+        check(CreateProcessW(path.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,
+                             nullptr,here.c_str(),&startup,&pi),L"Loader could not start.");
+        Handle process{pi.hProcess},thread{pi.hThread};
+        DWORD code=1;
+        check(WaitForSingleObject(process.h,240000)==WAIT_OBJECT_0 &&
+              GetExitCodeProcess(process.h,&code) && !code,
+              L"Loader did not confirm startup. Do not select a save in a late Steam window.");
+        Handle list{CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0)};
+        PROCESSENTRY32W p{sizeof(p)};
+        DWORD pid=0;
+        for (BOOL ok=Process32FirstW(list.h,&p);ok;ok=Process32NextW(list.h,&p)) {
+            if (_wcsicmp(p.szExeFile,L"Mewgenics.exe")) continue;
+            check(!pid,L"Ambiguous game process.");
+            pid=p.th32ProcessID;
+        }
+        check(pid!=0,L"Game not found.");
+        Handle mods{CreateToolhelp32Snapshot(TH32CS_SNAPMODULE,pid)};
+        MODULEENTRY32W m{sizeof(m)};
+        bool found=false,matched=false;
+        for (BOOL ok=Module32FirstW(mods.h,&m);ok;ok=Module32NextW(mods.h,&m)) {
+            if (!_wcsicmp(m.szModule,L"mgmp.dll")) found=fs::equivalent(m.szExePath,here/L"mgmp.dll");
+            if (!_wcsicmp(m.szModule,L"Mewgenics.exe")) matched=fs::equivalent(m.szExePath,game);
+        }
+        check(found && matched,L"Unexpected game or DLL. Do not select a save.");
+        return pid;
+    }
+};
+struct Summary {
+    bool menu=false,home=false,connected=false,four=false,classes=false,storage=false,map=false,halt=false;
+    std::string role;
+    std::set<std::string> battles;
+    std::set<std::pair<std::string,uint32_t>> turns;
+    void add(const Json& frame) {
+        const auto& s=frame.at("state");
+        check(s.at("source")=="game" && s.at("build")==mgmp::kBuildLabel,L"Wrong observer.");
+        const auto& scene=s.at("scene");
+        if (scene=="MainMenu" && s.at("scene_controllable")==true) menu=true;
+        if (scene=="House" && s.at("home_source")=="last_lab_save") home=true;
+        if (s.at("connected")!=true) return;
+        connected=true;
+        if (s.at("role")=="host" || s.at("role")=="guest") role=s.at("role").get<std::string>();
+        std::set<uint64_t> identities;
+        int host=0,guest=0;
+        for (const auto& row:frame.at("data").at("party")) {
+            if (!row.contains("identity") || !row["identity"].is_number_unsigned()) continue;
+            identities.insert(row["identity"].get<uint64_t>());
+            if (row["owner"]=="host") ++host;
+            if (row["owner"]=="guest") ++guest;
+        }
+        if (identities.size()==4 && !identities.count(0) && host==2 && guest==2) four=true;
+        classes|=scene=="ClassChooser";
+        storage|=scene=="StorageItems";
+        map|=scene=="Map" && s.at("stage")=="adventure" && s.at("map").at("observed")==true;
+        const auto& b=s.at("battle");
+        halt|=b.value("halted",false);
+        if (b.value("observed",false) && b.contains("battle_id") && b["battle_id"].is_string()) {
+            auto key=b.at("battle_id").get<std::string>();
+            battles.insert(key);
+            if (b.contains("turn") && b["turn"].is_number_unsigned())
+                turns.emplace(key,b["turn"].get<uint32_t>());
+        }
+    }
+    Json json() const {
+        return {{"mod",mgmp::kBuildLabel},{"game_build","25143593"},{"scope","one_station"},
+                {"role",role},{"menu",menu},{"lab_home",home},{"connected",connected},{"four",four},
+                {"classes",classes},{"storage",storage},{"map",map},{"battles_observed",battles.size()},
+                {"turns_observed",turns.size()},{"halted",halt},{"compared_turns",0},
+                {"status",halt?"FAIL":"INCONCLUSIVE"}};
+    }
+};
+bool self_test() {
+    if (verified(L"\nVERIFIED   4") || verified(L"\nLAB     a\nSTOP\nVERIFIED   4") ||
+        !verified(L"\nLAB     a\nVERIFIED   4") || profile()["debug"]["test_copy"]!=true) return false;
+    Summary s;
+    Json r={{"state",{{"source","game"},{"build",mgmp::kBuildLabel},{"scene","ClassChooser"},
+                     {"role","guest"},{"connected",true},{"battle",{{"observed",false}}}}},
+            {"data",{{"party",Json::array()}}}};
+    for (unsigned i=1;i<=4;++i) r["data"]["party"].push_back(
+        {{"owner",i<3?"host":"guest"},{"identity",i},{"name","private"}});
+    s.add(r);
+    if (!s.four || !s.connected || !s.classes || s.json().dump().find("private")!=std::string::npos) return false;
+    r["data"]["party"][0]["identity"]=4u;
+    s={};
+    s.add(r);
+    if (s.four || s.json()["status"]!="INCONCLUSIVE") return false;
+    r["state"]["source"]="fixture";
+    try {s.add(r);} catch (const wchar_t*) {return true;}
+    return false;
+}
+void station() {
+    wchar_t path[MAX_PATH]{};
+    auto n=GetModuleFileNameW(nullptr,path,MAX_PATH);
+    check(n && n<MAX_PATH,L"Unknown directory.");
+    const auto here=fs::path(path).parent_path();
+    plain(here);
+    Installation kit{here,installed_game()};
+    kit.dll=sha(bytes(here/L"mgmp.dll"));
+    kit.loader=sha(bytes(here/L"mgmp_loader.exe"));
+    kit.inspect();
+    kit.slot=kit.user_slot();
+    auto before=campaigns();
+    std::wostringstream status;
+    run(status);
+    check(verified(status.str()),L"Missing VERIFIED or LAB.");
+    kit.lab=sha(bytes(kit.slot));
+    kit.check_lab();
+    auto message=L"VERIFIED  +  LAB\nSteam 25143593   /   P57-R1\nDLL  "+kit.dll.substr(0,16)+
+                 L"\nLoader  "+kit.loader.substr(0,16)+L"\n\nStart Steam game with the private slot 1 copy?";
+    if (MessageBoxW(nullptr,message.c_str(),title,MB_YESNO|MB_DEFBUTTON2|MB_SETFOREGROUND)!=IDYES) return;
+    check(before==campaigns(),L"Campaign changed before launch.");
+    const auto start=now();
+    const auto pid=kit.launch();
+    Handle client{OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid)};
+    check(client.h!=nullptr,L"Game exited before observation.");
+    Summary summary;
+    auto until=GetTickCount64()+45000;
+    while (WaitForSingleObject(client.h,250)==WAIT_TIMEOUT && GetTickCount64()<until && !summary.menu) {
+        try {summary.add(ctl::observe(pid,"snapshot"));} catch (const std::exception&) {}
+    }
+    check(summary.menu,L"Read-only menu not confirmed. Do not select any save.");
+    MessageBoxW(nullptr,L"PID + DLL + read-only menu verified.\nSelect Play and slot 1. Use the Steam room in House.\n"
+                L"Exit normally when done. No other game may start during this test.",title,MB_OK|MB_SETFOREGROUND);
+    until=GetTickCount64()+90*60*1000;
+    while (WaitForSingleObject(client.h,650)==WAIT_TIMEOUT && GetTickCount64()<until) {
+        try {summary.add(ctl::observe(pid,"snapshot"));} catch (const std::exception&) {}
+    }
+    check(WaitForSingleObject(client.h,0)==WAIT_OBJECT_0,L"Observer ended. Close the lab game normally.");
+    game_closed();
+    auto result=summary.json();
+    const auto finish=now();
+    result["start_utc"]=start;
+    result["end_utc"]=finish;
+    bool same=before==campaigns();
+    result["campaign_bytes_unchanged"]=same;
+    DWORD exit=1;
+    check(GetExitCodeProcess(client.h,&exit)!=FALSE,L"Unknown game exit.");
+    result["clean_exit"]=exit==0;
+    if (!same || exit) result["status"]="FAIL";
+    auto report=here/("station-"+std::to_string(pid)+"-"+std::to_string(GetTickCount64())+".json");
+    check(!fs::exists(report),L"Report path in use.");
+    std::ofstream out(report);
+    out<<result.dump(2);
+    out.close();
+    check(bool(out),L"Cannot save local summary.");
+    check(same && !exit && !summary.halt,L"Exit, campaign or lockstep check failed. Preserve local files.");
+    std::wostringstream end;
+    end<<L"Game closed. Campaign bytes unchanged.\nConnected: "<<summary.connected
+       <<L"    Four cats: "<<summary.four<<L"    Map: "<<summary.map
+       <<L"\nObserved battles: "<<summary.battles.size()<<L"    Turns: "<<summary.turns.size()
+       <<L"\nSingle-side report only. Compare both logs separately.";
+    MessageBoxW(nullptr,end.str().c_str(),title,MB_OK|MB_SETFOREGROUND);
+}
+}
+int WINAPI wWinMain(HINSTANCE,HINSTANCE,wchar_t* args,int) {
+    if (!wcscmp(args,L"--self-test")) {
+        try {return self_test()?0:1;} catch (...) {return 1;}
+    }
+    if (!wcscmp(args,L"--check-profile")) {
+        try {return Json::parse(bytes(L"mgmp.json"))==profile()?0:1;} catch (...) {return 1;}
+    }
+    try {check(!*args,L"No arguments supported."); station();return 0;}
+    catch (const wchar_t* text) {MessageBoxW(nullptr,text,title,MB_ICONWARNING|MB_SETFOREGROUND);}
+    catch (...) {MessageBoxW(nullptr,L"STOP. Cannot verify the private test kit or game.",title,MB_ICONWARNING);}
+    return 1;
+}

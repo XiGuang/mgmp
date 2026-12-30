@@ -21,6 +21,21 @@ python tools/automation/lab.py pair
 
 加载器的 30 秒启动等待窗不变。默认启动若出现 `No new game ready`，本轮判为 BLOCKED。第一个实例另留最多 75 秒清理迟启动，期间不追加载入 DLL、不操作菜单，不把迟启动转成成功。只有 Steam 新增的唯一启动记录、应用编号、进程号、创建时间、安装路径、无模组、Steam 父进程全部吻合时才请求正常关窗。证据不足时不碰该进程，报告会记录未确认清理或仍有游戏在运行。原始 Steam 记录不会进入报告。
 
+## 两台电脑的 Steam 观察包
+
+```powershell
+cmake -S . -B build_inspect -A x64 -DMGMP_BUILD_TESTS=ON -DMGMP_LIVE_INSPECT=ON -DMGMP_LIVE_CONTROL=OFF
+cmake --build build_inspect --config Release --target mgmp mgmp_loader mgmp_preflight mgmp_station
+ctest --test-dir build_inspect -C Release -R '^test_station_guard$' --output-on-failure
+python tools/automation/kit.py
+```
+
+只在干净的提交上打包。生成器只写本地 `build/test-results`。它校验文件列表、二进制中常见路径、控制端点、只读配置和解压后自检。归档附带对应源码链接、许可证和逐文件摘要，不包含个人资料或更新开关。不能把运行后的目录重新打包。
+
+在两台 Windows x64 电脑上分别解压到新目录，用两个已授权的 Steam 账号。各自关闭游戏，打开 `mgmp_station.exe`。它沿用预检与备份，限定 1.1.21239，要求 VERIFIED 和 LAB。核对两边 DLL 与加载器摘要后选择是。等待第二次提示确认本轮进程、DLL 及只读主菜单，才可以进入游戏选择 1 号测试副本。如超时或出现 STOP，切勿在迟到的游戏中选档。按[双机联机流程](../../STEAM.zh-CN.md)从住宅创建 Steam 房间并批准可信同伴。
+
+观察器不会代替玩家操作或关闭游戏。请在有人值守时运行，90 分钟内正常退出。届时核对正式存档并保存本端摘要，90 分钟观察上限不延长游戏或网络超时。仅本端记录不判定同步通过。保留两端原始日志在各自机器上，不公开报告中的个人信息。
+
 ## 从命令行进入测试住宅
 
 以下实机场景会实际操作游戏。与上面的观察构建分开配置。
