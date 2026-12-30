@@ -35,6 +35,7 @@ class Turn:
     agreements: int = 0
     actions: list = field(default_factory=list)
     applied: list = field(default_factory=list)
+    apply_floor: list = field(default_factory=list)
 
 
 @dataclass
@@ -43,6 +44,7 @@ class Battle:
     roster: tuple | None
     actors: dict
     turns: list = field(default_factory=list)
+    entry: tuple | None = None
     returned: tuple | None = None
     split: bool = False
     barrier: bool = False
@@ -87,6 +89,7 @@ class Trace:
         self.sent = Counter()
         self.current = None
         self.last_checkpoint = 0
+        self.pending_entry = None
         self.roster = None
         self.actors = {}
         self.split = self.barrier = False
@@ -119,10 +122,12 @@ class Trace:
                 # Both peers commit only on a fresh stable native map tick.
                 # A socket shutdown alone cannot prove the battle finished.
                 gen = int(m[1])
-                if gen <= self.last_checkpoint or not int(m[2], 16):
+                if not self.last_checkpoint < gen < 2**64 or not int(m[2], 16):
                     self.note("invalid_checkpoint", False)
-                elif b and not b.returned:
-                    b.returned = m.groups()
+                else:
+                    if b and not b.returned:
+                        b.returned = m.groups()
+                    self.pending_entry = m.groups() if m[3] == "1" else None
                 self.last_checkpoint = max(self.last_checkpoint, gen)
             return
         if tag == "APPLY" and b and not b.returned:
@@ -173,7 +178,8 @@ class Trace:
             number, key = int(m[1]), m[9]
             if not b or b.key != key or b.returned:
                 b = self.current = Battle(key, self.roster, self.actors,
-                                          split=self.split, barrier=self.barrier)
+                                          split=self.split, barrier=self.barrier, entry=self.pending_entry)
+                self.pending_entry = None
                 self.battles.append(b)
                 self.roster = None
                 self.actors = {}
@@ -218,10 +224,13 @@ class Trace:
             if m[1] == "->":
                 self.sent[SLOTS.get(slot, "unknown")] += 1
             self.total_actions += 1
+            b.turns[-1].apply_floor.append(len(b.turns[-1].applied))
             b.turns[-1].actions.append((owner, actor, slot, index, int(m[6]), int(m[7]), m[8]))
         elif m := DONE.match(msg):
             sent, applied, pending, desyncs = map(int, m.groups())
             self.done.append((sent, applied, pending))
+            if m.end() != len(msg):
+                self.note("unconfirmed_summary", False)
             if pending:
                 self.note("pending_actions")
             if desyncs:
@@ -244,11 +253,12 @@ class Trace:
 def actions_applied(t):
     # APPLY also contains AI, statuses and reactions. Match player decisions
     # as an ordered subsequence, without counting AI as network inputs.
-    applied = iter(t.applied)
-    for _, _, slot, _, x, y, _ in t.actions:
+    # A reaction on the same tile before the choice is not its receipt.
+    applied = enumerate(t.applied)
+    for first, (_, _, slot, _, x, y, _) in zip(t.apply_floor, t.actions, strict=True):
         action = "ability" if slot else "endturn"
-        if not any(kind == action and (not slot or (x, y) == (tx, ty))
-                   for kind, tx, ty, _, _ in applied):
+        if not any(i >= first and kind == action and (not slot or (x, y) == (tx, ty))
+                   for i, (kind, tx, ty, _, _) in applied):
             return False
     return True
 
@@ -332,6 +342,16 @@ def compare(host_lines, guest_lines, minimum=1):
             issues.append(issue("missing_return_checkpoint", n, failure=False))
         elif a.returned != b.returned:
             issues.append(issue("return_checkpoint", n, len(a.turns)))
+        elif a.returned[2] != "0":
+            # committed() sets target=1 for a pending node entry. Only the
+            # empty target captured by a clean post-node map tick proves return.
+            issues.append(issue("entry_checkpoint_only", n, failure=False))
+        elif a.entry != b.entry:
+            known = bool(a.entry and b.entry)
+            issues.append(issue("entry_checkpoint" if known else "missing_entry_checkpoint", n, 0,
+                                failure=known))
+        elif a.entry and (int(a.returned[0]) != int(a.entry[0])+1 or a.returned[1] == a.entry[1]):
+            issues.append(issue("unbound_return_checkpoint", n, failure=False))
         else:
             finished += 1
 

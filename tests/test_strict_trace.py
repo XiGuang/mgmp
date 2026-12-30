@@ -158,6 +158,43 @@ class StrictTrace(unittest.TestCase):
         self.assertEqual((r["first_divergence"]["turn"], r["first_divergence"]["fields"]), (1, ["rng"]))
         self.assertEqual(r["preceding_action"]["turn"], 0)
 
+    def test_only_a_clean_map_commit_counts_as_a_return(self):
+        report = compare(*(replace(t, "target=0", "target=1") for t in (self.h, self.g)))
+        self.assert_issue(report, "entry_checkpoint_only", "INCONCLUSIVE")
+        self.assertEqual(report["completed_battles"], 0)
+
+        def entered(lines, point="0000000000000311"):
+            return [*lines[:3], f"000003 0000 RESUME checkpoint confirmed gen=1 id={point} target=1", *lines[3:]]
+
+        h, g = entered(self.h), entered(self.g)
+        self.assertEqual(compare(h, g)["status"], "PASS")
+        self.assert_issue(compare(h, self.g), "missing_entry_checkpoint", "INCONCLUSIVE")
+        self.assert_issue(compare(h, entered(self.g, "0000000000000312")), "entry_checkpoint")
+        for old, new in [("gen=2", "gen=3"), ("id=0000000000000378", "id=0000000000000311")]:
+            r = compare(replace(h, old, new), replace(g, old, new))
+            self.assert_issue(r, "unbound_return_checkpoint", "INCONCLUSIVE")
+            self.assertEqual(r["completed_battles"], 0)
+
+    def test_prior_native_action_cannot_satisfy_a_later_choice(self):
+        def earlier(lines):
+            lines = list(lines)
+            i = next(i for i, line in enumerate(lines) if "APPLY" in line)
+            first, second = lines[i-1:i+1]
+            lines[i-1:i+1] = [first[:6]+second[6:], second[:6]+first[6:]]
+            return lines
+        self.assert_issue(compare(earlier(self.h), earlier(self.g)), "missing_native_apply", "INCONCLUSIVE")
+        self.assert_issue(compare(earlier(self.h), self.g), "missing_native_apply", "INCONCLUSIVE")
+        # An earlier unrelated reaction is allowed if the choice has its own receipt.
+        def reaction(lines):
+            i = next(i for i, line in enumerate(lines) if "APPLY" in line)
+            return lines[:i-1] + [lines[i]] + lines[i-1:]
+        self.assertEqual(compare(reaction(self.h), reaction(self.g))["status"], "PASS")
+
+    def test_incomplete_summary_cannot_be_ignored(self):
+        for marker in (" and NO TURN HASH WAS EVER COMPARED", " trailing status"):
+            self.assert_issue(compare(self.h, replace(self.g, "desync(s)", "desync(s)"+marker)),
+                              "unconfirmed_summary", "INCONCLUSIVE")
+
     def test_synthetic_long_runs(self):
         for n in (3, 10, 30):
             r = compare(trace(True, n), trace(False, n), n)
