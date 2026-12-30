@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from automation import gon_table as gon, lab, progression as p
+from automation import goal_plan as goals, gon_table as gon, lab, progression as p
 
 
 def tables():
@@ -56,6 +56,87 @@ def tables():
 
 def example():
     return p.catalog_from(tables().__getitem__)
+
+
+def home(**overrides):
+    journal = dict(visited=[], normal_clears={}, pending_jobs=[], npc_goals=[])
+    return dict(dict(phase='home', cats=[], flags={}, routes=['alley'], inventory=dict(backpack=[]),
+                     unlocks=dict(classes=['Basic'], bosses=[]), journal=journal), **overrides)
+
+
+class Plans(unittest.TestCase):
+    def setUp(self):
+        self.c = example()
+        self.view = home()
+
+    def plan(self, kind, name):
+        return goals.Planner(self.c, self.view).plan(kind, name)
+
+    def test_old_wins_and_pending_scene_never_grant_jobs(self):
+        self.assertEqual(self.plan('class', 'basic')['evidence'], 'recorded')
+        quest = self.plan('class', 'Climber')
+        self.assertEqual(quest['evidence'], 'needs_play')
+        self.assertEqual([s['name'] for s in quest['steps'] if s['task'] == 'clear'],
+                         ['alley', 'left', 'right', 'branch'])
+        self.view['journal']['normal_clears']['branch'] = 1
+        steps = self.plan('class', 'Climber')['steps']
+        self.assertTrue(any(s['task'] == 'complete_scene' for s in steps))
+        self.assertNotIn('clear', [s['task'] for s in steps])
+        self.view['journal']['pending_jobs'].append('Climber')
+        self.assertEqual(self.plan('class', 'Climber')['evidence'], 'pending')
+        self.view['unlocks']['classes'].append('Climber')
+        self.assertEqual(self.plan('class', 'Climber')['evidence'], 'recorded')
+
+    def test_counters_use_their_own_evidence_and_preserve_missing_grant(self):
+        self.view['journal']['normal_clears']['alley'] = 8
+        self.view['flags']['sfunlockcounter_train'] = 1
+        quest = self.plan('boss', 'trainer')
+        self.assertEqual([s['times'] for s in quest['steps'] if s['task'] == 'clear'], [2])
+        self.view['flags']['sfunlockcounter_train'] = 3
+        self.assertEqual(self.plan('boss', 'trainer')['evidence'], 'unresolved')
+        self.view['unlocks']['bosses'].append('trainer')
+        self.assertEqual(self.plan('boss', 'trainer')['evidence'], 'recorded')
+
+    def test_chapter_tracker_and_route_flags(self):
+        self.view['flags'].update(gate_chaptertrack_left=1)
+        quest = self.plan('map', 'branch')
+        self.assertEqual(quest['steps'][0]['field'], 'gate_chaptertrack_left')
+        self.assertIn('take_hard_path', [s['task'] for s in quest['steps']])
+        self.view['flags']['mapflag_BranchUnlocked'] = 1
+        self.assertEqual(self.plan('map', 'branch')['evidence'], 'recorded')
+        self.view['flags']['mapflag_BranchUnlocked'] = 2
+        self.assertEqual(self.plan('map', 'branch')['evidence'], 'unresolved')
+
+    def test_missing_data_and_cycles_never_prove_anything(self):
+        self.view.update(unlocks=None, journal=None)
+        for goal in [('map', 'secret'), ('quest', 'Orb'), ('class', 'Basic'), ('boss', 'trainer')]:
+            self.assertEqual(self.plan(*goal)['evidence'], 'unresolved')
+        self.c.add('scene', 'loop', 'fixture', 'circular', [p.need('scene', 'loop')])
+        self.assertEqual(self.plan('scene', 'loop')['steps'][0]['field'], 'cycle')
+        with self.assertRaisesRegex(lab.Stop, 'home_required'):
+            goals.Planner(self.c, home(phase='adventure'))
+
+    def test_only_selected_equipment_or_backpack_can_shortcut(self):
+        self.view['cats'] = [dict(cat=1, worn=[dict(item='Shoes')]), dict(cat=2, worn=[])]
+        for selected, evidence in [([1], 'needs_play'), ([2], 'unresolved')]:
+            result = goals.Planner(self.c, self.view, selected).plan('map', 'exit')
+            self.assertEqual(result['evidence'], evidence)
+            self.assertEqual(len(result['alternatives']), 1)
+        self.view['inventory']['backpack'].append(dict(item='Key'))
+        result = self.plan('map', 'exit')
+        self.assertIn('equip', [s['task'] for s in result['steps']+result['alternatives'][0]])
+
+    def test_npc_goal_and_delayed_unlock_are_not_earned_evidence(self):
+        self.view['journal'].update(visited=['left'])
+        self.assertEqual(self.plan('npc', 'friend')['steps'][1]['task'], 'check_next_day')
+        self.view['journal']['npc_goals'].append('friend')
+        self.assertEqual(self.plan('npc', 'friend')['evidence'], 'pending')
+
+    def test_alternative_boss_orders_keep_prior_kill_first(self):
+        result = self.plan('house_boss', 'final')
+        self.assertEqual(len(result['alternatives']), 1)
+        for path in (result['steps'], result['alternatives'][0]):
+            self.assertEqual([s['task'] for s in path if 'defeat' in s['task']], ['prior_defeat', 'defeat'])
 
 
 class Tables(unittest.TestCase):

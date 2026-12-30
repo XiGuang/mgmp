@@ -12,7 +12,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from automation import lab, save_lab as saves, save_templates as templates
+from automation import goal_plan as goals, lab, progression, save_lab as saves, save_templates as templates
 
 FIXTURE = None
 if __name__ == '__main__' and len(sys.argv) >= 3:
@@ -289,6 +289,40 @@ class Saves(unittest.TestCase):
     def package(self, data, plan=None):
         self.file.write_bytes(data)
         return templates.create(self.handle, plan or dict(pair=[1, 2]))['template']
+
+    def test_verified_template_goal_ranking_and_resource_filters(self):
+        catalog = progression.Catalog()
+        catalog.add('map', 'alley', 'fixture', 'entry', [])
+        catalog.add('map', 'desert', 'fixture', 'rule', [progression.need('clear', 'alley')])
+        catalog.add('class', 'Medic', 'fixture', 'class_rule', [])
+        host = self.package(image('journal'), dict(pair=[1, 2], gold=10, pack=[1, 2]))
+        guest = self.package(image('guest'))
+        self.assertEqual(goals.choose(catalog, ('map', 'desert'))['template'], host)
+        self.assertEqual(goals.choose(catalog, ('map', 'alley'), gold=11)['template'], guest)
+        self.assertEqual(goals.choose(catalog, ('map', 'alley'), carry=['Stick']*2)['template'], host)
+        self.assertEqual(goals.choose(catalog, ('map', 'alley'), carry=['Shield'])['template'], guest)
+        self.assertEqual(goals.evaluate(catalog, host, 'class', 'Medic')['evidence'], 'recorded')
+        self.assertEqual(goals.evaluate(catalog, guest, 'class', 'Medic')['evidence'], 'unresolved')
+        result = goals.choose(catalog, ('class', 'Medic'), other=('map', 'alley'), exact=True)
+        self.assertEqual((result['host']['template'], result['guest']['template']), (host, guest))
+        self.assertEqual(result['agreement']['verified_cats'], 4)
+        self.assertFalse(result['agreement']['joint_launch'])
+        for kw in (dict(gold=11, exact=True), dict(carry=['Tome']), dict(carry=['Stick']*3),
+                   dict(food=1000000), dict(other=('map', 'alley'), act='lab')):
+            with self.assertRaisesRegex(lab.Stop, 'no_verified_match'):
+                goals.choose(catalog, ('map', 'desert'), **kw)
+
+    def test_goal_selection_refuses_colliding_cats_and_tampered_packages(self):
+        catalog = progression.Catalog()
+        catalog.add('map', 'alley', 'fixture', 'entry', [])
+        host = self.package(self.original)
+        guest = self.package(self.original, dict(pair=[2, 1]))
+        with self.assertRaisesRegex(lab.Stop, 'no_verified_pair'):
+            goals.choose(catalog, ('map', 'alley'), other=('map', 'alley'))
+        (self.root/host/'candidate.sav').write_bytes(image('changed'))
+        self.assertEqual(goals.choose(catalog, ('map', 'alley'))['template'], guest)
+        with self.assertRaisesRegex(lab.Stop, 'template_changed'):
+            goals.evaluate(catalog, host, 'map', 'alley')
 
     def test_different_homes_agree_only_on_overlapping_routes(self):
         host = self.package(self.original)

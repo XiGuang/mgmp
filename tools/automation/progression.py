@@ -6,8 +6,9 @@ import struct
 import sys
 
 if __package__:
-    from . import gon_table as gon, lab, save_lab as saves
+    from . import goal_plan, gon_table as gon, lab, save_lab as saves
 else:
+    import goal_plan
     import gon_table as gon
     import lab
     import save_lab as saves
@@ -269,7 +270,9 @@ def installed_catalog():
 def execute(args):
     catalog = installed_catalog()
     report = dict(mode='offline_resources', scope='installed_progression_rules', live_verification='NOT_RUN')
-    if args.command == 'stats':
+    if args.command in ('choose', 'plan'):
+        report.update(goal_plan.execute(catalog, args))
+    elif args.command == 'stats':
         counts = Counter(k for k, _ in catalog.goals)
         report.update(counts=dict(sorted(counts.items())), routes=len(catalog.routes),
                       destinations=len(catalog.destinations), tables=len(TABLES))
@@ -283,6 +286,7 @@ def execute(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
+    goal_plan.add_commands(sub)
     sub.add_parser('stats')
     sub.add_parser('destinations')
     explain = sub.add_parser('explain')

@@ -93,6 +93,22 @@ python -B tools/automation/progression.py destinations
 - `source` 和 `rule` 标注规则出处，`mod` 只表示模组起点逻辑。`reverse_paths` 供路线查询，不视为必须逐个通关。未解出的条件用 `unverified` 标识，不能当作免费解锁。任务物品授予不等于个人任务完成，触发住宅 Boss 也不代表已击败它。
 - `destinations` 仅报告任务地点表的数值和前置字段，保留原表语义尚未验证的部分。`favor` 保留任务所属 NPC 和各项数值条件，未推断好感积累、领取顺序或实际可领取状态。输出中的 PASS 仅说明查询成功。
 
+### 从目标选择本机模板
+
+`plan` 接收一个预检副本或模板编号，只处理住宅。`choose` 在本机模板库中查找，使用前必须通过来源校验和配方重放。指定第二个目标时重新执行四猫身份、装箱与路线协商预检。不会把选择结果自动部署到任何游戏目录。
+
+```powershell
+python -B tools/automation/progression.py plan $templates[0] map desert
+python -B tools/automation/progression.py choose boss queenhippo
+python -B tools/automation/progression.py choose class Medic --exact
+python -B tools/automation/progression.py choose class Medic --other map alley --act alley --exact
+```
+
+- `recorded` 表示起点、解锁标记或授予名单已提供直接证据，`pending` 表示存在待办剧情或次日目标，`needs_play` 列出建议推进的步骤，`unresolved` 表示还有未读取或不能直接证实的条件。`in_game` 保持 `NOT_RUN`。即使规则显示职业默认授予，也不替缺失的解锁表作证。
+- 默认优先直接证据，再按缺口数量、步骤估计和本机编号排序。多个触发顺序保留为候选，步骤数量是启发式估计。未承诺最短路线或必然触发。Boss 次数读取专用计数器，不拿其他通关总数补齐。每个 `confirm` 都需要后续检查。
+- `--exact` 要求指定的每个目标都有直接记录。`--gold` 和 `--food` 指定主模板的资源下限，重复 `--carry` 可以要求多份同名物品，只统计已选猫穿戴及背包。双端用 `--other 类型 名称` 指定客机目标，并可选 `--act` 及 `--preference`，默认 `alley normal`。没有可证明的匹配时返回 `INCONCLUSIVE` 和退出码 2。
+- 规划的 PASS 表示得到了计划或通过筛选的模板。仍需逐步进行实机验证。切勿以覆盖正式存档的方式试用。
+
 ## 两台电脑的 Steam 观察包
 
 ```powershell
