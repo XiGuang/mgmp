@@ -190,6 +190,17 @@ add_executable(mgmp_ctl ${CMAKE_SOURCE_DIR}/tools/mgmp_ctl.cpp
 target_link_libraries(mgmp_ctl PRIVATE mgmp_link_fixture)
 target_compile_options(mgmp_ctl PRIVATE /utf-8 /W3)
 set_target_properties(mgmp_ctl PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+# Offline stdin adapter. Never copied into the station or game directory.
+add_executable(mgmp_save_probe ${CMAKE_SOURCE_DIR}/tools/mgmp_save_probe.cpp)
+set_target_properties(mgmp_save_probe PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+add_executable(test_save_images test_save_images.cpp)
+foreach(target IN ITEMS mgmp_save_probe test_save_images)
+    target_link_libraries(${target} PRIVATE mgmp_expedition)
+    target_compile_definitions(${target} PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_options(${target} PRIVATE /utf-8 /W3)
+    target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR}/third_party)
+endforeach()
+
 add_executable(test_ctl_observer test_ctl_observer.cpp mgmp_ctl_peer.cpp observer_battle.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_control.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_control_box.cpp
@@ -309,6 +320,8 @@ find_program(MGMP_TEST_PYTHON NAMES python)
 add_test(NAME test_mgmp_ctl_demo COMMAND mgmp_ctl --demo)
 set_tests_properties(test_mgmp_ctl_demo PROPERTIES TIMEOUT 25 LABELS tcp)
 if(MGMP_TEST_PYTHON)
+    add_test(NAME test_save_lab COMMAND "${MGMP_TEST_PYTHON}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_save_lab.py" "$<TARGET_FILE:mgmp_save_probe>" "$<TARGET_FILE:test_save_images>")
     if(TARGET mgmp_test)
         add_executable(test_station_update test_station_update.cpp)
         target_link_libraries(test_station_update PRIVATE mgmp_station_update)

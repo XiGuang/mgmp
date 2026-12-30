@@ -21,6 +21,22 @@ python tools/automation/lab.py pair
 
 加载器的 30 秒启动等待窗不变。默认启动若出现 `No new game ready`，本轮判为 BLOCKED。第一个实例另留最多 75 秒清理迟启动，期间不追加载入 DLL、不操作菜单，不把迟启动转成成功。只有 Steam 新增的唯一启动记录、应用编号、进程号、创建时间、安装路径、无模组、Steam 父进程全部吻合时才请求正常关窗。证据不足时不碰该进程，报告会记录未确认清理或仍有游戏在运行。原始 Steam 记录不会进入报告。
 
+## 离线存档分析
+
+从仓库根目录使用带测试目标的普通 Release 构建。工具不会启动 Steam、加载模组或访问正式存档。它只处理已有预检记录和来源标记的独立副本。以下示例先选择两个本机已有的来源编号，可换成列表中的任意两项。
+
+```powershell
+cmake --build build --config Release --target mgmp_save_probe
+$copies = (python -B tools/automation/save_lab.py list | ConvertFrom-Json).sources
+python -B tools/automation/save_lab.py inspect $copies[0]
+python -B tools/automation/save_lab.py diff $copies[0] $copies[1]
+```
+
+- 参数为 `lab-日期-时间-随机串/角色`，角色为 `solo`、`host` 或 `guest`。检查 `VERIFIED`、`LAB`、来源标记及文件独立性。拒绝外部路径、链接、未合并的 WAL 和多个账户目录。`matches_origin` 指出副本字节是否仍与预检时相同。已变化的副本可用于分析。
+- 使用内存 SQLite 及项目已有的猫咪、装备和路线解析器。住宅视图只包含原版装箱流程可以选择的成年猫。冒险视图只包含当前队伍，单独列出冒险资源，起始路线为未知。不能把离开视图推断为死亡。
+- `cat` 为单份快照中的顺序号，`ref` 只在一次调用内按猫的持久身份匹配。`variant` 在同一次比较中按完整装备字节去重，包括次数和磨损。不同调用的序号不能互用。未解出的可选属性为 `null`。
+- 差异包含资源、可选路线、允许的进度标记、装备与库存变化，也统计各表增删改的行数。未解码的 NPC 或解锁记录只报告是否变化。输出只在本机使用，不提交原始 JSON、存档或预检日志。退出码 0 表示离线结构检查成功，1 表示验证失败，2 表示来源或格式阻塞。不能据此推断游戏可以成功加载或联机。
+
 ## 两台电脑的 Steam 观察包
 
 ```powershell
