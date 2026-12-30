@@ -33,6 +33,8 @@ void scene(const char*,bool,bool);
 #ifdef MGMP_OBSERVER_FIXTURE
 bool battle_scene(const std::string&);
 void poll_battle_fixture();
+void init_box_fixture(const std::string&);
+void tick_box_fixture();
 extern const char* expected_button;
 void title_overlay(bool,bool);
 #endif
@@ -110,6 +112,8 @@ struct Sim {
                 static_cast<Sim*>(selector)->page=UI::House;
                 scene("House",false,false);
             });
+        } else if (page==UI::House) {
+            tick_box_fixture();
         }
     }
 #endif
@@ -132,6 +136,7 @@ struct Sim {
         Json cfg={{"net",{{"own_cats",true},{"native_box",true},{"loopback_only",true}}},
                   {"debug",{{"live_inspect",profile!="disabled"},{"test_copy",profile!="ordinary"}}}};
         if (profile.rfind("control",0)==0) {
+            init_box_fixture(profile);
             page=UI::Menu;
             port=port?port:available_port();
             cfg["net"]["port"]=port;

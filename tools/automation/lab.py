@@ -31,8 +31,13 @@ BUILD = "P57-R1"
 STEAM_BUILD = "25143593"
 BOOT_NAMES = ("MainMenu", "SaveSelectionScreen", "House", "Map", "Battle", "Tutorial",
               "Cutscene", "PauseMenu")
-CONTROL_SCENARIOS = ("home", "listen")
+CONTROL_SCENARIOS = ("home", "listen", "box")
 OUTCOMES = ("picker_observed", "lab_home_observed", "loopback_listener", "connected",
+            "box_add_observed", "box_remove_observed", "box_mismatch", "native_placement_rejected",
+            "drag_in_progress", "home_unavailable", "ineligible_cat", "placement_unavailable",
+            "unreadable_actor", "ambiguous_actor", "actor_unavailable", "box_unavailable",
+            "unreadable_box", "box_limit", "inconsistent_location", "already_boxed",
+            "room_unavailable", "not_boxed", "unknown_origin", "invalid_cat",
             "disconnected", "deadline", "precondition", "scene_or_profile_changed", "safety_gate",
             "button_unavailable", "connection_unavailable", "control_error", "reader_left",
             "invalid_request", "stale_or_conflicting_id", "busy", "control_unavailable",
@@ -218,8 +223,10 @@ def startup(history, state):
             and state["switching"] is False and state.get("scene_controllable") is True)
 
 
-def control(folder, pid, key, request_id, command, timeout_ms=10000):
+def control(folder, pid, key, request_id, command, timeout_ms=10000, *, cat=None):
     request = dict(id=request_id, command=command, timeout_ms=timeout_ms)
+    if cat is not None:
+        request["cat"] = cat
     result = subprocess.run([folder / "mgmp_ctl.exe", "--control", "--pid", str(pid),
                              "--json", "--batch"], input=(json.dumps(request)+"\n").encode(),
                             env=dict(os.environ, MGMP_LAB_KEY=key), capture_output=True,
@@ -378,7 +385,7 @@ class Lab:
     def read(self, role):
         return snapshot(self.root / role, self.clients[role]["pid"])
 
-    def act(self, command, timeout_ms=10000):
+    def act(self, command, timeout_ms=10000, *, cat=None):
         check(self.key and set(self.clients) == {"solo"} and processes_match(processes(), self.clients),
               "control_process_changed")
         check(installed() == (self.game, self.account), "installation_changed")
@@ -389,7 +396,7 @@ class Lab:
             check(slot.is_file() and slot.stat().st_nlink == 1 and slot.resolve() == slot
                   and sha(slot) == self.slots["solo"] and profiles() == self.before, "slot_changed")
         self.sequence += 1
-        result = control(folder, self.clients["solo"]["pid"], self.key, self.sequence, command, timeout_ms)
+        result = control(folder, self.clients["solo"]["pid"], self.key, self.sequence, command, timeout_ms, cat=cat)
         record = dict(id=self.sequence, operation=command, result=result["result"],
                       reason=result.get("reason") if result.get("reason") in OUTCOMES else "unknown",
                       dispatched=result.get("dispatched") is True)
@@ -405,10 +412,34 @@ class Lab:
         check(result["ok"], "command_" + result["result"],
               {"timeout": "INCONCLUSIVE", "refused": "BLOCKED"}.get(result["result"], "FAIL"))
         check(record["dispatched"] and result["replayed"] is False, "invalid_receipt", "FAIL")
-        if command.startswith("game "):
+        if command.startswith(("game ", "box ")):
             self.report["player_actions"] += 1
             self.report["solo_actions"] = self.report["player_actions"]
         return self.read("solo")
+
+    def box(self, home):
+        keys = [c.get("id") for c in home["data"]["cats"] if not c.get("unavailable")]
+        check(len(keys) >= 2 and all(type(i) is int and 0 < i < 2**63 for i in keys)
+              and len(set(keys)) == len(keys), "need_two_eligible_residents")
+        check(not home["state"].get("local", {}).get("ids"), "box_already_in_use")
+        first, second = sorted(keys)[:2]
+        for action, key, expected in (("add", first, [first]), ("add", second, [first, second]),
+                                      ("remove", first, [second]), ("add", first, [first, second])):
+            view = self.act("box " + action, cat=key)
+            state = view["state"]
+            check(state["scene"] == "House" and state["role"] == "solo" and
+                  not state["connected"] and not state["switching"] and
+                  state["home_source"] == "last_lab_save", "box_scene_changed", "FAIL")
+            observed = state.get("local", {}).get("ids")
+            check(isinstance(observed, list), "box_unobserved", "INCONCLUSIVE")
+            party = view["data"]["party"]
+            check(len(observed) == len(expected) and set(observed) == set(expected)
+                  and len(party) == len(expected)
+                  and {c["id"] for c in party if c.get("owner") == "solo" and
+                       not c.get("unavailable")} == set(expected), "box_roster_mismatch", "FAIL")
+            self.report.setdefault("box_counts", []).append(len(observed))
+        self.report["box_observed"] = True
+        self.mark("native_box_roundtrip")
 
     def home(self):
         picker = self.act("game play")
@@ -421,6 +452,8 @@ class Lab:
         self.report["eligible_cats"] = len(r["data"]["cats"])
         self.report["box_observed"] = "ids" in s.get("local", {})
         self.mark("verified_lab_home")
+        if self.scenario == "box":
+            self.box(r)
         if self.scenario == "listen":
             s = self.act("session host")["state"]
             check(s["role"] == "host" and not s["connected"], "listener_not_idle", "FAIL")

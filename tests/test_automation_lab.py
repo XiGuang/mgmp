@@ -93,6 +93,37 @@ class LabTests(unittest.TestCase):
                 tcp.assert_called_once_with(13, 40200)
                 self.assertIn("closed_listener", run.report["checks"])
 
+    def test_box_requires_roster_observations_and_redacts(self):
+        home = dict(data=dict(cats=[dict(id=92845), dict(id=63274)]), state={})
+
+        def frame(*ids):
+            return dict(state=dict(scene="House", role="solo", connected=False, switching=False,
+                                   home_source="last_lab_save", local=dict(ids=list(ids))),
+                        data=dict(party=[dict(id=i, owner="solo") for i in ids]))
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(lab, "RESULTS", Path(temp)), \
+                patch.object(lab.subprocess, "check_output", return_value=b"fixture"):
+            run = lab.Lab("box", Path(temp))
+            self.assertTrue(run.key)
+            for duplicate in ([], [123], [123, 123], [True, 4], [None, 4]):
+                with self.assertRaisesRegex(lab.Stop, "need_two_eligible"):
+                    run.box(dict(data=dict(cats=[dict(id=i) for i in duplicate])))
+            with patch.object(run, "act", return_value=frame(92845)) as act:
+                with self.assertRaisesRegex(lab.Stop, "box_roster_mismatch"):
+                    run.box(home)
+                act.assert_called_once_with("box add", cat=63274)
+            bad = frame(63274)
+            bad["data"]["party"][0]["owner"] = "guest"
+            with patch.object(run, "act", return_value=bad):
+                with self.assertRaisesRegex(lab.Stop, "box_roster_mismatch"):
+                    run.box(home)
+            frames = [frame(63274), frame(92845, 63274), frame(92845), frame(63274, 92845)]
+            with patch.object(run, "act", side_effect=frames):
+                run.box(home)
+            self.assertEqual(run.report["box_counts"], [1, 2, 1, 2])
+            for hidden in ("92845", "63274", run.key):
+                self.assertNotIn(hidden, json.dumps(run.report))
+
     def test_positive_preflight_only(self):
         good = b"LAB     12345678\nVERIFIED   4 files"
         lab.verify_preflight(0, good)

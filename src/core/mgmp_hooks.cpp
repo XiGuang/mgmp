@@ -775,6 +775,9 @@ void __fastcall h_HouseCatClickUpd(void* self) {
     if (!house_on_click_manager_update(self)) return;
     o_HouseCatClickUpd(self);
     house_on_click_manager_update_post(self);
+#ifdef MGMP_LIVE_CONTROL
+    control::house_click_updated(self);
+#endif
 }
 
 void __fastcall h_HouseCatClickDrop(void* self) {

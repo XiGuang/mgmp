@@ -12,6 +12,7 @@ constexpr const char* help=
     "mgmp_ctl --control --pid N --json [--batch]\n"
     "One JSON object per line: positive increasing id, command, optional timeout_ms (250..20000).\n"
     "game play | game load-lab | session host | session join | session disconnect\n"
+    "box add | box remove   (requires a positive integer cat from the local lab home)\n"
     "Requires an explicitly enabled local control build and MGMP_LAB_KEY from this lab run.\n";
 
 struct Pipe {
@@ -28,14 +29,17 @@ Op parse(const std::string& name) {
     if (name=="session host") return Op::Host;
     if (name=="session join") return Op::Join;
     if (name=="session disconnect") return Op::Disconnect;
+    if (name=="box add") return Op::BoxAdd;
+    if (name=="box remove") return Op::BoxRemove;
     return {};
 }
 
-Json send(unsigned pid,uint64_t id,Op op,uint32_t wait) {
+Json send(unsigned pid,uint64_t id,Op op,uint32_t wait,uint64_t cat) {
     Request q;
     q.op=op;
     q.pid=pid;
     q.id=id;
+    q.cat=cat;
     q.deadline=GetTickCount64()+wait;
     Pipe pipe;
     const auto name=endpoint(pid);
@@ -82,12 +86,16 @@ Json execute(unsigned pid,const std::string& line) {
     auto r=Json::parse(line,nullptr,false);
     if (!r.is_object() || !r["id"].is_number_unsigned() || r["id"]==0 || !r["command"].is_string())
         return error("invalid_request");
+    auto op=parse(r["command"].get<std::string>());
+    if (op==Op{}) return error("unknown_command");
     for (const auto& item:r.items()) {
+        if (box_op(op) && item.key()=="cat") continue;
         if (item.key()!="id" && item.key()!="command" && item.key()!="timeout_ms")
             return error("unexpected_field");
     }
-    auto op=parse(r["command"].get<std::string>());
-    if (!allowed(op)) return error("unknown_command");
+    if (box_op(op) && !r["cat"].is_number_unsigned()) return error("invalid_cat");
+    const auto cat=box_op(op)?r["cat"].get<uint64_t>():0;
+    if (!allowed(op,cat)) return error("invalid_cat");
     uint32_t wait=10000;
     if (r.contains("timeout_ms")) {
         const auto& value=r.at("timeout_ms");
@@ -96,7 +104,7 @@ Json execute(unsigned pid,const std::string& line) {
         wait=value.get<uint32_t>();
     }
     const auto id=r["id"].get<uint64_t>();
-    auto result=send(pid,id,op,wait);
+    auto result=send(pid,id,op,wait,cat);
     result["id"]=id;
     result["command"]=r.at("command");
     return result;

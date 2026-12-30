@@ -16,6 +16,7 @@
 namespace fixture {
 Path root, directory, mirror;
 bool halted = false, missing_redirect = false;
+void (*place_in_fixture)(void*,void*)=nullptr;
 
 // MSVC x64 release std::string. Keep this layout even in Debug tests.
 struct NativeString {
@@ -441,6 +442,7 @@ int wal_checkpoint(void* db, const char* name,int mode,int* total,int* copied) {
     return sqlite3_wal_checkpoint_v2(static_cast<sqlite3*>(db),name,mode,total,copied);
 }
 uintptr_t addr_of_call(Call c) {
+    if (c==C_CatPlacementPlaceCat && fixture::place_in_fixture) return uintptr_t(fixture::place_in_fixture);
     if (c==C_SQLiteWalCheckpoint) return uintptr_t(&wal_checkpoint);
     if (c==C_ButtonClick) return uintptr_t(&fixture::click_button);
     if (c==C_SaveAdventure) return uintptr_t(&fixture::flush_map);

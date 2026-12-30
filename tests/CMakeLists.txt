@@ -181,6 +181,7 @@ target_compile_options(mgmp_ctl PRIVATE /utf-8 /W3)
 set_target_properties(mgmp_ctl PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_executable(test_ctl_observer test_ctl_observer.cpp mgmp_ctl_peer.cpp observer_battle.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_control.cpp
+    ${CMAKE_SOURCE_DIR}/src/session/mgmp_control_box.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect_battle.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect_map.cpp

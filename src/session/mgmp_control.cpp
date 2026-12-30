@@ -3,6 +3,7 @@
 // own updated callback, with the original button and save redirect guards.
 #include "mgmp_control.h"
 #include "mgmp_control_wire.h"
+#include "mgmp_control_box.h"
 #include "mgmp_lab_pipe.h"
 #include "mgmp_addresses.h"
 #include "mgmp_config.h"
@@ -63,6 +64,10 @@ bool permitted(Op op) {
     if (op==Op::Play || op==Op::LoadLab)
         return solo() && !savefile_local_selected() && page()==(op==Op::Play?Page::Menu:Page::Picker);
     if (page()!=Page::Home) return false;
+    if (box_op(op))
+        return solo() && savefile_local_ready() && inspect_solo_home() &&
+               hooks_is_live(T_HouseCatClickUpd) && hooks_is_live(T_ButchBoxPlace) &&
+               hooks_is_live(T_HouseRoomRemove);
     if (op==Op::Disconnect)
         return net_active() && session_own_cats() && !session_ready() && net_role()==NetRole::Host &&
                net_peer_count()<=1;
@@ -72,6 +77,7 @@ bool permitted(Op op) {
 struct Result {
     uint64_t id=0,deadline=0;
     Op op{};
+    uint64_t cat=0,other=0;
     bool dispatched=false;
     const char* status=nullptr;
     const char* reason=nullptr;
@@ -93,16 +99,16 @@ void finish(const char* status,const char* reason) noexcept {
 }
 
 // No remembered native object and no native call under the command lock.
-bool claim(Op op) noexcept {
+bool claim(Op op,uint64_t id=0,uint64_t other=0) noexcept {
     if (armed.load()!=op) return false;
     bool valid=false;
     try { valid=permitted(op); } catch (...) {}
     Lock lock;
-    if (armed.load()!=op || latest.status || latest.dispatched) return false;
+    if (armed.load()!=op || latest.status || latest.dispatched || (id && latest.id!=id)) return false;
     armed.store(Op{});
     if (GetTickCount64()>=latest.deadline) latest.finish("timeout","deadline");
     else if (!valid) latest.finish("refused","scene_or_profile_changed");
-    else latest.dispatched=true;
+    else {latest.dispatched=true;latest.other=other;}
     return latest.dispatched;
 }
 
@@ -111,7 +117,7 @@ void start(Op op) {
     {
         Lock lock;
         if (GetTickCount64()>=latest.deadline) return latest.finish("timeout","deadline");
-        if (op==Op::Play || op==Op::LoadLab) {
+        if (op==Op::Play || op==Op::LoadLab || box_op(op)) {
             armed.store(op);
             return;
         }
@@ -131,6 +137,13 @@ void advance() {
         return finish("failed","safety_gate");
     if (!r.dispatched) return;
     switch (r.op) {
+        case Op::BoxAdd:
+        case Op::BoxRemove:
+            if (!permitted(r.op)) finish("failed","scene_or_profile_changed");
+            else if (observed_placement(r.op,r.cat,r.other))
+                finish("success",r.op==Op::BoxAdd?"box_add_observed":"box_remove_observed");
+            else finish("failed","box_mismatch");
+            break;
         case Op::Play:
             if (page()==Page::Picker) finish("success","picker_observed");
             break;
@@ -183,14 +196,14 @@ struct Server {
         since=GetTickCount64();
     }
     void accept(const Request& q) {
-        Result r{q.id,q.deadline,q.op};
+        Result r{q.id,q.deadline,q.op,q.cat};
         const auto now=GetTickCount64();
-        if (q.schema!=version || q.pid!=GetCurrentProcessId() || !q.id || !allowed(q.op) || q.reserved ||
+        if (q.schema!=version || q.pid!=GetCurrentProcessId() || !q.id || !allowed(q.op,q.cat) || q.reserved ||
             memcmp(q.key,config().control_key,sizeof(q.key))) r.finish("refused","invalid_request");
         else if (q.deadline<=now || q.deadline-now>max_wait_ms) r.finish("timeout","deadline");
         else {
             Lock lock;
-            if (q.id==latest.id && q.op==latest.op) replayed=true;
+            if (q.id==latest.id && q.op==latest.op && q.cat==latest.cat) replayed=true;
             else if (q.id<=latest.id) r.finish("refused","stale_or_conflicting_id");
             else if (latest.id && !latest.status) r.finish("refused","busy");
             else latest=r;
@@ -261,5 +274,18 @@ void button_updated(void* button) {
 void selector_updated(void* selector,Click click) {
     if (!selector || !click || armed.load()!=Op::LoadLab) return;
     if (claim(Op::LoadLab)) click(selector,0,0);
+}
+void house_click_updated(void* manager) {
+    if (!manager || !box_op(armed.load())) return;
+    Result r;
+    {Lock lock;r=latest;}
+    if (!box_op(r.op) || r.status || r.dispatched) return;
+    try {
+        if (!permitted(r.op)) return finish("refused","scene_or_profile_changed");
+        Placement p;
+        if (auto why=plan_placement(manager,r.op,r.cat,p)) return finish("refused",why);
+        if (!claim(r.op,r.id,p.other)) return;
+        if (auto why=perform_placement(p)) finish("failed",why);
+    } catch (...) {finish("failed","control_error");}
 }
 } // namespace mgmp::control

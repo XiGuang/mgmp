@@ -199,6 +199,47 @@ class LiveReader(unittest.TestCase):
         self.control(p, 8, 'session host', 'refused')
         self.assertEqual(self.control(p, 9, 'session disconnect')['reason'], 'disconnected')
 
+    def test_control_box_roundtrip_and_arguments(self):
+        p, _ = self.server('control')
+        for bad in (None, True, '1', -1, 0, 1.5, 2**63):
+            self.assertEqual(self.control(p, 1, 'box add', 'refused', cat=bad)['reason'], 'invalid_cat')
+        self.control(p, 1, 'box add', 'refused')
+        self.control(p, 1, 'game play', 'refused', cat=1)
+        self.control(p, 1, 'box add', 'refused', cat=1)
+        self.control(p, 2, 'game play')
+        self.control(p, 3, 'game load-lab')
+        for i, (op, cat, reason) in enumerate((('box add', 57, 'ineligible_cat'),
+                                              ('box remove', 1, 'not_boxed')), 4):
+            result = self.control(p, i, op, 'refused', cat=cat)
+            self.assertEqual(result['reason'], reason)
+            self.assertFalse(result['dispatched'])
+        self.control(p, 6, 'box add', cat=1)
+        self.assertTrue(self.control(p, 6, 'box add', cat=1)['replayed'])
+        self.assertEqual(self.control(p, 6, 'box add', 'refused', cat=2)['reason'], 'stale_or_conflicting_id')
+        self.assertEqual(self.control(p, 7, 'box add', 'refused', cat=1)['reason'], 'already_boxed')
+        for n, op, cat, ids in ((8, 'box add', 2, [1, 2]), (9, 'box remove', 1, [2]),
+                                (10, 'box remove', 2, [])):
+            self.control(p, n, op, cat=cat)
+            self.assertEqual(self.query(p, 'snapshot')['state']['local']['ids'], ids)
+        self.control(p, 11, 'session host')
+        self.control(p, 12, 'box add', 'refused', cat=1)
+        self.control(p, 13, 'session disconnect')
+
+    def test_control_box_stops_on_unsafe_and_unconfirmed_outcomes(self):
+        for profile, reason in (('drag', 'drag_in_progress'), ('departed', 'actor_unavailable'),
+                                ('duplicate', 'ambiguous_actor'), ('boxed', 'unknown_origin'),
+                                ('pipe', 'room_unavailable'), ('reject', 'native_placement_rejected'),
+                                ('mismatch', 'box_mismatch')):
+            with self.subTest(profile=profile):
+                p, _ = self.server('control-' + profile)
+                self.control(p, 1, 'game play')
+                self.control(p, 2, 'game load-lab')
+                op = 'box remove' if profile == 'boxed' else 'box add'
+                dispatched = profile in ('reject', 'mismatch')
+                result = self.control(p, 3, op, 'failed' if dispatched else 'refused', cat=1)
+                self.assertEqual(result['reason'], reason)
+                self.assertEqual(result['dispatched'], dispatched)
+
     def test_control_real_loopback_fixture(self):
         h, port = self.server('control')
         g, _ = self.server('control', port)
