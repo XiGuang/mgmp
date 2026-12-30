@@ -96,6 +96,10 @@ python tools/automation/mixed.py reject-build
 
 此命令需要实机测试授权和 `build_control`。启动一份经过预检的真实房主和一个使用合成住宅的本机模拟客机。保持原有 HELLO、版本和资源校验。客机尝试加入一次。只有客机明确报告构建不兼容、房主自己也记录对应拒绝、没有接纳或握手完成记录、原监听仍在、正常断开和退出并通过正式存档比对才算通过。CLI 中的加入操作预期为 `failed`。运行模式为 `mixed`，PASS 仅说明这一负向用例通过。单纯断网、无法解释的超时或只收到对端拒绝均不能通过。
 
+## 出发中止排查
+
+`python tools/coop_trace.py <本轮日志> --json` 输出每个会话的 `issues` 和首次出现的日志序号。整备中收到对端取消为 `cancelled_during_departure`，本端出发装备未通过检查为 `departure_gear_rejected`，本端原版出发快照无法解析为 `private_start_rejected`。只有对方取消记录时，需要核对对端诊断。仅有一个方向、没有检查点或问题列表为空，都不足以确认联机通过。
+
 ## 双端战斗日志严格判定
 
 ```powershell

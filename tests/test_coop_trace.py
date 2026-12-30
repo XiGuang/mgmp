@@ -160,6 +160,36 @@ class TraceTests(unittest.TestCase):
                          (1, 0, "unobserved", ""))
         self.assertFalse(s["issues"])
 
+    def test_lab007_rejection_and_peer_cancel(self):
+        header = "run=aaaabbbbccccdddd side=host tick=12"
+        host, guest = parse(
+            f"ROUTE agreed {header} round=1 act=1 preference=0",
+            f"ROUTE preview {header} stage=StorageItems",
+            "EXPEDITION <- Preview hash=private",
+            "EXPEDITION Partner cancelled. Original preserved.",
+            "NET closed: 45 sent / 45 received / 0 dropped",
+            "SESSION Steam join requested",
+            "BOX local gear check failed before publication: Cannot verify departure gear against private",
+            "EXPEDITION Cannot verify departure gear against your home inventory. Original preserved.")
+        self.assertEqual(host["issues"], {"cancelled_during_departure": 4})
+        self.assertEqual(guest["issues"], {"departure_gear_rejected": 7})
+        self.assertTrue(host["preserved"] and guest["preserved"])
+        self.assertNotIn("private", json.dumps([host, guest]))
+        only, = parse("EXPEDITION Cannot verify departure gear against your home inventory. Original preserved.")
+        self.assertEqual(only["issues"], {"departure_gear_rejected": 1})
+
+    def test_departure_cancel_boundaries(self):
+        preview = "ROUTE preview run=aaaabbbbccccdddd side=guest tick=5 stage=StorageItems"
+        cancel = "EXPEDITION Partner cancelled. Original preserved."
+        for end in ("BOX both maps loaded", "EXPEDITION Own house ready.", "EXPEDITION Party verified."):
+            s, = parse(preview, end, cancel)
+            self.assertNotIn("cancelled_during_departure", s["issues"])
+        a, b = parse(preview, "NET closed:", "SESSION Steam join requested", cancel)
+        self.assertFalse(a["issues"] or b["issues"])
+        start, = parse("BOX private start rejected bytes=100 reason=personal-data")
+        self.assertEqual(start["issues"], {"private_start_rejected": 1})
+        self.assertNotIn("personal-data", json.dumps(start))
+
     def test_return_delivery(self):
         s, = parse(
             "EXPEDITION Party verified.",

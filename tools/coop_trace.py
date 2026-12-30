@@ -122,6 +122,8 @@ class Session:
     # Issue codes and first trace sequence numbers only. Never copy path,
     # Steam ID, cat/friend name, IP address or room code into the report.
     issues: dict[str, int] = field(default_factory=dict)
+    # Transient parsing state, independent of historical session counters.
+    _preparing = False
 
     def notice(self, code, seq):
         self.issues.setdefault(code, seq)
@@ -188,10 +190,20 @@ class Session:
             self.shared_clears += int(msg.startswith("shared clear "))
             self.shared_visits += int(msg.startswith("shared visit "))
         elif tag == "BOX":
+            if msg.startswith("both maps loaded"):
+                self._preparing = False
+            if msg.startswith("local gear check failed before publication:"):
+                self.notice("departure_gear_rejected", seq)
+            if msg.startswith("private start rejected "):
+                self.notice("private_start_rejected", seq)
             self.box_updates += int(msg.startswith("local revision="))
             self.joint_maps += int(msg.startswith("both maps loaded"))
             self.exhausted += int(msg.startswith("carried serial="))
         elif tag == "EXPEDITION":
+            if msg.startswith(("Own house ready.", "Party verified", "Return verified")):
+                self._preparing = False
+            if msg.startswith("Cannot verify departure gear"):
+                self.notice("departure_gear_rejected", seq)
             self.home_returns += int(msg.startswith("Own house ready."))
             if msg.startswith("Play at home independently."):
                 self.house = True
@@ -208,8 +220,11 @@ class Session:
                 self.progress = int(m[1])
                 if int(m[2]):
                     self.notice("partial_progress", seq)
-            if msg.startswith("Partner cancelled") and self.departed and not self.returned:
-                self.notice("cancelled_before_review", seq)
+            if msg.startswith("Partner cancelled"):
+                if self._preparing:
+                    self.notice("cancelled_during_departure", seq)
+                elif self.departed and not self.returned:
+                    self.notice("cancelled_before_review", seq)
             if m := ATTEMPT.match(msg):
                 self.offers = max(self.offers, int(m[1]))
             if msg.startswith(("Selection locked", "Selection sent", "selection queued")):
@@ -312,6 +327,7 @@ def analyze(lines):
                     current.departures.append(Departure(seq, head[3]))
                     last_departure = key
                 run = current.departures[-1]
+                current._preparing = True
                 run.observe(head[1], fields)
                 if run.callbacks > 1:
                     current.notice("multiple_start_callbacks", seq)
