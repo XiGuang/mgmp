@@ -336,6 +336,44 @@ class LabTests(unittest.TestCase):
             console.write_bytes(b"")
             self.assertFalse(watch.owns(proc, game))
 
+    def test_other_steam_session_is_evidence_only(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "logs").mkdir()
+            path = root / "logs/console_log.txt"
+            path.touch()
+            watch = steam_launch.Launch(root)
+            stamp = time.strftime("[%Y-%m-%d %H:%M:%S] ", time.localtime(watch.started))
+            line = stamp + "GameAction [AppID 686060, ActionID 17] : LaunchApp "
+            phase = line + "changed task to "
+            start = phase + "CheckShaderDepotManifest\n"
+            task = phase + "KickingOtherSession with private\n"
+            wait = line + "waiting for user response to KickingOtherSession private\n"
+            log = (start + task + wait).encode()
+            for bad in (start + task, start + wait, start + wait + task, start + task + wait + start,
+                        start + task + wait.replace("17]", "18]"), start + task + wait + phase + "Completed",
+                        start + task + wait + phase + "CreatingProcess",
+                        start + task + wait + stamp + 'Game process added : AppID 686060 "private", ProcID 73,'):
+                self.assertFalse(steam_launch.session_conflict(bad.encode(), watch.started))
+            self.assertFalse(steam_launch.session_conflict(log, watch.started+10))
+            path.write_bytes(log)
+            self.assertTrue(watch.conflict())
+            run = object.__new__(lab.Lab)
+            run.report = dict(checks=[])
+            with patch.object(lab, "processes", return_value=[]) as calls, \
+                    patch.object(lab.time, "monotonic", side_effect=[0, 1, 76]), patch.object(lab.time, "sleep"):
+                with self.assertRaisesRegex(lab.Stop, "steam_other_session_prompt") as stopped:
+                    run.retire_late_launch(watch)
+                self.assertEqual(stopped.exception.status, "BLOCKED")
+                calls.assert_called_once_with()
+            self.assertEqual(run.report["checks"], ["steam_launch_timeout", "no_game_during_cleanup"])
+            self.assertNotIn("private", json.dumps(run.report))
+            # This launch may not reuse a previous attempt or a rotated file.
+            self.assertFalse(steam_launch.Launch(root).conflict())
+            path.rename(root / "old")
+            path.write_bytes(log)
+            self.assertFalse(watch.conflict())
+
     def test_late_close_is_bounded_and_requires_unique_match(self):
         run = object.__new__(lab.Lab)
         run.game = Path("Mewgenics.exe")

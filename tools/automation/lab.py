@@ -380,19 +380,27 @@ class Lab:
             self.mark("steam_launch_unattributed")
             return
         until = time.monotonic() + 75
-        sent = False
+        current = None
+        seen = sent = False
         while time.monotonic() < until:
             current = processes()
             if not current and sent:
                 self.mark("late_steam_game_closed")
                 return
             if current and not sent:
+                seen = True
                 if len(current) != 1 or current[0]["mods"] or Path(current[0]["exe"]) != self.game:
                     break
                 if watch.owns(current[0], self.game):
                     reply = processes(close=current[0], steam_parent=watch.steam)
                     sent = any(r.get("late_close") is True for r in reply)
             time.sleep(.4)
+        # Keep the normal cleanup window. This evidence only classifies
+        # the failed launch. It never authorizes a close or a retry.
+        if not seen and current == [] and watch.conflict():
+            self.mark("steam_launch_timeout")
+            self.mark("no_game_during_cleanup")
+            raise Stop("steam_other_session_prompt")
         self.mark("late_steam_close_unconfirmed")
 
     def launch(self, role, explicit=False):
