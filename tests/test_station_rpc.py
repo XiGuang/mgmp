@@ -123,6 +123,99 @@ class StationRPC(unittest.TestCase):
         self.assertTrue(d['diagnostics']['frozen'])
         self.assertIsNone(d['diagnostics']['latest'])
 
+    def sample_log(self, body, name='mgmp_trace_20260101-000005.log'):
+        path = self.root / name
+        path.write_bytes(body)
+        self.addCleanup(path.unlink)
+        return path
+
+    def test_private_tail_and_stop(self):
+        p, _ = self.server('control')
+        path = self.sample_log(
+            b'log    : private\n000001 0000 CRASH handler armed -- private\n'
+            b'000002 0000 SESSION   handshake complete -- Mochi 192.0.2.1\r\n'
+            b'000003 0000 UNKNOWN private\n000004 0000 ROUTE preview run=private stage=StorageItems\n'
+            b'000005 0000 BOX gear reject cause=fields dest=2 slot=1 sources=2 remaining=1 diff=4 ')
+        call = self.station(p)
+        d = call(1, 'diagnostic summary')['diagnostics']
+        self.assertEqual([e['event'] for e in d['trace']['recent']], ['handshake', 'storage'])
+        self.assertIs(d['trace']['partial'], True)
+        self.assertIsNone(d['trace']['first_fault'])
+        self.assertFalse(d['frozen'])
+        with path.open('ab') as f:
+            f.write(b'also=0 grants=1 used=0 fresh=0\r\n000006 0000 CRASH ==== unhandled exception\n')
+            f.write(b'000007 0000 EXCEPT first-chance throw code private\n'*32)
+            f.write(b'000039 0000 BOX gear reject cause=private\n')
+            f.write(b'000040 0000 EXPEDITION Partner cancelled private\n')
+        r = call(2, 'game play', 'refused')
+        self.assertTrue(r['frozen'])
+        self.assertEqual(self.drive(p, 'status')['plays'], 0)
+        t = call(3, 'diagnostic summary')['diagnostics']['trace']
+        self.assertEqual(t['first_fault'], dict(seq=5, turn=0, event='gear_rejected'))
+        self.assertEqual(t['gear_rejection']['diff'], 4)
+        self.assertIs(t['gear_rejection']['fresh'], False)
+        self.assertFalse(t['partial'])
+        self.assertEqual(t['first_chance_throws'], 32)
+        self.assertEqual([e['event'] for e in t['recent']][-4:],
+                         ['crash', 'first_chance_throw', 'gear_rejected', 'partner_cancelled'])
+        self.assertNotIn('private', json.dumps(t))
+        self.assertNotIn('192.0.2.', json.dumps(t))
+        path.write_bytes(b'000001 0000 BOX ready\n')
+        t = call(4, 'diagnostic summary')['diagnostics']['trace']
+        self.assertEqual(t['source'], 'unavailable')
+        self.assertEqual(t['first_fault']['seq'], 5)
+
+    def test_tail_cannot_follow_ambiguous_or_linked_files(self):
+        p, _ = self.server('control')
+        body = b'000001 0000 LOCKSTEP !! HALT at turn 0: private\n'
+        self.sample_log(body, 'mgmp_trace_20260101-000005.log.extra')
+        self.sample_log(body, 'mgmp_trace_20260101-00x005.log')
+        self.assertEqual(self.station(p)(1, 'diagnostic summary')['diagnostics']['trace']['source'], 'missing')
+        path = self.sample_log(body)
+        def unavailable():
+            t = self.station(p)(1, 'diagnostic summary')['diagnostics']['trace']
+            self.assertEqual(t['source'], 'unavailable')
+            self.assertFalse(t['recent'])
+
+        alias = self.root / 'alias'
+        alias.hardlink_to(path)
+        try:
+            unavailable()
+        finally:
+            alias.unlink()
+        self.sample_log(body, 'mgmp_trace_20260101-000006.log')
+        unavailable()
+
+    def test_tail_limits_and_battle_events(self):
+        p, _ = self.server('ordinary')
+        self.sample_log(
+            b'000000000000000000004 0000 EXCEPTION private\n'
+            b'000001 0000 CRASH handler armed\n'
+            b'000002 0000 BOX gear reject cause=fields dest=3 slot=1 sources=2 remaining=1 '
+            b'diff=4 also=0 grants=1 used=0 fresh=1\n'
+            b'000003 0000 LOCKSTEP !! MISMATCH private\n' +
+            b'000004 0000 EXCEPTION ' + b'x'*288000 + b'\n' +
+            b'000005 0000 LOCKSTEP -> cat 1 private\n'*30 +
+            b'000035 0021 LOCKSTEP turn 19 AGREES with peer 1 (rng+queue+state)\n'
+            b'000036 0021 LOCKSTEP !! HALT at turn 21: private\n')
+        call = self.station(p)
+
+        def read(i):
+            return call(i, 'diagnostic summary', 'failed')['diagnostics']['trace']
+
+        t = read(1)
+        self.assertTrue(t['backlog'])
+        t = read(2)
+        self.assertFalse(t['backlog'])
+        self.assertEqual(t['oversized'], 1)
+        self.assertIsNone(t['gear_rejection'])
+        self.assertEqual(t['first_fault']['seq'], 2)
+        self.assertEqual(t['evicted'], 14)
+        self.assertEqual(len(t['recent']), 20)
+        self.assertEqual(t['recent'][-2], dict(seq=35, turn=19, event='full_agreement'))
+        self.assertEqual(t['recent'][-1]['event'], 'halt')
+        self.assertNotIn('private', json.dumps(t))
+
     def test_both_endpoints_and_route(self):
         host, guest = self.control_ready_pair()
         h, g = self.station(host), self.station(guest)

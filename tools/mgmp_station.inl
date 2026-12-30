@@ -7,6 +7,7 @@
 #include "mgmp_lab_digest.h"
 #ifdef MGMP_LAB_PAIR
 #include "mgmp_pair_client.h"
+#include "mgmp_lab_trace.h"
 #include "mgmp_room.h"
 #endif
 #include <regex>
@@ -260,9 +261,14 @@ void station(bool hosting=false) {
     }
     check(summary.menu,L"Read-only menu not confirmed. Do not select any save.");
 #ifdef MGMP_LAB_PAIR
+    lab_trace::Tail trace;
     lab_rpc::Station local(pid,paired.auth.ticket);
     bool paired_once=false,pair_failed=false;
-    if (paired.active) paired.start(pid);
+    if (paired.active) {
+        trace.open(kit.here);
+        local.follow(trace);
+        paired.start(pid);
+    }
     else
 #endif
     MessageBoxW(nullptr,L"PID + DLL + read-only menu verified.\nSelect Play and slot 1. Use the Steam room in House.\n"
@@ -276,12 +282,14 @@ void station(bool hosting=false) {
     while (WaitForSingleObject(client.h,interval)==WAIT_TIMEOUT && GetTickCount64()<until) {
 #ifdef MGMP_LAB_PAIR
         if (paired.active) {
+            if (GetTickCount64()>=next) local.collect();
             if (!pair_failed) {
                 auto state=lab_rpc::service(pid,local);
                 if (state==lab_rpc::State::Paired && !paired_once) {
                     paired_once=true;
                     paired.clear_clipboard();
                 }
+                interval=state==lab_rpc::State::Interrupted?650:50;
                 if (state==lab_rpc::State::Stopped) {
                     local.stop();
                     pair_failed=true;
@@ -305,10 +313,11 @@ void station(bool hosting=false) {
     auto result=summary.json();
 #ifdef MGMP_LAB_PAIR
     if (paired.active) {
+        local.collect();
         result["pair"]={{"connected",paired_once},{"link_stopped",pair_failed},{"host",paired.host},
                         {"diagnostics",local.diagnostics()}};
         if (!paired_once) result["status"]="BLOCKED";
-        if (summary.history.failed()) result["status"]="FAIL";
+        if (summary.history.failed() || trace.failed()) result["status"]="FAIL";
     }
 #endif
     result["station_serial"]=receipt.serial;

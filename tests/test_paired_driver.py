@@ -53,6 +53,33 @@ class DriverChecks(unittest.TestCase):
         self.assertEqual(len(driver.events), 1)
         self.assertEqual(driver.events[0]['result'], 'timeout')
 
+    def test_station_error_preserves_last_remote_evidence(self):
+        endpoint = Mock()
+        success = dict(ok=True, result='success', reason='observed',
+                       diagnostics=dict(latest=dict(scene='House')))
+        detail = dict(frozen=True, trace=dict(first_fault=dict(seq=88, event='partner_cancelled')),
+                      latest=dict(stage='aborted'))
+        endpoint.request.side_effect = [
+            success, dict(ok=False, result='failed', reason='observer_unavailable', diagnostics=detail),
+            success, lab.Stop('link_stopped', 'FAIL')]
+        driver = paired.Driver(endpoint, {})
+        for _ in range(2):
+            report = driver.diagnostics()
+            self.assertTrue(report['guest']['unavailable'])
+            self.assertFalse(report['host']['unavailable'])
+            self.assertEqual(report['guest']['trace']['first_fault']['seq'], 88)
+            self.assertEqual(driver.latest['guest']['stage'], 'aborted')
+            self.assertTrue(driver.frozen)
+        self.assertEqual(endpoint.request.call_count, 4)
+        self.assertFalse(driver.events)
+
+    def test_missing_diagnostics_cannot_pass(self):
+        endpoint = Mock()
+        driver = paired.Driver(endpoint, {})
+        endpoint.request.return_value = dict(ok=True, result='success', reason='observed')
+        self.assertTrue(all(r['unavailable'] for r in driver.diagnostics().values()))
+        self.assertTrue(driver.frozen)
+
     def test_untrusted_commands_and_malformed_receipts(self):
         endpoint = Mock()
         driver = paired.Driver(endpoint, {})

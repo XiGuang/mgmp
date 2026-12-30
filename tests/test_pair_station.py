@@ -102,6 +102,9 @@ class Paired(unittest.TestCase):
     def pair(self, profile='control-pair'):
         self.h, self.hs = self.start('--host')
         self.g, self.gs = self.start('--guest', profile)
+        self.await_pair()
+
+    def await_pair(self):
         until = time.monotonic()+4
         while not self.run_cli(self.h, self.hostkey)['paired']:
             self.assertLess(time.monotonic(), until)
@@ -111,7 +114,14 @@ class Paired(unittest.TestCase):
         return self.run_cli(self.h, self.hostkey, side, dict(id=n, command=command, **params), ok)
 
     def test_local_and_remote(self):
-        self.pair()
+        # The host has already bound its deployment. Only the guest should
+        # ever report this fixture, even when both cwd values are identical.
+        self.h, self.hs = self.start('--host')
+        log = self.root / 'mgmp_trace_20260101-185901.log'
+        log.write_bytes(b'000023 0000 SESSION handshake complete -- Mochi\n')
+        self.addCleanup(log.unlink)
+        self.g, self.gs = self.start('--guest')
+        self.await_pair()
         for p, key in ((self.h, self.hostkey), (self.g, self.guestkey)):
             self.assertEqual(self.control(p, 1, 'game play', 'refused', key=key)['reason'], 'invalid_request')
         guest = self.run_cli(self.g, self.guestkey, 'host', dict(id=1, command='game play'), False)
@@ -130,6 +140,8 @@ class Paired(unittest.TestCase):
             self.assertEqual(self.request(side, 6, 'game status')['state']['local']['count'], 2)
             d = self.request(side, 7, 'diagnostic summary')['diagnostics']
             self.assertEqual(d['last_action']['id'], 5)
+            expected = [dict(seq=23, turn=0, event='handshake')] if side == 'guest' else []
+            self.assertEqual(d['trace']['recent'], expected)
             self.assertFalse(d['frozen'])
         self.gs.stdin.close()
         self.assertEqual(self.gs.wait(5), 0)

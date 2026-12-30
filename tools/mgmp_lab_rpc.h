@@ -4,6 +4,7 @@
 #include <array>
 #include <vector>
 
+namespace lab_trace {class Tail;}
 namespace lab_rpc {
 using mgmp::rpc::Call;
 using mgmp::rpc::Kind;
@@ -20,10 +21,13 @@ public:
     explicit Station(uint32_t pid,Group group={}):pid_(pid),group_(group) {}
     Json invoke(const Call&,uint64_t deadline=0);
     void sample(const Json& frame);
+    void follow(lab_trace::Tail& tail) { trace_=&tail; }
+    void collect();
     void stop() { frozen_=true; }
     bool frozen() const { return frozen_; }
     Json diagnostics() const;
 private:
+    lab_trace::Tail* trace_=nullptr;
     uint32_t pid_;
     Group group_{};
     bool frozen_=false,connected_=false;

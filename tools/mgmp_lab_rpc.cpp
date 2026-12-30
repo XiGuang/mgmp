@@ -2,6 +2,7 @@
 // conversion and PID-verified local pipe. There is no fallback to key presses.
 #include "mgmp_ctl.h"
 #include "mgmp_lab_rpc.h"
+#include "mgmp_lab_trace.h"
 #include "mgmp_build.h"
 #include "mgmp_inspect_json.h"
 #include <bcrypt.h>
@@ -164,8 +165,14 @@ void Station::sample(const Json& frame) {
     if (history_.failed() || (connected_ && !active)) stop();
     connected_|=active;
 }
+void Station::collect() {
+    if (!trace_) return;
+    trace_->poll();
+    if (trace_->failed()) stop();
+}
 Json Station::diagnostics() const {
     auto d=history_.json();
+    if (trace_) d["trace"]=trace_->json();
     d["latest"]=latest_;
     d["last_action"]=last_action_;
     d["frozen"]=frozen_;
@@ -202,6 +209,7 @@ Json Station::roster(const Json& s,const Json& d) {
 }
 
 Json Station::execute(const Call& q,uint64_t deadline) {
+    collect();
     if (frozen_ && !read(q.kind)) return failure(q.id,"writes_frozen");
     auto result=Json{{"id",q.id},{"ok",true},{"result","success"},{"reason","observed"},
                      {"dispatched",false},{"replayed",false}};
@@ -213,10 +221,12 @@ Json Station::execute(const Call& q,uint64_t deadline) {
         sample(frame);
     } catch (...) {
         stop();
+        collect();
         auto lost=failure(q.id,"observer_unavailable","failed");
         lost["diagnostics"]=diagnostics();
         return lost;
     }
+    collect();
     const auto& s=frame.at("state");
     const auto& d=frame.at("data");
     if (read(q.kind)) {

@@ -6,6 +6,6 @@ namespace lab_rpc {
 // the shared ctl handler and returned to the bounded mailbox.
 bool exchange(uint32_t pid,mgmp::pair::Envelope& request,mgmp::pair::Reply& out,uint64_t until);
 bool start(uint32_t pid,const mgmp::pair::Access& access);
-enum class State {Waiting,Paired,Stopped};
+enum class State {Waiting,Paired,Interrupted,Stopped};
 State service(uint32_t pid,Station& local);
 }

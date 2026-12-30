@@ -123,6 +123,7 @@ class Driver:
         self.events = []
         self.marks = []
         self.latest = {}
+        self.evidence = {}
         self.last = None
         self.selected = None
 
@@ -148,7 +149,13 @@ class Driver:
             if 'state' in r:
                 self.latest[side] = r['state']
             if 'diagnostics' in r:
-                self.latest[side] = r['diagnostics'].get('latest')
+                d = r['diagnostics']
+                check(type(d) is dict, 'bad_diagnostics', 'FAIL')
+                self.evidence[side] = dict(d, unavailable=not r['ok'])
+                if d.get('latest') is not None:
+                    self.latest[side] = d['latest']
+            elif command == 'diagnostic summary' and r['ok']:
+                raise lab.Stop('missing_diagnostics', 'FAIL')
             if r.get('frozen') or (r.get('state') or {}).get('stage') == 'aborted':
                 self.frozen = True
             if not r['ok']:
@@ -159,6 +166,9 @@ class Driver:
             return r
         except lab.Stop:
             self.frozen = True
+            if command == 'diagnostic summary' or side in self.evidence:
+                d = self.evidence.setdefault(side, dict(latest=self.latest.get(side)))
+                d['unavailable'] = True
             raise
         finally:
             self.last = event
@@ -188,9 +198,10 @@ class Driver:
         rows = {}
         for side in SIDES:
             try:
-                rows[side] = self.call(side, 'diagnostic summary')['diagnostics']
-            except (lab.Stop, KeyError):
-                rows[side] = dict(unavailable=True, latest=self.latest.get(side))
+                self.call(side, 'diagnostic summary')
+            except lab.Stop:
+                pass  # Preserve a station's cached reply even when the observer is gone.
+            rows[side] = self.evidence.get(side, dict(unavailable=True, latest=self.latest.get(side)))
         return rows
 
     def probe(self, goal, preferred=None):
@@ -359,6 +370,7 @@ def interactive(driver, station, on_goal):
             continue
         if line is None or line.strip() == 'quit':
             return
+        command = side = None
         try:
             check(len(line) <= 512, 'request_too_long')
             item = json.loads(line, object_pairs_hook=unique)
@@ -378,7 +390,10 @@ def interactive(driver, station, on_goal):
                   not (set(item)-{'cat', 'act', 'round', 'preference', 'timeout_ms'}), 'invalid_request')
             emit(driver.call(side, command, **item))
         except lab.Stop as e:
-            emit(dict(event='stopped', reason=str(e), frozen=driver.frozen))
+            result = dict(event='stopped', reason=str(e), frozen=driver.frozen)
+            if command == 'diagnostic summary' and type(side) is str and side in driver.evidence:
+                result['diagnostics'] = driver.evidence[side]
+            emit(result)
         except (ValueError, KeyError, TypeError):
             emit(dict(event='invalid_input'))
 
@@ -400,7 +415,7 @@ class Run:
     def save(self, driver=None):
         if driver:
             self.report.update(checks=driver.marks, commands=driver.events, last_sample=driver.latest,
-                               writes_frozen=driver.frozen)
+                               writes_frozen=driver.frozen, diagnostics=driver.evidence)
             self.report['confirmed_commands'] = {
                 side: sum(e['side'] == side and e.get('dispatched') is True and e['result'] == 'success'
                           for e in driver.events) for side in SIDES}

@@ -55,9 +55,13 @@ bool start(uint32_t pid,const Access& a) {
 State service(uint32_t pid,Station& local) {
     Envelope e;
     Reply r;
+    // Lost local IPC may be a stalled frame or game shutdown. Permanently
+    // freeze writes and allow polling the original link for evidence. No
+    // new session, deadline, command ID or second dispatch is created.
+    auto interrupted=[&] {local.stop();return State::Interrupted;};
     e.action=Action::Poll;
     e.freeze=local.frozen();
-    if (!exchange(pid,e,r,GetTickCount64()+2500)) return State::Stopped;
+    if (!exchange(pid,e,r,GetTickCount64()+2500)) return interrupted();
     if (r.frozen) local.stop();
     if (r.result==Result::Waiting) return State::Waiting;
     if (r.result==Result::Available) return State::Paired;
@@ -73,7 +77,7 @@ State service(uint32_t pid,Station& local) {
     e.freeze=local.frozen();
     e.size=uint32_t(text.size());
     std::memcpy(e.text,text.data(),text.size());
-    if (!exchange(pid,e,r,GetTickCount64()+2500)) return State::Stopped;
+    if (!exchange(pid,e,r,GetTickCount64()+2500)) return interrupted();
     return r.result==Result::Available?State::Paired:State::Stopped;
 }
 } // namespace lab_rpc
