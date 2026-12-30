@@ -20,8 +20,9 @@ import time
 import zipfile
 
 if __package__:
-    from . import battle_sync, duo, lab
+    from . import battle_return, battle_sync, duo, lab
 else:
+    import battle_return
     import battle_sync
     import duo
     import lab
@@ -111,6 +112,9 @@ def map_checkpoint(replies, selected, choice):
               and type(point['receipt']) is str and TAG.fullmatch(point['receipt'])
               and type(point['fingerprint']) is str and re.fullmatch('[0-9a-f]{16}', point['fingerprint']), 'invalid_map_observation', 'FAIL')
         points.append(tuple(point[k] for k in ('count', 'at', 'act', 'round', 'fingerprint', 'receipt')))
+        if 'journey' in point:
+            check(battle_sync.digest(point['journey'], 32), 'invalid_journey', 'FAIL')
+            points[-1] += (point['journey'],)
         frames.append(point['frame'])
     check(points[0] == points[1], 'joint_map_mismatch', 'FAIL')
     return points[0], frames
@@ -186,6 +190,9 @@ class Driver:
         self.selected = None
         self.map_summary = self.joint_key = self.entry = self._map = None
         self.battle_checks = []
+        self.battle_returns = []
+        self.last_return_evidence = None
+        self.kit = None
         self._end = None
         self.action_error = None
         self.last_agreed = self.first_combat_error = self.last_observation = None
@@ -307,6 +314,10 @@ class Driver:
             prior, expected = observed
             event.update(expected=expected, observation_from=prior['event']['action_point'])
             self.last_observation = dict(before=prior, after=dict(event=event, readings=readings))
+        if result['status'] == 'PASS' and any(e['battle_id'] == result['battle_id']
+                                              for e in self.battle_returns):
+            event.update(status='FAIL', reason='stale_battle_id', compared_turns=0)
+            result = event
         if result['status'] == 'PASS' and 'player_base' in result:
             event['action_point'] = secrets.token_hex(8)
         if result['status'] == 'PASS' and battle_sync.end_request(readings[-1]):
@@ -329,9 +340,85 @@ class Driver:
         check(not self.frozen, 'writes_frozen', 'FAIL')
         check(battle_sync.ability(expected), 'invalid_ability')
         prior = self.last_agreed
-        check(type(point) is str and prior and prior['event'].get('action_point') == point,
+        check(type(point) is str and prior and prior['event'].get('action_point') == point
+              and not self.returned(prior),
               'stable_battle_point_required')
         return self.sync_check(observed=(prior, expected))
+
+    def returned(self, prior):
+        return any(e['battle_id'] == prior['event']['battle_id'] for e in self.battle_returns)
+
+    def return_check(self, *, point=None, expected=None, until=None):
+        """Confirm a completed node. These reads never authorize an input."""
+        check(not self.frozen, 'writes_frozen', 'FAIL')
+        prior = self.last_agreed
+        check(prior and self.entry and self.joint_key and 'joint_battle_input' in self.marks
+              and all(s.get('entry') == self.entry for s in prior['readings'][-1].values()),
+              'joint_battle_required', 'INCONCLUSIVE')
+        if until is None:
+            if point is not None or expected is not None:
+                check(battle_sync.ability(expected), 'invalid_ability')
+                check(type(point) is str and point == prior['event'].get('action_point'),
+                      'stable_battle_point_required')
+            check(all(r['state'].get('scene') == 'Map' for r in self.both().values()), 'not_on_common_map')
+            until = time.monotonic()+10
+        packet = self.last_return_evidence = dict(before=prior, entry=self.entry, origin=self.joint_key,
+                                                readings=[], expected=expected)
+        try:
+            proof, key = self._return_check(packet, until)
+        except (KeyError, TypeError, ValueError, AttributeError, lab.Stop) as exc:
+            self.frozen = True
+            fault = exc if isinstance(exc, lab.Stop) else lab.Stop('invalid_return_receipt', 'FAIL')
+            proof = dict(scope='battle_return', status=fault.status, reason=str(fault), returned=False,
+                         battle_id=prior['event']['battle_id'], compared_turns=0, utc=lab.utc())
+            self.battle_returns.append(proof)
+            packet['event'] = proof
+            if fault.status == 'FAIL' and self.first_combat_error is None:
+                self.first_combat_error = packet
+            self.save(self)
+            if 'diagnostics' not in packet:
+                packet['diagnostics'] = self.diagnostics()
+                self.save(self)
+            raise fault
+        proof['utc'] = lab.utc()
+        packet['event'] = proof
+        self.battle_returns.append(proof)
+        self.entry = None
+        self.joint_key = key
+        self.map_summary = dict(count=key[0], at=key[1], act=key[2], samples=2)
+        self.mark('joint_map_return')
+        return proof
+
+    def _return_check(self, packet, until):
+        previous = None
+        issue = 'joint_return_unconfirmed'
+        while time.monotonic() < until:
+            views = self.both('map inspect')
+            check(all(r.get('dispatched') is False for r in views.values()), 'unexpected_dispatch', 'FAIL')
+            packet['readings'] = (packet['readings']+[views])[-2:]
+            current = map_checkpoint(views, self.selected, self.choice)
+            if current:
+                key, frames = current
+                battle_return.map_boundary(self.joint_key, self.entry, key, views)
+                if previous:
+                    check(previous[0] == key, 'map_changed_during_comparison', 'FAIL')
+                    if all(a < b for a, b in zip(previous[1], frames, strict=True)):
+                        packet['diagnostics'] = self.diagnostics()
+                        try:
+                            result = battle_return.confirm(packet)
+                            check(not self.frozen, 'station_frozen', 'INCONCLUSIVE')
+                            check(not self.battle_returns or result['generation'] >
+                                  self.battle_returns[-1]['generation'], 'stale_return_checkpoint', 'FAIL')
+                            return result, key
+                        except lab.Stop as exc:
+                            issue = str(exc)
+                            if exc.status == 'FAIL' or self.frozen or issue not in (
+                                    'incomplete_trace', 'unconfirmed_return_checkpoint',
+                                    'missing_final_boundary', 'unconfirmed_completed_node'):
+                                raise
+            previous = current
+            time.sleep(.08)
+        raise lab.Stop(issue, 'INCONCLUSIVE')
 
     def end_turn(self, point):
         """One explicit action for a verified point. No implicit retry after dispatch."""
@@ -339,7 +426,8 @@ class Driver:
         check('joint_map_verified' in self.marks, 'joint_map_required')
         prior = self.last_agreed
         check(type(point) is str and prior and prior['event'].get('end_point') == point
-              and self.battle_checks[-1] is prior['event'], 'stable_battle_point_required')
+              and self.battle_checks[-1] is prior['event'] and not self.returned(prior),
+              'stable_battle_point_required')
         seen = self.sync_check()
         check(seen['status'] == 'PASS', seen['reason'], seen['status'])
         before = self.last_agreed['readings'][-1]
@@ -372,7 +460,10 @@ class Driver:
                               seen[side+'_sent'] <= a['sent'] <= seen[side+'_sent']+int(side == owner),
                               'unexpected_action_count', 'FAIL')
                 if all(s.get('scene') == 'Map' for s in current.values()):
-                    raise lab.Stop('missing_final_player_receipt', 'INCONCLUSIVE')
+                    proof = self.return_check(expected=dict(kind='endturn'), until=until)
+                    event.update(synchronized=True, returned=True, receipt=proof['last_player'])
+                    self.save(self)
+                    return proof
                 if all(s.get('scene') == 'Battle' and s.get('waiting_input') is True and
                        s.get('battle_id') == seen['battle_id'] and
                        s['actions']['applied'] == seen['applied']+1 and not s['actions']['pending'] and
@@ -526,7 +617,8 @@ class Driver:
             point = self.enter_battle()
             if goal == 'turn':
                 check(point.get('end_point'), 'end_button_unavailable', 'INCONCLUSIVE')
-                self.end_turn(point['end_point'])
+                result = self.end_turn(point['end_point'])
+                check(result['status'] == 'PASS', result['reason'], result['status'])
                 self.mark('first_end_turn_synchronized')
 
     def launch_and_compare(self, expected):
@@ -888,6 +980,16 @@ def interactive(driver, station, on_goal, on_cycle=None):
             if 'battle' in item:
                 if item == {'battle': 'sync-check'}:
                     result = driver.sync_check()
+                elif item == {'battle': 'enter'}:
+                    require_goal_version('battle', driver.kit or {})
+                    result = driver.enter_battle()
+                elif item.get('battle') == 'return-check':
+                    if len(item) == 1:
+                        result = driver.return_check()
+                    else:
+                        check(set(item) == {'battle', 'point', 'expected'}
+                              and battle_sync.ability(item['expected']), 'invalid_battle_request')
+                        result = driver.return_check(point=item['point'], expected=item['expected'])
                 elif item.get('battle') == 'verify-action':
                     check(set(item) == {'battle', 'point', 'expected'}, 'invalid_battle_request')
                     result = driver.verify_action(item['point'], item['expected'])
@@ -986,6 +1088,19 @@ class Run:
                 if driver.first_combat_error and not self.report.get('first_divergence'):
                     self.report['first_divergence'] = driver.first_combat_error
                     self.record_failure('FAIL', driver.first_combat_error['event']['reason'])
+            if driver.battle_returns:
+                closed = [e for e in driver.battle_returns if e['returned']]
+                ids = {e['battle_id'] for e in closed}
+                self.report.update(battle_returns=driver.battle_returns,
+                                   last_return_evidence=driver.last_return_evidence,
+                                   completed_battles=len(closed),
+                                   bidirectional_battles=sum(e['status'] == 'PASS' for e in closed),
+                                   compared_turns=sum(e['compared_turns'] for e in closed)
+                                   + sum(b not in ids for b, _ in points),
+                                   traced_player_actions={s: sum(e[s+'_actions'] for e in closed) for s in SIDES})
+                latest = driver.battle_returns[-1]
+                if latest['status'] != 'PASS' and self.report.get('reason') != latest['reason']:
+                    self.record_failure(latest['status'], latest['reason'])
             if driver.action_error and not self.report.get('action_error'):
                 fault = self.report['action_error'] = driver.action_error
                 if not driver.first_combat_error:
@@ -1074,6 +1189,7 @@ class Run:
             check(state['ok'] and not state['frozen'], 'pairing_stopped')
             if state.get('paired'):
                 self.driver = Driver(endpoint, duo.scenario(self.args.scenario), self.save)
+                self.driver.kit = index
                 if self.args.continuous:
                     self.lease = Lease(self.driver, self.generation, index)
                     self.report['binding'] = self.lease.check_pair()

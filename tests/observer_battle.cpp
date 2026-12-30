@@ -250,6 +250,7 @@ bool battle_scene(const std::string& name) {
         route.start();
         route.marker.put(kMarker_AtNode,route.pointers[1]);
         route.marker.put(kMarker_Selected,static_cast<void*>(nullptr));
+        route.nodes[1].put(kNode_Map,route.screen.data);
         route.nodes[1].put(kNode_Complete,uint8_t(1));
         scene("Map",false,false);
         return true;

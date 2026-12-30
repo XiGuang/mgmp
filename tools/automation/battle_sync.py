@@ -31,6 +31,16 @@ def ability(a):
             and vector(a['direction']))
 
 
+def slot_known(poll, skill):
+    slots = poll.get('slots')
+    return (poll.get('slots_read') is True and type(slots) is list and len(slots) <= 67
+            and all(valid_skill(s) for s in slots) and slots.count(skill) == 1)
+
+
+def native_matches(native, decision):
+    return native == {k: v for k, v in decision.items() if k not in ('owner', 'applied', 'skill')}
+
+
 def receipt(b, turn):
     """The native counter includes AI, independently of the network counters."""
     a = b.get('last_apply')
@@ -244,13 +254,10 @@ def action_confirmed(before, after, expected):
     if not end:
         for side in SIDES:
             poll = before[side]['battle']['input']
-            slots = poll.get('slots')
-            if (poll.get('slots_read') is not True or type(slots) is not list or len(slots) > 67
-                    or not all(valid_skill(s) for s in slots) or slots.count(expected['skill']) != 1):
+            if not slot_known(poll, expected['skill']):
                 return stop('unconfirmed_ability_slot', 'INCONCLUSIVE')
     if last['native_applies'] == first['native_applies']+1:
-        native = {k: v for k, v in decision.items() if k not in ('owner', 'applied', 'skill')}
-        if after['host']['battle']['last_apply'] != native:
+        if not native_matches(after['host']['battle']['last_apply'], decision):
             return stop('unexpected_native_application')
     for side in SIDES:
         if last[side+'_sent'] != first[side+'_sent'] + int(first['owner'] == side):

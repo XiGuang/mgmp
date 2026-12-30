@@ -48,7 +48,8 @@ class PairFixture(unittest.TestCase):
         guest = mode != '--host'
         key = self.guestkey if guest else self.hostkey
         env = dict(self.env, MGMP_LAB_KEY=key, MGMP_FIXTURE_KEY=key, MGMP_FIXTURE_MAPPING=str(self.handle))
-        station = subprocess.Popen([RPC, mode], cwd=self.root, env=env, stdin=subprocess.PIPE,
+        folder = getattr(self, 'station_dirs', {}).get(mode, self.root)
+        station = subprocess.Popen([RPC, mode], cwd=folder, env=env, stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, text=True)
 
         def close(p):
@@ -418,6 +419,85 @@ class Combat(PairFixture):
                 driver.end_turn(point)
         self.assertEqual(forwarded, ['host', 'guest'])
         self.assertEqual([e['side'] for e in driver.events if e.get('synchronized')], forwarded)
+
+
+class Return(PairFixture):
+    @staticmethod
+    def history(host):
+        # Independent fixture traces. They are deliberately never requested
+        # or sent as free-form text over the station protocol.
+        lines = ['LOCKSTEP armed ('+('host' if host else 'client')+')',
+                 'RESUME checkpoint confirmed gen=1 id=1111222233334444 target=1',
+                 'RESUME entry verified gen=1 type=5 node=1 rng=88889999aaaabbbb attempt=0',
+                 'LOCKSTEP control split agreed across 2 player(s)',
+                 'LOCKSTEP join barrier OPEN']
+        for turn in range(3):
+            lines.extend([f'LOCKSTEP turn {turn} hash rng=000000000000000f state=000000000000000c '
+                          'queue=2 chars=2/2 battle=000000000000000b membership_read=1',
+                          f'LOCKSTEP turn {turn} AGREES with peer {int(host)} (rng+queue+state)'])
+            if turn < 2:
+                direction = '->' if host == (turn == 0) else '<-'
+                lines.extend([f'LOCKSTEP {direction} cat 0 endturn slot=0:0 target=(0,0) gon=-',
+                              'APPLY type=3(endturn) abil=none target=(0,0) dir=(0,0) '
+                              'actor=private_test rng=0000000000000456'])
+        lines.append('RESUME checkpoint confirmed gen=2 id=2222333344445555 target=0')
+        return ''.join(f'{n:06} 0000 {line}\n' for n, line in enumerate(lines, 1)).encode('ascii')
+
+    def test_terminal_end_turn(self):
+        self.station_dirs = {}
+        logs = {}
+        for side in paired.SIDES:
+            folder = self.station_dirs['--'+side] = self.root / side
+            folder.mkdir()
+            self.addCleanup(folder.rmdir)
+            logs[side] = folder / 'mgmp_trace_20260101-000005.log'
+            logs[side].touch()
+            self.addCleanup(logs[side].unlink)
+        self.pair()
+        driver = paired.Driver(paired.Endpoint(live.CLI, self.h.pid, self.hostkey),
+                               dict(act='alley', preference='normal'))
+        driver.probe('map')
+        origin = driver.joint_key
+        self.drive(self.h, 'scene path-paired')
+        self.drive(self.g, 'scene path-disabled')
+        endpoint = driver.endpoint.request
+
+        def request(side, packet):
+            result = endpoint(side, packet)
+            if result['ok'] and packet['command'] == 'map select':
+                self.drive(self.g, 'scene entry')
+                self.drive(self.g, 'scene owner-host')
+            if result['ok'] and packet['command'] == 'battle end-turn':
+                self.drive(self.g if side == 'host' else self.h, 'scene receive-end')
+                if side == 'guest':
+                    for role, game in zip(paired.SIDES, (self.h, self.g), strict=True):
+                        self.drive(game, 'scene return-map')
+                        with logs[role].open('ab') as out:
+                            out.write(self.history(role == 'host'))
+            return result
+
+        driver.endpoint.request = request
+        point = driver.enter_battle()
+        guest = driver.end_turn(point['end_point'])
+        proof = driver.end_turn(guest['end_point'])
+        self.assertEqual((proof['status'], proof['reason']), ('PASS', 'common_map_return'))
+        self.assertEqual((proof['host_actions'], proof['guest_actions'], proof['compared_turns']), (1, 1, 3))
+        self.assertEqual((proof['last_player']['owner'], proof['turn']), ('guest', 2))
+        self.assertEqual([e['side'] for e in driver.events if e.get('synchronized')], ['host', 'guest'])
+        self.assertIsNone(driver.entry)
+        self.assertTrue(driver.events[-1]['returned'])
+        self.assertEqual(driver.joint_key[1], 1)
+        self.assertEqual(origin[6], driver.joint_key[6])
+        self.assertNotEqual(origin[5], driver.joint_key[5])
+        self.assertNotIn('private_test', json.dumps(driver.last_return_evidence))
+        for action, marker in ((driver.end_turn, guest['end_point']),
+                               (lambda p: driver.verify_action(p, dict(kind='ability', target=[1, 1],
+                                direction=[1, 0], skill=dict(kind='move', index=0))), guest['action_point'])):
+            with self.assertRaisesRegex(lab.Stop, 'stable_battle_point_required'):
+                action(marker)
+        with self.assertRaisesRegex(lab.Stop, 'joint_battle_required'):
+            driver.return_check()
+        self.assertFalse(driver.frozen)
 
 
 class Receipts(PairFixture):

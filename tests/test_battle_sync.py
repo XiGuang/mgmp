@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from automation import battle_sync as sync, paired, lab
+from automation import battle_return, battle_sync as sync, paired, lab
 
 
 def samples(frame=1):
@@ -352,6 +352,165 @@ class Turns(unittest.TestCase):
         self.assertNotIn('first_divergence', self.report.report)
         self.assertEqual(self.report.report['synchronized_battle_actions']['guest'], 0)
         self.assertEqual(len(self.writes), 1)
+
+
+class ReturnChecks(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = object.__new__(paired.Run)
+        self.out.out = Path(self.tmp.name)
+        self.out.report = dict(status='PASS', uncovered=['battle'])
+        self.driver = d = paired.Driver(Mock(), dict(act='alley', preference='normal'), self.out.save)
+        d.marks = ['joint_map_verified', 'joint_battle_input']
+        d.selected = {s: [dict(tag=f'{i:032x}') for i in ids]
+                      for s, ids in zip(sync.SIDES, ((1, 2), (3, 4)), strict=True)}
+        d.entry = dict(index=1, type=5, count=4, fingerprint='d'*16)
+        d.joint_key = (4, 0, 'alley', 1, 'd'*16, 'e'*32, 'f'*32)
+        self.expected = ability('spell', 2)
+        self.dest, self.diagnostics = {}, {}
+        for side, s in action_views(8, self.expected, applied=True, reactions=True).items():
+            host = side == 'host'
+            state = dict(role=side, connected=True, pair=s['pair'], stage='adventure', scene='Map',
+                         controllable=True, switching=False, starts=1, halted=False, diverged=False)
+            previous = {k: s['battle'][k] for k in ('count', 'native_applies', 'last_apply', 'last_player')}
+            previous.update(player_base=7, battle_id=s['battle_id'], turn=s['turn'], actions=s['actions'])
+            party = dict(four=True, members=[dict(c, owner=k, source='verified_launch')
+                                           for k in sync.SIDES for c in d.selected[k]])
+            m = dict(observed=True, frame=1, at=1, count=4, round=1, act='alley', preference='normal',
+                     party=party, fingerprint='d'*16, receipt='c'*32, journey='f'*32, previous=previous,
+                     direct_status='observed', direct_combat=[])
+            self.dest[side] = dict(map=m, state=state)
+            combat = dict(host=host, entered=True, node=1, type=5, turns=8, agreed=8, sent=1, received=1,
+                          native_applies=18, generation=1, battle_id=s['battle_id'], issue=None, complete=True,
+                          returned=True, control_checked=True, barrier_open=True, pending=False, receipt='9'*32)
+            trace = dict(source='open', partial=False, backlog=False, oversized=0, first_fault=None, combat=combat)
+            self.diagnostics[side] = dict(halted=False, mismatch=False, aborted=False, frozen=False, trace=trace)
+
+        self.poll = 1
+
+        def request(side, item):
+            reply = dict(ok=True, result='success', reason='observed', dispatched=False)
+            cmd = item['command']
+            if cmd == 'battle status':
+                row = action_views(self.poll, self.expected)[side]
+                self.poll += 1
+                row['entry'] = d.entry
+                row['battle'].update(player_base=7, last_player=dict(ability(), actor=2, turn=3, owner='host',
+                                                                     applied=8, request=1))
+                return dict(reply, state=row)
+            if cmd == 'diagnostic summary':
+                return dict(reply, diagnostics=self.diagnostics[side])
+            if cmd == 'game status':
+                return dict(reply, state=self.dest[side]['state'])
+            self.assertEqual(cmd, 'map inspect')
+            self.dest[side]['map']['frame'] += 1
+            return dict(reply, **json.loads(json.dumps(self.dest[side])))
+
+        d.endpoint.request.side_effect = request
+        self.marker = d.sync_check()['action_point']
+
+    def test_checked_return_is_read_only_and_consumes_last_marker(self):
+        d = self.driver
+        with self.assertRaisesRegex(lab.Stop, 'stable_battle_point_required'):
+            d.return_check(point='bad', expected=self.expected)
+        proof = d.return_check(point=self.marker, expected=self.expected)
+        self.assertTrue(proof['confirmed_expected'])
+        self.assertEqual((proof['status'], proof['reason']), ('PASS', 'common_map_return'))
+        self.assertEqual((proof['outcome'], proof['settlement']), ('unknown', 'NOT_RUN'))
+        self.assertEqual(proof['last_player']['skill'], self.expected['skill'])
+        report = self.out.report
+        self.assertEqual((report['completed_battles'], report['bidirectional_battles']), (1, 1))
+        self.assertEqual((report['compared_turns'], report['player_actions']), (8, 0))
+        self.assertEqual(report['traced_player_actions'], dict(host=1, guest=1))
+        self.assertFalse(d.events)
+        self.assertFalse(d.frozen)
+        with self.assertRaisesRegex(lab.Stop, 'stable_battle_point_required'):
+            d.verify_action(self.marker, self.expected)
+        with self.assertRaisesRegex(lab.Stop, 'joint_battle_required'):
+            d.return_check()
+
+    def test_conflict_records_first_error_and_freezes(self):
+        change(self.diagnostics, 'trace.combat.receipt', '4'*32)
+        with self.assertRaisesRegex(lab.Stop, 'combat_receipt_mismatch'):
+            self.driver.return_check()
+        report = self.out.report
+        self.assertEqual((report['status'], report['completed_battles']), ('FAIL', 0))
+        self.assertEqual(report['compared_turns'], 1)
+        self.assertEqual(report['first_divergence']['event']['reason'], 'combat_receipt_mismatch')
+        self.assertEqual(report['last_agreed']['event']['turn'], 5)
+        self.assertTrue(self.driver.frozen)
+        self.assertFalse(self.driver.events)
+
+    def test_map_label_does_not_allow_substitution(self):
+        for row in self.dest.values():
+            row['map']['journey'] = '1'*32
+        with self.assertRaisesRegex(lab.Stop, 'journey_changed'):
+            self.driver.return_check()
+        self.assertEqual(self.out.report['status'], 'FAIL')
+
+    def test_missing_terminal_never_retries_a_write(self):
+        del self.dest['guest']['map']['previous']
+        with patch.object(paired.time, 'monotonic', side_effect=[0, 1, 2, 11]):
+            with self.assertRaisesRegex(lab.Stop, 'missing_final_boundary'):
+                self.driver.return_check()
+        self.assertEqual(self.out.report['status'], 'INCONCLUSIVE')
+        self.assertTrue(self.driver.frozen)
+        self.assertFalse(self.driver.events)
+
+    def test_both_roles_must_have_played(self):
+        for pair in self.driver.last_agreed['readings']:
+            for side in sync.SIDES:
+                pair[side]['battle']['last_player']['owner'] = 'guest'
+        for role in sync.SIDES:
+            self.diagnostics[role]['trace']['combat'].update(sent=2 if role == 'guest' else 0,
+                                                            received=2 if role == 'host' else 0)
+        result = self.driver.return_check()
+        self.assertEqual((result['status'], result['reason']), ('INCONCLUSIVE', 'direction_not_exercised'))
+        self.assertTrue(result['returned'])
+        self.assertEqual(self.out.report['bidirectional_battles'], 0)
+        self.assertEqual(self.out.report['status'], 'INCONCLUSIVE')
+
+    def test_terminal_conflicts_and_insufficient_evidence(self):
+        before = self.driver.last_agreed['readings'][-1]
+        states = {s: self.dest[s]['map']['previous'] for s in sync.SIDES}
+        packet = dict(d=self.diagnostics['guest'], final=states['guest'])
+        for field, value, reason in [
+            ('d.trace.combat.host', True, 'wrong_trace_role'),
+            ('d.trace.combat.generation', 3, 'return_generation_mismatch'),
+            ('d.trace.combat.sent', 2, 'trace_action_mismatch'),
+            ('d.trace.combat.node', 3, 'unexpected_trace_entry'),
+            ('d.trace.combat.native_applies', 17, 'native_application_count'),
+            ('d.trace.first_fault', dict(event='crash'), 'crash'),
+            ('d.mismatch', True, 'mismatch'),
+            ('final.turn', 8, 'unexpected_final_boundary'),
+            ('final.actions.sent', 5, 'final_application_mismatch'),
+            ('final.last_player.owner', 'host', 'final_receipt_mismatch'),
+            ('final.last_player.request', 24, 'unexpected_player_request'),
+            ('final.player_base', 8, 'action_counter_rewind'),
+            ('d.trace.partial', True, 'incomplete_trace'),
+            ('d.trace.oversized', 1, 'incomplete_trace'),
+            ('d.trace.backlog', True, 'incomplete_trace'),
+            ('d.trace.source', 'missing', 'missing_trace'),
+            ('d.trace.combat.agreed', 7, 'unconfirmed_return_checkpoint'),
+            ('d.trace.combat.receipt', None, 'unconfirmed_return_checkpoint'),
+            ('d.trace.combat.generation', True, 'unknown_combat_record'),
+            ('d.trace.combat.pending', True, 'unconfirmed_return_checkpoint'),
+            ('d.trace.combat.issue', 'interrupted', 'unconfirmed_return_checkpoint'),
+            ('final.actions.pending', 1, 'unsettled_actions'),
+            ('final.last_player', None, 'missing_player_receipt'),
+            ('final.native_applies', True, 'missing_final_boundary')]:
+            with self.subTest(field=field):
+                case = json.loads(json.dumps(packet))
+                change(dict(guest=case), field, value)
+                with self.assertRaisesRegex(lab.Stop, reason) as cm:
+                    battle_return.verify(before, self.driver.entry, dict(states, guest=case['final']),
+                                         dict(self.diagnostics, guest=case['d']), self.expected)
+                missing = reason.startswith(('incomplete_', 'missing_', 'unconfirmed_', 'unknown_', 'unsettled_'))
+                self.assertEqual(cm.exception.status, 'INCONCLUSIVE' if missing else 'FAIL')
+        with self.assertRaisesRegex(lab.Stop, 'unexpected_player_action'):
+            battle_return.verify(before, self.driver.entry, states, self.diagnostics,
+                                 dict(self.expected, target=[8, 5]))
 
 
 class Checks(unittest.TestCase):

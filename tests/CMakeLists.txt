@@ -385,6 +385,10 @@ if(MGMP_TEST_PYTHON)
             "${CMAKE_CURRENT_SOURCE_DIR}/test_pair_station.py" "$<TARGET_FILE:mgmp_ctl>"
             "$<TARGET_FILE:test_ctl_observer>" "$<TARGET_FILE:test_station_rpc>" Combat)
         set_tests_properties(test_pair_battle PROPERTIES TIMEOUT 60)
+        add_test(NAME test_pair_return COMMAND "${MGMP_TEST_PYTHON}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_pair_station.py" "$<TARGET_FILE:mgmp_ctl>"
+            "$<TARGET_FILE:test_ctl_observer>" "$<TARGET_FILE:test_station_rpc>" Return)
+        set_tests_properties(test_pair_return PROPERTIES TIMEOUT 60)
         foreach(side IN ITEMS host guest)
             add_test(NAME test_pair_receipts_${side} COMMAND "${MGMP_TEST_PYTHON}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/test_pair_station.py" "$<TARGET_FILE:mgmp_ctl>"

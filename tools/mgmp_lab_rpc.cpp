@@ -407,9 +407,16 @@ Json Station::shared_map(const Json& s,const Json& d) {
     }
     auto encoded=material.dump();
     const auto receipt=label_bytes(group_,encoded.data(),ULONG(encoded.size()));
-    if (receipt.is_null()) return nullptr;
+    // The current marker changes across a battle. Bind the run, launch and
+    // ordered map to the invitation separately so a new run cannot stand in
+    // for the original one, even if both peers agree on its current marker.
+    material[0]="journey-v1";
+    material[6]=nullptr;
+    encoded=material.dump();
+    const auto journey=label_bytes(group_,encoded.data(),ULONG(encoded.size()));
+    if (receipt.is_null() || journey.is_null()) return nullptr;
     if (sample!=map_tick_) {map_tick_=sample;++map_sequence_;}
-    Json point={{"observed",true},{"frame",map_sequence_},{"receipt",receipt},{"party",group},
+    Json point={{"observed",true},{"frame",map_sequence_},{"receipt",receipt},{"journey",journey},{"party",group},
             {"act",a},{"round",r["round"]},{"preference",r["preference"]},
             {"count",m["count"]},{"at",m["at"]},{"fingerprint",hash}};
     if (s.contains("battle")) {
