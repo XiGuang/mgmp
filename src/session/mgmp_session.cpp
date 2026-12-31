@@ -789,7 +789,12 @@ void session_update() {
         switch (m.type) {
             case MSG_HELLO:
                 handle_hello(m.from, m.hello);
-                if (g.phase == Phase::Refused) { net_msg_release(m); return; }
+                // WELCOME can already have elicited a resume Auth. Leave the
+                // rest of the queue for the Ready handler, as the client does.
+                if (g.phase == Phase::Ready || g.phase == Phase::Refused) {
+                    net_msg_release(m);
+                    return;
+                }
                 break;
 
 

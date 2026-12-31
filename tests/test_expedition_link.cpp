@@ -1125,9 +1125,18 @@ void run(bool guest,const std::string& mode) {
 }
 } // namespace
 
+// On one TCP resume, force the guest's Auth into the host queue before the
+// HELLO handler returns. Its first two entries were HELLO and the local roster.
+static thread_local bool wait_for_resume_auth = false;
 namespace mgmp {
 void lockstep_pump() { drain_game_messages(); }
 void log_line(const char*,const char* fmt,...) {
+    if (wait_for_resume_auth && !strcmp(fmt,"handshake complete -- %s")) {
+        wait_for_resume_auth = false;
+        const auto deadline = GetTickCount64()+3000;
+        while (net_stats().received < 3 && GetTickCount64() < deadline) Sleep(1);
+        CHECK(net_stats().received >= 3);
+    }
     va_list args; va_start(args,fmt); std::vprintf(fmt,args); va_end(args);
     std::puts("");
 }
@@ -1149,6 +1158,7 @@ int main(int argc, char** argv) {
     }
     const bool cycle_lab=cycle && mode.back()=='l';
     const bool cycle_steam=cycle_lab || (cycle && mode.back()=='s');
+    wait_for_resume_auth = cycle_step==2 && !cycle_steam && !guest;
     const bool shared=mode.rfind("shared_",0)==0;
     const bool selection=mode=="lost_selection" || mode=="lost_selection_ack" ||
                          mode=="selection_timeout" || mode=="slow_selection";
@@ -1237,6 +1247,7 @@ int main(int argc, char** argv) {
     else if (native) run_box(guest,mode);
     else if (shared) shared_campaign(guest,guest && !steam_mode?uint16_t(std::atoi(argv[2])):0);
     else run(guest,(mode=="mismatch" || mode=="missing_redirect" || steam_mode || !delivery_test.empty())?"success":mode);
+    CHECK(!wait_for_resume_auth);
     if (steam_mode) net_steam_pump();
     if (!guest) {
         CHECK(WaitForSingleObject(proc.hProcess,12000)==WAIT_OBJECT_0);
