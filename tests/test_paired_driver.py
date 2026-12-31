@@ -181,6 +181,52 @@ class AttendedChecks(unittest.TestCase):
             self.assertNotIn('key', first)
 
 
+class Encounter(unittest.TestCase):
+    @staticmethod
+    def driver():
+        return Mock(entry={'index': 1, 'type': 5}, policy=[], battle_returns=[])
+
+    def test_bounded_opening_stops_on_first_return_or_failure(self):
+        limit = dict(status='INCONCLUSIVE', reason='action_limit')
+        success = dict(status='PASS', reason='common_map_return', returned=True)
+        for outcomes in ([limit]*4, [success], [limit, success], [dict(status='FAIL', reason='mismatch')],
+                         [limit, dict(status='INCONCLUSIVE', reason='policy_interrupted')]):
+            stop = Mock(return_value=False)
+            with patch.object(paired.battle_player, 'run', side_effect=outcomes) as play:
+                result = paired.battle_player.encounter(self.driver(), stop)
+            self.assertEqual(result, outcomes[-1])
+            self.assertEqual([(e.args[1], e.kwargs['spells']) for e in play.call_args_list],
+                             [(1, False), (3, True), (2, False), (58, True)][:len(outcomes)])
+            for step in play.call_args_list:
+                self.assertEqual(step.kwargs['seed'], 57)
+                self.assertIs(step.kwargs['levelups'], True)
+                self.assertIs(step.kwargs['interrupted'], stop)
+        for change in (dict(entry=None), dict(policy=[{}]), dict(battle_returns=[{}])):
+            driver = self.driver()
+            driver.configure_mock(**change)
+            with self.assertRaisesRegex(lab.Stop, 'first_encounter_required'):
+                paired.battle_player.encounter(driver)
+
+    def test_one_shot_requires_attended_station(self):
+        for serial in (None, True, 10, '11'):
+            with self.assertRaisesRegex(lab.Stop, 'level_kit_required'):
+                paired.require_goal_version('encounter', dict(serial=serial))
+        paired.require_goal_version('encounter', dict(serial=11))
+        with patch.object(paired, 'Run') as launch, patch('sys.stderr'):
+            for args in (['encounter'], ['map', '--continuous'], ['battle', '--continuous']):
+                with patch.object(sys, 'argv', ['paired', '--kit', '.', '--goal', *args]):
+                    with self.assertRaises(SystemExit) as error:
+                        paired.main()
+                    self.assertEqual(error.exception.code, 2)
+            launch.assert_not_called()
+            with patch.object(sys, 'argv', ['paired', '--kit', '.', '--goal', 'encounter', '--continuous']):
+                paired.main()
+            options = launch.call_args.args[1]
+            self.assertTrue(options.continuous)
+            self.assertFalse(options.interactive)
+            launch.return_value.execute.assert_called_once_with()
+
+
 class ReportPublication(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -195,6 +241,25 @@ class ReportPublication(unittest.TestCase):
         r.report = r.new_report('battle')
         r.save()
         self.path = r.out / 'summary.json'
+
+    def test_encounter_never_passes_on_limit_or_missing_final_evidence(self):
+        r = self.runlog
+        r.index = dict(serial=11)
+        r.driver.probe = Mock()
+        r.driver.diagnostics = Mock(return_value={})
+        for outcome, expected in (
+                (dict(status='INCONCLUSIVE', reason='action_limit'), 'action_limit'),
+                (dict(status='PASS', reason='input_wait'), 'incomplete_encounter'),
+                (dict(status='PASS', reason='common_map_return', returned=True), 'missing_policy')):
+            r.driver.frozen = False
+            with patch.object(paired.battle_player, 'encounter', return_value=outcome), patch.object(paired, 'emit'):
+                r.scenario('encounter')
+            self.assertEqual((r.report['status'], r.report['reason']), ('INCONCLUSIVE', expected))
+            self.assertTrue(r.driver.frozen)
+        r.report.update(status='FAIL', reason='host_cleanup_unconfirmed')
+        r.archive()
+        self.assertEqual(r.report['reason'], 'host_cleanup_unconfirmed')
+        self.assertNotEqual(r.report['policy_audit']['status'], 'PASS')
 
     def test_rename_retries_never_repeat_a_dispatch(self):
         r = self.runlog

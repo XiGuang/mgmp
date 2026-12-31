@@ -1192,6 +1192,25 @@ class ReturnChecks(unittest.TestCase):
                  result='common_map_return', receipt=report['commands'][3]['receipt'], levelups=upgrades is not None)]
         return json.loads(json.dumps(report))
 
+    def test_encounter_schedule_is_rechecked_only_for_the_one_shot_goal(self):
+        report = dict(self.policy_packet(), scenario='encounter')
+        end, spell = report['battle_policy']
+        for row in (end, spell):
+            row.update(levelups=True, ranking=dict(boundary=[3, 1], basis='boundary', tile=[3, 1]))
+        self.assertEqual(policy_replay.audit(report)['status'], 'PASS')
+        different = '1'*16 if end['battle_id'] != '1'*16 else '2'*16
+        for change in (dict(seed=58), dict(levelups=False), dict(battle_id=different)):
+            other = dict(report, battle_policy=[dict(end, **change), spell])
+            self.assertEqual(policy_replay.audit(other)['reason'], 'encounter_plan_mismatch')
+        for history in ([spell], [end, spell, spell], [end]*4+[spell], [end]*5+[spell], [end]*65):
+            result = policy_replay.audit(dict(report, battle_policy=history))
+            self.assertEqual(result['reason'], 'encounter_action_limit' if len(history) > 64
+                             else 'unexpected_encounter_spell')
+        policy_replay.encounter_schedule([end, spell, dict(spell, owner='host')]+[end]*61, end['battle_id'])
+        del end['ranking']
+        self.assertEqual(policy_replay.audit(report)['reason'], 'encounter_plan_mismatch')
+        self.assertEqual(policy_replay.audit(dict(report, scenario='battle'))['status'], 'PASS')
+
     def test_policy_does_not_accept_an_invented_position_or_move(self):
         report = self.policy_packet()
         end, spell = report['battle_policy']

@@ -20,7 +20,7 @@ import time
 import zipfile
 
 if __package__:
-    from . import battle_player, battle_return, battle_sync, duo, lab, level_choice
+    from . import battle_player, battle_return, battle_sync, duo, lab, level_choice, policy_replay
 else:
     import battle_player
     import battle_return
@@ -28,6 +28,7 @@ else:
     import duo
     import lab
     import level_choice
+    import policy_replay
 
 check = lab.check
 SIDES = duo.SIDES
@@ -1050,6 +1051,8 @@ def source_index():
 
 
 def require_goal_version(goal, index):
+    if goal == 'encounter':
+        check(type(index.get('serial')) is int and index['serial'] >= 11, 'level_kit_required')
     if goal in ('battle', 'turn'):
         check(type(index.get('serial')) is int and index['serial'] >= 8, 'battle_kit_required')
 
@@ -1268,9 +1271,26 @@ class Run:
         statuses = {r['status'] for r in self.completed} | {self.report['status']}
         return next(s for s in ('FAIL', 'BLOCKED', 'INCONCLUSIVE', 'NOT_RUN', 'PASS') if s in statuses)
 
+    def verify_encounter(self):
+        if self.report.get('scenario') != 'encounter':
+            return
+        proof = policy_replay.audit(self.report)
+        self.report['policy_audit'] = proof
+        if self.report['status'] != 'PASS':
+            return
+        if proof['status'] != 'PASS':
+            self.record_failure(proof['status'], proof['reason'])
+            return
+        uncovered = self.report['uncovered']
+        if 'battle' in uncovered:
+            uncovered.remove('battle')
+        for task in ('outcome', 'settlement'):
+            if task not in uncovered:
+                uncovered.append(task)
+
     def archive(self):
         self.report['ended'] = lab.utc()
-        self.save(self.driver)
+        self.save(self.driver, audit=True)
         if self.args.continuous:
             filename = f'round-{self.generation:03d}.json'
             with (self.out / filename).open('x', encoding='ascii') as f:
@@ -1279,7 +1299,7 @@ class Run:
                                        status=self.report['status'], reason=self.report['reason']))
             self.save()
 
-    def save(self, driver=None):
+    def save(self, driver=None, *, audit=False):
         if driver:
             self.report.update(checks=driver.marks, commands=driver.events, last_sample=driver.latest,
                                writes_frozen=driver.frozen, diagnostics=driver.evidence,
@@ -1351,6 +1371,8 @@ class Run:
                 1+int(e.get('confirmation_dispatched') is True) for e in actions if e.get('dispatched') is True)
             if driver.map_summary and 'map' in self.report['uncovered']:
                 self.report['uncovered'].remove('map')
+        if audit:
+            self.verify_encounter()
         # A permanent publication failure must not prevent the normal, single
         # shutdown of both supervisors. Keep filling the in-memory report.
         if 'evidence_error' in self.report:
@@ -1494,11 +1516,28 @@ class Run:
         options.update(preferred or {})
         try:
             require_goal_version(goal, self.index)
-            d.probe(goal, options)
+            if goal == 'encounter':
+                check(self.args.continuous, 'attended_station_required')
+                d.probe('battle', options)
+                outcome = battle_player.encounter(d, interrupted=lambda: self.station.poll() is not None)
+                if outcome.get('status') != 'PASS':
+                    state = outcome.get('status')
+                    raise lab.Stop(outcome.get('reason', 'incomplete_encounter'),
+                                   state if state in ('FAIL', 'BLOCKED') else 'INCONCLUSIVE')
+                check(outcome.get('returned') is True and outcome.get('reason') == 'common_map_return',
+                      'incomplete_encounter', 'INCONCLUSIVE')
+            else:
+                d.probe(goal, options)
             self.report['status'] = 'PASS'
+            if goal == 'encounter':
+                # Build the proof from this exact driver state before publishing
+                # any success, then recheck after the supervised shutdown.
+                self.save(d, audit=True)
         except lab.Stop as e:
             self.report.update(status=e.status, reason=str(e))
         finally:
+            if goal == 'encounter' and self.report['status'] != 'PASS':
+                d.frozen = True
             self.report['diagnostics'] = d.diagnostics()
             if d.frozen and self.report['status'] == 'PASS':
                 self.report.update(status='INCONCLUSIVE', reason='diagnostics_incomplete')
@@ -1579,17 +1618,19 @@ class Run:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--kit', required=True, type=Path, help='installed signed station directory')
-    parser.add_argument('--goal', choices=GOALS, required=True)
+    parser.add_argument('--goal', choices=(*GOALS, 'encounter'), required=True)
     parser.add_argument('--scenario', type=Path, default=duo.DEFAULT)
     parser.add_argument('--host-cats', type=int, nargs=2)
     parser.add_argument('--guest-cats', type=int, nargs=2)
     parser.add_argument('--interactive', action='store_true')
     parser.add_argument('--close-host', action='store_true', help='ask the verified local game to close normally')
     parser.add_argument('--continuous', action='store_true',
-                        help='keep a visible, attended pairing for up to 90 minutes (requires --interactive)')
+                        help='attended pairing for up to 90 minutes with --interactive or --goal encounter')
     args = parser.parse_args()
-    if args.continuous and not args.interactive:
-        parser.error('--continuous requires --interactive')
+    if args.goal == 'encounter' and not args.continuous:
+        parser.error('--goal encounter requires --continuous on both attended stations')
+    if args.continuous and not args.interactive and args.goal != 'encounter':
+        parser.error('--continuous requires --interactive or --goal encounter')
     return Run(args.kit.resolve(), args).execute()
 
 

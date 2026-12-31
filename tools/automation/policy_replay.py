@@ -90,6 +90,19 @@ def decision(row, command, start, states):
     return skill['kind']
 
 
+def encounter_schedule(history, battle):
+    """One-shot runs have a fixed first battle, seed and limited spell windows."""
+    windows = [allow for count, allow in battle_player.ENCOUNTER_STAGES for _ in range(count)]
+    require(len(history) <= len(windows), 'encounter_action_limit')
+    cast = set()
+    for i, row in enumerate(history):
+        require(row['battle_id'] == battle and same(row['seed'], battle_player.ENCOUNTER_SEED)
+                and row.get('levelups') is True and 'ranking' in row, 'encounter_plan_mismatch')
+        if (row.get('skill') or {}).get('kind') == 'spell':
+            require(windows[i] and row['owner'] not in cast, 'unexpected_encounter_spell')
+            cast.add(row['owner'])
+
+
 def replay(summary, report):
     fault = sync.first_fault(summary)
     require(not fault, fault)
@@ -100,6 +113,8 @@ def replay(summary, report):
     battle = history[-1]['battle_id']
     measured(sync.digest(battle), 'missing_battle')
     report['battle_id'] = battle
+    if summary.get('scenario') == 'encounter':
+        encounter_schedule(history, battle)
     plan = [(i, item) for i, item in enumerate(history) if item['battle_id'] == battle]
     actions = [e for e in summary['commands'] if e.get('battle_id') == battle
                and e['command'] in ('battle end-turn', 'battle confirm')]

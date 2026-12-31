@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
@@ -543,7 +544,7 @@ class ReturnBase(PairFixture):
         lines.append('RESUME checkpoint confirmed gen=2 id=2222333344445555 target=0')
         return ''.join(f'{n:06} 0000 {line}\n' for n, line in enumerate(lines, 1)).encode('ascii')
 
-    def prepare_end(self):
+    def prepare_end(self, *, at_map=True):
         self.station_dirs = {}
         logs = {}
         for side in paired.SIDES:
@@ -556,9 +557,16 @@ class ReturnBase(PairFixture):
         self.pair()
         driver = paired.Driver(paired.Endpoint(live.CLI, self.h.pid, self.hostkey),
                                dict(act='alley', preference='normal'))
-        driver.probe('map')
-        self.drive(self.h, 'scene path-paired')
-        self.drive(self.g, 'scene path-disabled')
+        if at_map:
+            driver.probe('map')
+        enter = driver.enter_battle
+
+        def ready():
+            self.drive(self.h, 'scene path-paired')
+            self.drive(self.g, 'scene path-disabled')
+            return enter()
+
+        driver.enter_battle = ready
         return driver, logs
 
 
@@ -643,7 +651,7 @@ class Return(ReturnBase):
 
 class UpgradeJourney(ReturnBase):
     def test_automatic_upgrades_and_full_policy_return(self):
-        driver, logs = self.prepare_end()
+        driver, logs = self.prepare_end(at_map=False)
         endpoint = driver.endpoint.request
         driver.kit = dict(serial=11)
 
@@ -673,23 +681,37 @@ class UpgradeJourney(ReturnBase):
             return result
 
         driver.endpoint.request = request
-        driver.enter_battle()
         with self.assertRaisesRegex(lab.Stop, 'stable_level_point_required'):
             driver.call('host', 'level select', frame=4, request=1, index=0, sequence=0)
-        proof = paired.battle_player.run(driver, 2, levelups=True)
+        run = object.__new__(paired.Run)
+        run.out = self.root
+        run.completed = []
+        run.index = driver.kit
+        run.commit = 'a'*40
+        run.generation = 1
+        run.driver = driver
+        driver.save = run.save
+        run.station = self.hs
+        run.args = SimpleNamespace(host_cats=None, guest_cats=None, continuous=True)
+        run.report = run.new_report('encounter')
+        run.report.update(mode='fixture', kit_commit='c'*40)
+        summary = self.root / 'summary.json'
+        self.addCleanup(summary.unlink, missing_ok=True)
+        self.addCleanup((self.root / 'round-001.json').unlink, missing_ok=True)
+        run.scenario('encounter')
+        self.assertEqual((run.report['status'], run.report['reason']), ('PASS', None), run.report.get('policy_audit'))
+        run.archive()
+        proof = run.report['policy_audit']
         self.assertEqual((proof['status'], proof['reason'], proof['level_choices']),
-                         ('PASS', 'common_map_return', 2))
+                         ('PASS', 'autonomous_map_return', 2))
+        self.assertEqual(proof['mode'], 'fixture')
+        self.assertEqual(run.report['uncovered'], ['gear', 'outcome', 'settlement'])
         self.assertEqual([(e['command'], e['side']) for e in driver.events[-4:]],
                          [('battle end-turn', 'host'), ('battle end-turn', 'guest'),
                           ('level select', 'host'), ('level select', 'guest')])
-        run = object.__new__(paired.Run)
-        run.out = self.root
-        run.report = dict(status='PASS', uncovered=['battle'], mode='fixture', generation=1,
-                          started='fixture', kit_commit='c'*40)
-        run.save(driver)
-        summary = self.root / 'summary.json'
-        self.addCleanup(summary.unlink)
         report = json.loads(summary.read_bytes())
+        self.assertEqual(report['session_status'], 'PASS')
+        self.assertEqual(json.loads((self.root/'round-001.json').read_bytes())['policy_audit'], proof)
         for key in ('synchronized_battle_actions', 'confirmed_upgrades', 'traced_player_actions'):
             self.assertEqual(report[key], dict(host=1, guest=1))
         self.assertNotIn('private_option', json.dumps(report))

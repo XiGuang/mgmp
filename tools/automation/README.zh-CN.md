@@ -201,7 +201,7 @@ python -B -u tools/automation/paired.py --kit "$kit" --goal menu --interactive -
 python -B tools/automation/paired.py --kit "$kit" --goal prep --interactive
 ```
 
-`--goal` 还可选 `menu`、`home`、`boxed`、`room`、`classes`、`map`、`battle`、`turn`。从 `home` 开始时，可在交互会话中分别输入 `{"side":"guest","command":"cats list"}` 和 `{"side":"host","command":"cats list"}`，再用 `{"goal":"prep","guest":[1,2],"host":[1,2]}` 选择本轮名单。也可在启动时传 `--guest-cats 1 2 --host-cats 1 2`。省略编号时按名单顺序选择两端不重复的四只猫。每次装箱后和联机后重新核验。用于跨机比对的临时身份标记以本次邀请为密钥，只保留在本轮交互中。
+`--goal` 还可选 `menu`、`home`、`boxed`、`room`、`classes`、`map`、`battle`、`turn`、`encounter`。从 `home` 开始时，可在交互会话中分别输入 `{"side":"guest","command":"cats list"}` 和 `{"side":"host","command":"cats list"}`，再用 `{"goal":"prep","guest":[1,2],"host":[1,2]}` 选择本轮名单。也可在启动时传 `--guest-cats 1 2 --host-cats 1 2`。省略编号时按名单顺序选择两端不重复的四只猫。每次装箱后和联机后重新核验。用于跨机比对的临时身份标记以本次邀请为密钥，只保留在本轮交互中。
 
 `--goal classes` 从相同的双机流程继续，分别复核本端焦点和名单，保留已有职业。对无职业猫优先按战士、医师、猎人、法师等固定顺序选择原版当前可用的职业。两端都到达仓库并取得稳定读数后才算通过。第 2 版只支持到 `prep`，使用新目标前两端均须升级到含整备命令的版本。
 
@@ -340,6 +340,20 @@ python tools/automation/mixed.py reject-build
 读取 `summary.json` 后立即关闭文件，再解析内容。Windows 读者可能短暂阻止旧文件被替换。执行器只会对同一份已写完的临时文件重试改名，最多 5 次，绝不重发游戏操作。若持续失败，停止本轮并保留 `evidence_error` 的阶段与错误码。以执行器退出结果和正常关闭后的报告为准。如果输出 `summary_recovered`，应查看同目录的 `summary-recovery.json`，原文件可能只包含更早的检查点。
 
 ### 有限步数的测试玩家
+
+#### 一次运行到首战后共同地图
+
+两端使用第 11 版或更新的签名配对工作站。按前文准备隔离副本和 `$kit`，开发机运行下列命令。客机照常打开 `mgmp_test.exe`，更新并同意连续测试。必须有人值守，逐端核对 VERIFIED、LAB、版本、摘要及配对码。任一端都能中止，最多 90 分钟。
+
+```powershell
+python -B -u tools/automation/paired.py --kit "$kit" --goal encounter --continuous
+```
+
+- 两个主菜单开始，复用四猫整备、共同地图和首战选点。固定策略种子 57，最多 64 次玩家决策。第 2 至 4 次和第 7 次起允许尝试技能，每端至多一次。启用下文的战后升级核验，最多四次。首战回图即停止。
+- 自动复核完整战斗记录和双方实际操作。达到步数上限、只有单向操作或缺少证据都不能通过。出错后停止写入并保留诊断。默认在本轮结束后协商正常关闭双方隔离实例。加 `--interactive` 可留在交互界面核查，输入 `quit` 正常结束。
+- `summary.json` 和本轮归档的 `policy_audit` 包含策略复算结果。用下文的 `--last-policy` 可以独立复查。成功要求双方回到完成本节点的共同地图，胜负、个人结算和额外配装仍需单独取证。
+
+#### 按段运行
 
 第 10 版及以上的配对工作站，从已确认四猫共同地图和本场战斗输入的 `--goal battle --interactive` 会话开始。建议第一个决策只运行一步，检查 `summary.json` 的 `battle_policy` 后再继续。
 

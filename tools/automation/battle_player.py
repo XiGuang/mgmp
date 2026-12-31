@@ -13,6 +13,9 @@ else:
 
 check = lab.check
 
+ENCOUNTER_SEED = 57
+ENCOUNTER_STAGES = ((1, False), (3, True), (2, False), (58, True))
+
 
 def distance(a, b):
     return abs(a[0]-b[0]) + abs(a[1]-b[1])
@@ -190,3 +193,15 @@ def run(driver, limit, seed=57, spells=False, interrupted=lambda: False, *, leve
                 driver._action_failure(exc)
             raise
     return dict(status='INCONCLUSIVE', reason='action_limit', actions=len(history), battle_id=battle)
+
+
+def encounter(driver, interrupted=lambda: False):
+    """One autonomous first combat with the same seed and spell windows as LAB-020."""
+    check(driver.entry and not driver.policy and not driver.battle_returns, 'first_encounter_required',
+          'INCONCLUSIVE')
+    for limit, spells in ENCOUNTER_STAGES:
+        result = run(driver, limit, seed=ENCOUNTER_SEED, spells=spells, interrupted=interrupted, levelups=True)
+        if (result.get('returned') or result.get('status') != 'INCONCLUSIVE'
+                or result.get('reason') != 'action_limit'):
+            return result
+    return result
