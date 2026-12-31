@@ -288,6 +288,7 @@ int wmain(int argc,wchar_t** argv) {
         OK(read_home(yard.bytes(),h));
         CHECK(h.cats.size()==2 && h.cats[0].cat.key==1 && h.cats[1].cat.key==2);
         CHECK(h.cats[1].info.birthday==8);
+        CHECK(!h.cats[0].saved_outdoor && h.cats[1].saved_outdoor);
         Bytes translated;
         CHECK(!travel_cat(yard.record(4),10,0,translated));
         CHECK(travel_cat(yard.record(2),10,0,translated));
@@ -296,7 +297,7 @@ int wmain(int argc,wchar_t** argv) {
         // Moving the same kitten outside must not make it eligible.
         yard.file("house_state",room({1,3,4,5},4));
         OK(read_home(yard.bytes(),h,true));
-        CHECK(h.cats.size()==1 && h.cats[0].cat.key==1);
+        CHECK(h.cats.size()==1 && h.cats[0].cat.key==1 && !h.cats[0].saved_outdoor);
     }
     {
         Home preview;

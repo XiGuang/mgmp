@@ -1,0 +1,96 @@
+{
+  "mod": "P57-R1",
+  "steam_build": 25143593,
+  "game_version": "1.1.21239",
+  "mode": "real_single",
+  "scenario": "template_run.py template-box",
+  "runs": [
+    {
+      "template": "gold",
+      "commit": "7238b9c7ccb2c546f1ae5beeb19e4b0ab2314ce0",
+      "started": "2026-12-31T07:51:36+00:00",
+      "ended": "2026-12-31T07:52:30+00:00",
+      "status": "PASS",
+      "native_load": "PASS",
+      "native_box": "PASS",
+      "eligible_cats": 4,
+      "changes": {
+        "gold": true,
+        "food": false,
+        "pack": 1,
+        "unpack": 0,
+        "swap_worn": 0,
+        "unequip": 0
+      },
+      "box_counts": [
+        1,
+        2,
+        1,
+        2
+      ],
+      "player_actions": 6,
+      "solo_actions": 6,
+      "host_actions": 0,
+      "guest_actions": 0,
+      "battles": 0,
+      "compared_turns": 0,
+      "first_divergence": null,
+      "reason": null
+    },
+    {
+      "template": "food",
+      "commit": "7238b9c7ccb2c546f1ae5beeb19e4b0ab2314ce0",
+      "started": "2026-12-31T07:52:35+00:00",
+      "ended": "2026-12-31T07:53:25+00:00",
+      "status": "BLOCKED",
+      "native_load": "PASS",
+      "native_box": "BLOCKED",
+      "eligible_cats": 4,
+      "changes": {
+        "gold": false,
+        "food": true,
+        "pack": 1,
+        "unpack": 0,
+        "swap_worn": 0,
+        "unequip": 0
+      },
+      "box_counts": [
+        1
+      ],
+      "player_actions": 3,
+      "solo_actions": 3,
+      "host_actions": 0,
+      "guest_actions": 0,
+      "battles": 0,
+      "compared_turns": 0,
+      "first_divergence": null,
+      "reason": "command_refused",
+      "refused_command": "box add",
+      "refusal": "room_unavailable",
+      "dispatched": false,
+      "issue": "LAB-022"
+    }
+  ],
+  "shared_checks": {
+    "independent_fresh_lab_per_run": true,
+    "verified_lab_twice_each": true,
+    "source_identical": true,
+    "two_disjoint_pairs": true,
+    "committed_home_matched": true,
+    "private_bytes_after_exit": "equal_to_candidate",
+    "formal_campaign_bytes": "unchanged",
+    "normal_exit": true,
+    "control_config_retired": true,
+    "coop_trace_exit": 0,
+    "log_alerts": 0
+  },
+  "uncovered": [
+    "worn_exchange",
+    "unequip",
+    "departure",
+    "battle",
+    "settlement",
+    "paired_templates"
+  ],
+  "fix": "Pending verification of saved and current placement before the second add"
+}

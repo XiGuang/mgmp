@@ -12,6 +12,9 @@ using Keys = std::array<uint64_t, 4>;
 struct Candidate {
     Cat cat;
     Details info;
+    // Only read_home populates this from house_state. No room name,
+    // coordinates or new fields on the network or in the save format.
+    bool saved_outdoor = false;
 };
 struct Home {
     int64_t day = 0, gold = 0, food = 0;

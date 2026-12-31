@@ -464,6 +464,7 @@ const char* read_home(const Bytes& snapshot, Home& home, bool allow_small) {
         for (const auto& place : rooms(db)) {
             Candidate c;
             c.cat = {place.key, db.cat(place.key)};
+            c.saved_outdoor = !place.indoor;
             if (describe(c.cat.record, c.info) && c.info.eligible(h.day))
                 h.cats.push_back(std::move(c));
         }
