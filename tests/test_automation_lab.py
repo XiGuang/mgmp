@@ -308,7 +308,10 @@ class LabTests(unittest.TestCase):
             (root / "logs").mkdir()
             console = root / "logs/console_log.txt"
             console.write_bytes(b"old session must not count\n")
-            watch = steam_launch.Launch(root)
+            # First log entry ends in ":11]", just like the fixture ActionID.
+            started_at = time.mktime((2026, 12, 31, 12, 44, 10, 0, 0, -1))
+            with patch.object(steam_launch.time, "time", return_value=started_at):
+                watch = steam_launch.Launch(root)
             started = int(watch.started)
             game = root / "Mewgenics.exe"
             proc = dict(pid=128, exe=str(game), mods=[],
@@ -330,7 +333,8 @@ class LabTests(unittest.TestCase):
                 self.assertFalse(watch.owns(dict(proc, **wrong), game))
             for bad in (event[:-8], event + event, event + line(46, added),
                         event.replace(b"686060", b"111111"),
-                        event.replace(b"11]", b"12]", 1), event.replace(b"CreatingProcess", b"Waiting")):
+                        event.replace(b"ActionID 11]", b"ActionID 12]", 1),
+                        event.replace(b"CreatingProcess", b"Waiting")):
                 self.assertFalse(steam_launch.attributed(bad, started, proc))
             self.assertFalse(steam_launch.attributed(event, started - 30, proc))
             console.write_bytes(b"")
