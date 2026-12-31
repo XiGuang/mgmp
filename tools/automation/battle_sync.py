@@ -211,6 +211,91 @@ def end_request(states):
     return dict(actor=point['actor'], turn=point['turn'], request=request, applied=point['applied'])
 
 
+def selection_options(states):
+    """Advertise only bound, available buttons on one verified local player bar."""
+    point = compare(states)
+    if point['status'] != 'PASS' or 'player_base' not in point:
+        return []
+    owner = point['owner']
+    p = states[owner]['battle']['input']
+    other = states['guest' if owner == 'host' else 'host']['battle']['input']
+    if (max(point['turn'], point['applied'], p['request']) >= 2**32-1
+            or p.get('can_select') is not True or p.get('button_status') != 'observed'
+            or other.get('can_select') is not False or other.get('button_status') != 'not_local'
+            or other.get('buttons') != [] or other.get('preview_status') != 'not_local'
+            or 'preview' not in other or other['preview'] is not None):
+        return []
+    if p.get('preview_status') == 'observed' and preview_matches(p, None):
+        current = p['preview']['skill']
+    elif p.get('preview_status') == 'none' and 'preview' in p and p['preview'] is None:
+        current = None
+    else:
+        return []
+    buttons = p.get('buttons')
+    if type(buttons) is not list or not 1 <= len(buttons) <= 32:
+        return []
+    choices, seen = [], []
+    for button in buttons:
+        if type(button) is not dict or set(button) != {'skill', 'ready', 'reason'}:
+            return []
+        skill = button['skill']
+        if (not valid_skill(skill) or skill in seen or not slot_known(p, skill)
+                or button['ready'] is not (button['reason'] == 'available')):
+            return []
+        seen.append(skill)
+        if button['ready'] and skill != current and slot_known(other, skill):
+            choices.append(dict(skill))
+    return choices
+
+
+def preview_matches(poll, wanted):
+    value = poll.get('preview')
+    return (poll.get('preview_status') == 'observed' and type(value) is dict
+            and set(value) == {'skill', 'target', 'direction'} and slot_known(poll, value['skill'])
+            and valid_skill(value['skill']) and (wanted is None or value['skill'] == wanted)
+            and vector(value['target']) and vector(value['direction']))
+
+
+def selection_request(states, skill):
+    if not valid_skill(skill) or skill not in selection_options(states):
+        return None
+    owner = states[states['host']['owner']]
+    return dict(actor=owner['actor'], turn=owner['turn'], request=owner['battle']['input']['request'],
+                applied=owner['actions']['applied'], skill=skill['kind'], index=skill['index'])
+
+
+def selection_confirmed(before, after, skill):
+    """A preview may change the local bar. It must never advance gameplay."""
+    first, last = compare(before), compare(after)
+    for status in ('FAIL', 'INCONCLUSIVE'):
+        for point in (first, last):
+            if point['status'] == status:
+                return point
+
+    def result(why, status='FAIL'):
+        return dict(last, scope='battle_preview', status=status, reason=why, compared_turns=0)
+
+    if not selection_request(before, skill):
+        return result('skill_unavailable', 'INCONCLUSIVE')
+    if first != last:
+        return result('preview_changed_checkpoint')
+    for side in SIDES:
+        a, b = before[side], after[side]
+        x, y = a['battle']['input'], b['battle']['input']
+        if y['frame'] <= x['frame']:
+            return result('stale_poll', 'INCONCLUSIVE')
+        if (any(a[k] != b[k] for k in ('rng_hash', 'state_hash', 'queue_depth', 'actions'))
+                or dict(a['battle'], input=y) != b['battle']
+                or any(x.get(k) != y.get(k) for k in ('request', 'slots', 'slots_read'))):
+            return result('preview_changed_checkpoint')
+        if side != first['owner']:
+            if dict(x, frame=y['frame']) != y:
+                return result('peer_preview_changed')
+        elif not preview_matches(y, skill):
+            return result('unconfirmed_skill_preview')
+    return result('skill_preview_confirmed', 'PASS')
+
+
 def end_confirmed(before, after):
     """Compatibility entry point for the one-shot paired end-turn command."""
     return action_confirmed(before, after, dict(kind='endturn'))
@@ -378,6 +463,53 @@ def observation(summary):
     return audit(first, second, end['expected'])
 
 
+def selection_audit(summary, command=None):
+    """Replay a specific preview or the most recent preview, including its station receipt."""
+    fault = first_fault(summary)
+    if fault or summary.get('first_divergence') or summary.get('status') == 'FAIL':
+        return dict(scope='battle_preview', status='FAIL', reason=fault or 'station_failed', compared_turns=0)
+    if not gameplay_intact(summary) or summary.get('action_error'):
+        return dict(scope='battle_preview', status='INCONCLUSIVE', reason='station_frozen', compared_turns=0)
+    selections = [e for e in summary['commands'] if e.get('command') == 'battle select']
+    if not selections:
+        raise ValueError
+    if command is None:
+        command = selections[-1]
+    packet = command['preview_evidence']
+    checks = summary['battle_checks']
+    windows = []
+    for name in ('before', 'after'):
+        saved = packet[name]
+        event = saved['event']
+        if type(checks) is not list or checks.count(event) != 1:
+            raise ValueError
+        index = checks.index(event)
+        result, pair = agreed(dict(last_agreed=saved, battle_checks=checks[:index+1]))
+        if result['status'] != 'PASS':
+            return result
+        windows.append((index, event, pair))
+    (i, start, before), (j, end, after) = windows
+    marker = start['select_point']
+    skill = end['selected_skill']
+    expected = selection_request(before[-1], skill)
+    params = command['parameters']
+    if (not expected or type(params) is not dict or params != expected
+            or any(type(params[k]) is not type(v) for k, v in expected.items())
+            or not digest(marker) or marker != end['selection_from'] or j != i+1
+            or command['side'] != start['owner'] or command['battle_id'] != start['battle_id']
+            or command['result'] != 'success' or command['dispatched'] is not True
+            or command['reason'] != 'skill_preview_observed' or command['preview_confirmed'] is not True
+            or command.get('synchronized') or command.get('confirmation_dispatched') is not False
+            or sum(e.get('side') == command['side'] and e.get('battle_id') == command['battle_id']
+                   and e['parameters'].get('request') == params['request'] for e in selections) != 1):
+        raise ValueError
+    for sample in after:
+        result = selection_confirmed(before[-1], sample, skill)
+        if result['status'] != 'PASS':
+            return result
+    return result
+
+
 def unique(pairs):
     if len(pairs) != len(dict(pairs)):
         raise ValueError
@@ -427,10 +559,16 @@ def main():
     parser.add_argument('--expect', type=Path, help='Strict JSON action file. Requires two fresh paired reports.')
     parser.add_argument('--last-observation', action='store_true', help='Recheck a saved verify-action result.')
     parser.add_argument('--last-return', action='store_true', help='Recheck the last joint map return offline.')
+    parser.add_argument('--last-selection', action='store_true', help='Recheck the last paired preview.')
     args = parser.parse_args()
     try:
         first = load(args.summary)
-        if args.last_return:
+        if args.last_selection:
+            if args.repeat or args.expect or args.last_observation or args.last_return:
+                raise ValueError
+            summaries = [first]
+            report = selection_audit(first)
+        elif args.last_return:
             if args.repeat or args.expect or args.last_observation:
                 raise ValueError
             if __package__:
@@ -468,7 +606,7 @@ def main():
                 break
             if not gameplay_intact(summary) and report['status'] != 'FAIL':
                 report = dict(scope='battle_input', status='INCONCLUSIVE', reason='station_frozen', compared_turns=0)
-    except (KeyError, OSError, ValueError, RecursionError):
+    except (KeyError, OSError, ValueError, TypeError, AttributeError, RecursionError):
         report = dict(scope='battle_return' if args.last_return else 'battle_input',
                       status='INCONCLUSIVE', reason='invalid_summary', compared_turns=0)
     print(json.dumps(report, separators=(',', ':'), allow_nan=False))

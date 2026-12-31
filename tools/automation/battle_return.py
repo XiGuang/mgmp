@@ -224,8 +224,17 @@ def replay(summary, checkpoint, direct):
     measured(commands and commands[0]['command'] == 'map select' and commands[0]['side'] == 'host'
              and commands[0]['joint_entry'] is True and same(commands[0]['parameters'], params)
              and all(e['result'] == 'success' and e['dispatched'] is True for e in commands)
-             and all(e['command'] == 'battle end-turn' and e.get('synchronized') is True for e in commands[1:]),
+             and all(e['command'] == 'battle select' or
+                     (e['command'] == 'battle end-turn' and e.get('synchronized') is True) for e in commands[1:]),
              'missing_entry_command')
+    observed = [e['selection_from'] for e in points[:i+1] if e.get('battle_id') == battle
+                and 'selection_from' in e and e['status'] == 'PASS']
+    measured(observed == [e['preview_evidence']['before']['event']['select_point'] for e in commands[1:]
+                          if e['command'] == 'battle select'], 'missing_preview_command')
+    for command in commands[1:]:
+        if command['command'] == 'battle select':
+            preview = sync.selection_audit(summary, command)
+            lab.check(preview['status'] == 'PASS', preview['reason'], preview['status'])
     result = confirm(packet)
     if packet['expected'] == {'kind': 'endturn'}:
         last = commands[-1]

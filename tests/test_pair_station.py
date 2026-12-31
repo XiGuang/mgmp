@@ -448,13 +448,16 @@ class SelectSkill(PairFixture):
             self.assertEqual(invoke(side, **params)['reason'], 'stale_battle_input')
             driver.call(side, 'battle status')
             self.assertEqual(invoke(side, **dict(params, actor=1))['reason'], 'stale_battle_input')
-            driver.call(side, 'battle status')
-            result = invoke(side, ok=True, **params)
-            self.assertTrue(result['dispatched'])
-            self.assertEqual(result['reason'], 'skill_preview_observed')
-            self.assertTrue(self.request(side, driver.sequence[side], 'battle select', **params)['replayed'])
-            self.assertEqual(invoke(side, **params)['reason'], 'stale_battle_input')
-            current = driver.sync_check()
+            desired = dict(kind=skill['skill'], index=skill['index'])
+            self.assertIn(desired, point['skills'])
+            current = driver.select_skill(point['select_point'], desired)
+            self.assertEqual(current['reason'], 'skill_preview_confirmed')
+            self.assertNotIn('select_point', current)
+            self.assertNotIn('end_point', current)
+            receipt = driver.events[-1]
+            self.assertTrue(receipt['preview_confirmed'])
+            self.assertEqual((receipt['side'], receipt['parameters']), (side, params))
+            self.assertEqual(receipt['reason'], 'skill_preview_observed')
             self.assertEqual(current['status'], 'PASS')
             self.assertEqual((current['applied'], current['native_applies']), (0, 0))
             self.assertIsNone(current['last_player'])
@@ -463,6 +466,9 @@ class SelectSkill(PairFixture):
             self.assertEqual(observed['request'], poll['request'])
             self.assertIsNone(driver.latest[other]['battle']['input']['preview'])
             self.assertEqual(invoke(side, **dict(params, skill='move', index=0))['reason'], 'battle_input_spent')
+            self.assertTrue(self.request(side, driver.sequence[side], 'battle select', False,
+                                         **dict(params, skill='move', index=0))['replayed'])
+            self.assertEqual(invoke(side, **params)['reason'], 'stale_battle_input')
 
 
 class Return(PairFixture):

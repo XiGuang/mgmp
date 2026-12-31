@@ -199,6 +199,156 @@ class Actions(unittest.TestCase):
                 self.assertEqual(json.loads(r.stdout)['status'], ('PASS', 'FAIL', 'INCONCLUSIVE')[status])
 
 
+def bar(frame=1, selected=False):
+    views = ready(frame)
+    skill = dict(kind='move', index=0)
+    for side, row in views.items():
+        local = side == 'guest'
+        p = row['battle']['input']
+        p.update(can_select=local, button_status='observed' if local else 'not_local',
+                 buttons=[dict(skill=skill, ready=True, reason='available')] if local else [],
+                 preview_status='none' if local else 'not_local', preview=None)
+        if local and selected:
+            p.update(preview_status='observed', preview=dict(skill=skill, target=[3, 4], direction=[0, 1]))
+    return views
+
+
+class Previews(unittest.TestCase):
+    skill = dict(kind='move', index=0)
+
+    def test_grant_requires_available_unique_owner_button_and_peer_slot(self):
+        self.assertEqual(sync.selection_request(bar(), self.skill),
+                         dict(actor=22, turn=5, request=19, applied=8, skill='move', index=0))
+        for invalid in (None, [], dict(kind='attack', index=0), dict(kind='move', index=False),
+                        dict(self.skill, direction=[1, 0]), dict(kind='spell', index=64)):
+            self.assertIsNone(sync.selection_request(bar(), invalid))
+        for key, value in (('can_select', 1), ('button_status', 'ambiguous_button'),
+                           ('preview_status', 'unverified_slot'), ('slots_read', False),
+                           ('buttons', [dict(skill=self.skill, ready=False, reason='cooldown')]),
+                           ('buttons', [dict(skill=self.skill, ready=True, reason='available')]*2)):
+            self.assertFalse(sync.selection_options(change(bar(), 'battle.input.'+key, value)))
+        for key, value in (('slots', []), ('can_select', True), ('preview_status', 'none')):
+            pair = bar()
+            pair['host']['battle']['input'][key] = value
+            self.assertFalse(sync.selection_options(pair))
+        self.assertFalse(sync.selection_options(bar(2, True)))
+
+    def test_preview_is_not_an_action_or_a_boundary(self):
+        def verify(after):
+            return sync.selection_confirmed(bar(), after, self.skill)
+        result = verify(bar(2, True))
+        self.assertEqual((result['status'], result['compared_turns']), ('PASS', 0))
+        self.assertEqual(verify(bar(1, True))['reason'], 'stale_poll')
+        self.assertEqual(verify(settled())['status'], 'FAIL')
+        for k, value in (('rng_hash', '5'*16), ('state_hash', '6'*16), ('queue_depth', 1)):
+            after = bar(2, True)
+            for state in after.values():
+                state[k] = value
+            self.assertEqual(verify(after)['reason'], 'preview_changed_checkpoint')
+        for key, value in (('preview.direction', [True, 0]), ('preview.target', [0]),
+                           ('preview.skill', dict(kind='spell', index=0)), ('request', 21)):
+            self.assertEqual(verify(change(bar(2, True), 'battle.input.'+key, value))['status'], 'FAIL')
+        after = bar(2, True)
+        after['host']['battle']['input']['preview'] = after['guest']['battle']['input']['preview']
+        self.assertEqual(verify(after)['reason'], 'peer_preview_changed')
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.report = object.__new__(paired.Run)
+        self.report.out = Path(self.tmp.name)
+        self.report.report = dict(status='PASS', uncovered=['battle'])
+        self.driver = paired.Driver(Mock(), {}, self.report.save)
+        self.driver.marks = ['joint_map_verified']
+        self.readings = [bar(i, i > 4) for i in range(1, 9)]
+        self.writes = []
+        self.reply = dict(ok=True, result='success', reason='skill_preview_observed', dispatched=True)
+
+        def request(side, item):
+            if item['command'] == 'battle select':
+                self.writes.append((side, item))
+                return self.reply
+            base = dict(ok=True, result='success', reason='observed', dispatched=False)
+            if item['command'] == 'diagnostic summary':
+                return dict(base, diagnostics=dict(frozen=True))
+            self.assertEqual(item['command'], 'battle status')
+            row = self.readings[0][side]
+            if side == 'guest':
+                self.readings.pop(0)
+            return dict(base, state=row)
+
+        self.driver.endpoint.request.side_effect = request
+        self.start = self.driver.sync_check()
+        self.point = self.start['select_point']
+
+    def test_single_owner_preview_replay_and_spent_request(self):
+        check = self.driver.select_skill(self.point, self.skill)
+        self.assertEqual(check['reason'], 'skill_preview_confirmed')
+        self.assertEqual([s for s, _ in self.writes], ['guest'])
+        report = self.report.report
+        self.assertEqual(report['confirmed_previews'], dict(host=0, guest=1))
+        self.assertEqual(report['confirmed_commands']['guest'], 1)
+        self.assertEqual((report['player_actions'], report['dispatched_actions'], report['compared_turns']),
+                         (0, 0, 1))
+        self.assertEqual(report['synchronized_battle_actions']['guest'], 0)
+        self.assertEqual(sync.selection_audit(report)['status'], 'PASS')
+        for point in (check, self.driver.sync_check()):
+            self.assertIn('action_point', point)
+            self.assertNotIn('select_point', point)
+            self.assertNotIn('end_point', point)
+        with self.assertRaisesRegex(lab.Stop, 'stable_battle_point_required'):
+            self.driver.end_turn(self.start['end_point'])
+        with self.assertRaisesRegex(lab.Stop, 'stable_battle_point_required'):
+            self.driver.select_skill(self.point, self.skill)
+        self.assertEqual(len(self.writes), 1)
+        for kind in ('ok', 'no dispatch', 'wrong slot', 'stale frame', 'unexpected peer preview'):
+            data = json.loads(json.dumps(report))
+            cmd = data['commands'][-1]
+            sample = cmd['preview_evidence']['after']['readings'][0]
+            if kind == 'no dispatch':
+                cmd['dispatched'] = False
+            if kind == 'wrong slot':
+                cmd['parameters']['index'] = False
+            if kind == 'stale frame':
+                sample['guest']['battle']['input']['frame'] = 4
+            if kind == 'unexpected peer preview':
+                sample['host']['battle']['input']['preview_status'] = 'observed'
+            path = self.report.out / 'sample.json'
+            path.write_text(json.dumps(data), encoding='utf8')
+            proc = subprocess.run([sys.executable, '-B', sync.__file__, path, '--last-selection'],
+                                  stdout=subprocess.PIPE, check=False)
+            self.assertEqual(proc.returncode == 0, kind == 'ok', kind)
+            self.assertEqual(json.loads(proc.stdout)['status'] == 'PASS', kind == 'ok')
+
+    def test_no_direct_or_changed_write(self):
+        with self.assertRaisesRegex(lab.Stop, 'stable_battle_point_required'):
+            self.driver.call('guest', 'battle select', **sync.selection_request(bar(), self.skill))
+        for pair in self.readings[:2]:
+            pair['guest']['battle']['input']['request'] += 1
+        with self.assertRaisesRegex(lab.Stop, 'battle_point_changed'):
+            self.driver.select_skill(self.point, self.skill)
+        self.assertFalse(self.writes)
+
+    def test_unconfirmed_preview_freezes_and_preserves_prior(self):
+        self.readings[2:4] = [bar(5), bar(6)]
+        with self.assertRaisesRegex(lab.Stop, 'unconfirmed_skill_preview'):
+            self.driver.select_skill(self.point, self.skill)
+        self.assertTrue(self.driver.frozen)
+        self.assertEqual(len(self.writes), 1)
+        self.assertEqual(self.driver.last_agreed['readings'][-1], bar(4))
+        self.assertEqual(self.report.report['confirmed_previews']['guest'], 0)
+        self.assertTrue(self.report.report['first_divergence'])
+
+    def test_timeout_does_not_repeat_click(self):
+        self.reply.update(result='timeout', ok=False, reason='timeout')
+        with self.assertRaisesRegex(lab.Stop, 'rpc_timeout'):
+            self.driver.select_skill(self.point, self.skill)
+        with self.assertRaisesRegex(lab.Stop, 'writes_frozen'):
+            self.driver.select_skill(self.point, self.skill)
+        self.assertEqual(len(self.writes), 1)
+        self.assertEqual(self.report.report['player_actions'], 0)
+
+
 class Turns(unittest.TestCase):
     def test_end_requires_new_schema_and_both_sides(self):
         self.assertIsNone(sync.end_request(samples()))
@@ -437,7 +587,7 @@ class ReturnChecks(unittest.TestCase):
         with self.assertRaisesRegex(lab.Stop, 'joint_battle_required'):
             d.return_check()
 
-    def replay_packet(self):
+    def replay_packet(self, preview=False):
         d = self.driver
         self.out.report.update(started='case', mode='fixture', kit_commit='c'*40, generation=3)
         for f in (1, 2):
@@ -452,8 +602,42 @@ class ReturnChecks(unittest.TestCase):
             d.entry_maps.append(window)
         d.events.append(dict(side='host', command='map select', battle_id='1'*16, joint_entry=True,
                              dispatched=True, result='success', parameters=dict(at=0, node=1, type=5, frame=2)))
+        if preview:
+            original = d.endpoint.request.side_effect
+            skill = self.expected['skill']
+            selected = False
+
+            def request(side, item):
+                nonlocal selected
+                if item['command'] == 'battle select':
+                    self.assertEqual(side, 'guest')
+                    selected = True
+                    return dict(ok=True, result='success', reason='skill_preview_observed', dispatched=True)
+                reply = original(side, item)
+                if item['command'] == 'battle status':
+                    p = reply['state']['battle']['input']
+                    p.update(bar(p['frame'], selected)[side]['battle']['input'], slots=[skill])
+                    if side == 'guest':
+                        p['buttons'][0]['skill'] = skill
+                        if selected:
+                            p['preview']['skill'] = skill
+                return reply
+
+            d.endpoint.request.side_effect = request
+            marker = d.sync_check()['select_point']
+            self.marker = d.select_skill(marker, skill)['action_point']
         d.return_check(point=self.marker, expected=self.expected)
         return json.loads((self.out.out/'summary.json').read_bytes())
+
+    def test_map_replay_checks_every_preview_separately(self):
+        report = self.replay_packet(preview=True)
+        proof = battle_return.audit(report)
+        self.assertEqual((proof['status'], proof['host_actions'], proof['guest_actions']), ('PASS', 1, 1))
+        cmd = report['commands'].pop()
+        self.assertNotEqual(battle_return.audit(report)['status'], 'PASS')
+        report['commands'].append(cmd)
+        cmd['preview_evidence']['after']['readings'][0]['guest']['battle']['input']['request'] += 1
+        self.assertNotEqual(battle_return.audit(report)['status'], 'PASS')
 
     def test_recompute_external_terminal_action_without_trusting_success(self):
         report = self.replay_packet()

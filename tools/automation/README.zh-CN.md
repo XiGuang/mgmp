@@ -301,6 +301,18 @@ python tools/automation/mixed.py reject-build
 - `INCONCLUSIVE` 包括缺少记录、观察过期、战斗或回合不同和动作尚未结算。不要根据此结果自动操作。先检查原因，必要时只重新读取。
 - `FAIL` 时冻结写入，保留 `last_agreed` 和 `first_divergence`，再各取一次诊断。交互驱动仍可正常结束工作站。未核实的整场战斗继续列在未覆盖项中。
 
+### 只选择一次技能
+
+第 8 版开始，完成共同地图检查后，调用 `{"battle":"sync-check"}`。仅当双方均能确认技能槽、只有所属端报告可用按钮并且当前请求尚未使用，才返回 `skills` 和 `select_point`。从列表里选一个未选中的技能，使用刚返回的点号。
+
+```json
+{"battle":"select","point":"<select_point>","skill":{"kind":"attack","index":0}}
+```
+
+- 执行器再次检查两次双端读数，只向所属端发一次按钮请求。两次新读数都要显示所属端选对技能，另一端没有预览，各自的输入请求、发送和应用数、原生记录及回合边界未变。任何派发后的不确定结果都冻结写入。
+- `skill_preview_confirmed` 仅计入 `confirmed_previews` 和 `confirmed_commands`，不计入玩家行动、新回合或同步行动。选招与结束回合互斥，同一请求再次读取也不能重复点击。保留新的 `action_point` 供后续原版操作单独核验。预览中的坐标和方向不能证明目标合法。
+- 本机执行 `python -B tools/automation/battle_sync.py summary.json --last-selection` 从点击前后的双端读数重算最近一次选择。该场战斗离线核验回图时会逐条复核所有选招命令。
+
 ### 一次结束回合
 
 新版两端工作站与本轮驱动完成 `joint_map_verified` 后，等待战斗输入并执行 `{"battle":"sync-check"}`。只有双方都记录过本场第 0 回合、能够核实玩家回执且唯一所属端的原版按钮可用，才会返回 `end_point`。将其作为字符串原样填入下一条命令。例如下面的占位值无法直接使用。
