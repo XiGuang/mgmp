@@ -1,0 +1,106 @@
+{
+  "scope": "real_single_playerbrain_candidates",
+  "source": "Working changes on the recorded commit. First committed with this report.",
+  "runs": [
+    {
+      "started": "2026-12-31T05:11:58+00:00",
+      "ended": "2026-12-31T05:13:10+00:00",
+      "commit": "85a26dd3ac03747dddf82a3a53a7af78d8f47428",
+      "mod": "P57-R1",
+      "game_build": "25143593",
+      "scenario": "targets",
+      "mode": "real_single",
+      "status": "PASS",
+      "reason": null,
+      "battles": 1,
+      "player_actions": 12,
+      "solo_battle_actions": 0,
+      "host_actions": 0,
+      "guest_actions": 0,
+      "compared_turns": 0,
+      "first_divergence": null,
+      "skill_preview": {
+        "index": 0,
+        "kind": "attack"
+      },
+      "target_check": {
+        "mode": 1,
+        "count": 4
+      },
+      "player_receipt": null,
+      "fix": null,
+      "verified_lab": true,
+      "closed": true,
+      "campaign_bytes_unchanged": true,
+      "lists_enabled": true,
+      "warnings": []
+    },
+    {
+      "started": "2026-12-31T05:13:18+00:00",
+      "ended": "2026-12-31T05:15:04+00:00",
+      "commit": "85a26dd3ac03747dddf82a3a53a7af78d8f47428",
+      "mod": "P57-R1",
+      "game_build": "25143593",
+      "scenario": "targets-move",
+      "mode": "not_started",
+      "status": "BLOCKED",
+      "reason": "steam_launch_timeout",
+      "battles": 0,
+      "player_actions": 0,
+      "solo_battle_actions": null,
+      "host_actions": 0,
+      "guest_actions": 0,
+      "compared_turns": 0,
+      "first_divergence": null,
+      "skill_preview": null,
+      "target_check": null,
+      "player_receipt": null,
+      "fix": null,
+      "verified_lab": true,
+      "closed": true,
+      "campaign_bytes_unchanged": true
+    },
+    {
+      "started": "2026-12-31T05:15:08+00:00",
+      "ended": "2026-12-31T05:16:18+00:00",
+      "commit": "85a26dd3ac03747dddf82a3a53a7af78d8f47428",
+      "mod": "P57-R1",
+      "game_build": "25143593",
+      "scenario": "targets-move",
+      "mode": "real_single",
+      "status": "PASS",
+      "reason": null,
+      "battles": 1,
+      "player_actions": 12,
+      "solo_battle_actions": 0,
+      "host_actions": 0,
+      "guest_actions": 0,
+      "compared_turns": 0,
+      "first_divergence": null,
+      "skill_preview": {
+        "index": 0,
+        "kind": "move"
+      },
+      "target_check": {
+        "mode": 0,
+        "count": 21
+      },
+      "player_receipt": null,
+      "fix": null,
+      "verified_lab": true,
+      "closed": true,
+      "campaign_bytes_unchanged": true,
+      "lists_enabled": true,
+      "warnings": []
+    }
+  ],
+  "uncovered": [
+    "paired_gameplay",
+    "target_confirmation",
+    "actual_hits",
+    "mode_2",
+    "battle_outcome",
+    "map_return",
+    "settlement"
+  ]
+}

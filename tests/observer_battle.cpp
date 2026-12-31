@@ -8,6 +8,7 @@
 #include "mgmp_turnaction.h"
 #include "mgmp_inspect_battle.h"
 #include "mgmp_inspect_bar.h"
+#include "mgmp_inspect_targets.h"
 #include "mgmp_inspect.h"
 #include "mgmp_control.h"
 #include "mgmp_net.h"
@@ -105,6 +106,11 @@ struct Board {
         if (mode=="skills-existing" || mode=="skills-switch") {
             brain.put(kPBrain_SelectionPhase,1u);
             brain.put(kPBrain_Ability,mode=="skills-existing"?sword.data:ability.data);
+        }
+        if (mode.rfind("skills-list-",0)==0) {
+            brain.put(kPBrain_SelectionPhase,1u);
+            brain.put(kPBrain_Ability,sword.data);
+            sword.put(kAbility_TargetMode,mode=="skills-list-tiles"?0u:mode=="skills-list-diag"?2u:1u);
         }
         if (mode=="skills-instant") sword.put(kAbility_TargetMode,3u);
         if (mode=="skills-caster") sword.put(kAbility_Character,other.data);
@@ -280,6 +286,24 @@ void poll_battle_fixture() {
     }
     if (!board.poll) return;
     const uint32_t none=TA_None;
+    const auto& m=board.skill_mode;
+    if (m.rfind("skills-list-",0)==0) {
+        TargetPoint rows[]={{1,0},{0,1}};
+        NativeTargets v{2,2,rows};
+        if (m=="skills-list-tiles") {rows[0]={2,4};rows[1]={3,5};}
+        if (m=="skills-list-diag") rows[0]={-1,1};
+        if (m=="skills-list-overflow") v.capacity=v.count=target_limit+1;
+        if (m=="skills-list-empty") v={};
+        if (m=="skills-list-count") v.capacity=1;
+        if (m=="skills-list-repeat") rows[1]=rows[0];
+        if (m=="skills-list-zero") rows[0]={};
+        if (m=="skills-list-invalid") rows[0]={2,0};
+        if (m=="skills-list-null") v.data=nullptr;
+        battle_targets(m=="skills-list-mismatch"?board.spell.data:board.sword.data,&v,
+                       m=="skills-list-tiles"?0u:m=="skills-list-diag" || m=="skills-list-mode"?2u:1u,
+                       m=="skills-list-origin"?TargetPoint{3,5}:TargetPoint{3,4});
+        if (m=="skills-list-missing") battle_poll(board.brain.data,&none,board.remote);
+    }
     battle_poll(board.brain.data,&none,board.remote);
     if (board.show_bar) {
         if (board.outer) {

@@ -51,6 +51,7 @@
 #include "mgmp_inspect.h"
 #include "mgmp_inspect_battle.h"
 #include "mgmp_inspect_bar.h"
+#include "mgmp_inspect_targets.h"
 #endif
 #ifdef MGMP_LIVE_CONTROL
 #include "mgmp_control.h"
@@ -1266,6 +1267,9 @@ int hooks_install() {
     int installed = 0;
     for (const Binding& b : kBindings)
         if (install_one(b, /*announce_off=*/true)) ++installed;
+#ifdef MGMP_LIVE_INSPECT
+    inspect::install_target_observer(g_base);
+#endif
     house_set_do_interstitials_orig((void*)o_DoInterstitials);
     house_set_go_on_adventure_orig((void*)o_GoOnAdventure);
     house_set_defend_house_orig((void*)o_DefendHouse);

@@ -216,6 +216,23 @@ def bar(frame=1, selected=False):
 class Previews(unittest.TestCase):
     skill = dict(kind='move', index=0)
 
+    def test_native_list_is_not_implied_by_preview_or_a_peer(self):
+        p = bar(selected=True)['guest']['battle']['input']
+        self.assertIsNone(sync.local_targets(p, self.skill))
+        t = dict(skill=self.skill, mode=0, origin=[3, 5], values=[[0, 0], [3, 4]])
+        for good in (t, dict(t, values=[]), dict(t, mode=1, values=[[0, -1]]),
+                     dict(t, mode=2, values=[[1, 1], [-1, -1]])):
+            self.assertEqual(sync.local_targets(dict(p, legal_targets=good), self.skill), good)
+        for bad in (None, [], dict(t, name='private'), dict(t, mode=True), dict(t, mode=3),
+                    dict(t, origin=[True, 0]), dict(t, values=[[0, -1]]), dict(t, values=[[1, 1]]*2),
+                    dict(t, values=[[1, False]]), dict(t, mode=2, values=[[0, 0]]),
+                    dict(t, mode=1, values=[[2, 1]]), dict(t, values=[[x, 1] for x in range(257)]),
+                    dict(t, skill=dict(self.skill, index=False))):
+            self.assertIsNone(sync.local_targets(dict(p, legal_targets=bad), self.skill))
+        for diff in (dict(local_poll=False), dict(buttons=p['buttons']*2), dict(buttons=[]),
+                     dict(preview_status='none'), dict(can_select=False), dict(slots_read=False)):
+            self.assertIsNone(sync.local_targets(dict(p, legal_targets=t, **diff), self.skill))
+
     def test_grant_requires_available_unique_owner_button_and_peer_slot(self):
         self.assertEqual(sync.selection_request(bar(), self.skill),
                          dict(actor=22, turn=5, request=19, applied=8, skill='move', index=0))

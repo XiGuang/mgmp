@@ -2,6 +2,7 @@
 // callbacks. Frame publication works from bounded copies, never saved objects.
 #include "mgmp_inspect_battle.h"
 #include "mgmp_inspect_bar.h"
+#include "mgmp_inspect_targets.h"
 #include "mgmp_lab_skills.h"
 #include "mgmp_inspect_json.h"
 #include "mgmp_config.h"
@@ -29,6 +30,11 @@ struct Preview {
     AbilitySlot slot{};
     int target[2]{},direction[2]{};
 };
+struct Candidate {
+    const void* key=nullptr; // comparison only
+    uint64_t tick=0;
+    TargetList list{};
+};
 struct Poll {
     int slot=-1;
     bool waiting=false,intercepted=false,complete=false;
@@ -42,6 +48,8 @@ struct Poll {
     uint32_t count=0;
     Skill skills[3+spell_limit]{};
     Preview preview{};
+    Candidate captured{};
+    TargetList targets{};
 };
 struct Apply {
     int slot=-1;
@@ -224,6 +232,12 @@ bool selectable_preview(const void* brain,const Preview& cursor) noexcept {
     return cursor.slot.kind?phase==1:phase==0 && !std::strcmp(cursor.reason,"none");
 }
 
+bool origin_of(const void* actor,TargetPoint& tile) noexcept {
+    const void *object=nullptr,*owner=nullptr;
+    return read(actor,kChar_TObj,object) && read(object,kTObj_Owner,owner) && owner==actor &&
+           read(object,kTObj_Tile,tile) && tile.x>=0 && tile.x<1024 && tile.y>=0 && tile.y<1024;
+}
+
 Json hex64(uint64_t v) {
     if (!v) return nullptr;
     char buf[17]{};
@@ -381,6 +395,44 @@ void battle_boundary(const void* tc,bool online) noexcept {
     sample.pending={};
 }
 
+// This is called only on return to the player's native targeting loop. The
+// output belongs to the game. Copy it before it is freed and require one
+// more matching idle poll before publishing it. A missed query expires it.
+void battle_targets(const void* ability,const NativeTargets* values,uint32_t mode,TargetPoint from) noexcept {
+    if (!enabled()) return;
+    Access lock;
+    auto& p=sample.poll;
+    p.captured={};
+    const auto now=GetTickCount64();
+    if (!p.waiting || p.intercepted || !p.complete || !values || p.slot<0 ||
+        sample.pending.sequence || now-p.tick>max_poll_age || mode>2) return;
+    const void *actor=nullptr,*brain=nullptr,*selected=nullptr;
+    uint32_t actual=0;
+    TargetPoint origin{};
+    if (!read(ability,kAbility_Character,actor) || match(sample.boundary,actor)!=p.slot ||
+        !read(actor,kChar_Brain,brain) || brain!=p.brain || !read(brain,kPBrain_Ability,selected) ||
+        selected!=ability || !read(ability,kAbility_TargetMode,actual) || actual!=mode ||
+        !origin_of(actor,origin) || (mode && !(from==origin))) return;
+    const auto slot=ability_slot_of(actor,ability);
+    if (!bound_skill(p,slot,ability) || ability_from_slot(actor,slot)!=ability) return;
+    NativeTargets v{};
+    auto& list=p.captured.list;
+    if (!read(values,0,v) || v.count>target_limit || v.count>v.capacity || v.capacity>4096 ||
+        (v.count && (!v.data || !mem_read(v.data,list.points,v.count*sizeof(TargetPoint))))) return;
+    for (unsigned i=0;i<v.count;++i) {
+        const auto [x,y]=list.points[i];
+        if (mode ? (x< -1 || x>1 || y< -1 || y>1 || (!x && !y)) :
+                   (x<0 || x>=1024 || y<0 || y>=1024)) return;
+        for (unsigned j=0;j<i;++j) if (list.points[i]==list.points[j]) return;
+    }
+    list.observed=true;
+    list.mode=mode;
+    list.count=v.count;
+    list.origin=origin;
+    p.captured.key=ability;
+    p.captured.tick=now;
+}
+
 void battle_poll(const void* brain,const void* result,bool intercepted) noexcept {
     if (!enabled()) return;
     const void* actor=nullptr;
@@ -410,6 +462,13 @@ void battle_poll(const void* brain,const void* result,bool intercepted) noexcept
     // The selected ability or hovered tile can change without a new request.
     p.preview=preview(p,brain,actor);
     p.can_select=!intercepted && p.complete && selectable_preview(brain,p.preview);
+    p.targets={};
+    TargetPoint origin{};
+    const auto& c=p.captured;
+    if (p.can_select && c.key && now-c.tick<=max_poll_age &&
+        bound_skill(p,p.preview.slot,c.key) && origin_of(actor,origin) && origin==c.list.origin)
+        p.targets=c.list;
+    p.captured={};
     ++p.sequence;
     p.tick=now;
     if (!sample.online) sample.boundary.actors[slot].owner=Control::Solo;
@@ -621,6 +680,13 @@ Json battle_snapshot(bool in_battle,bool can_play,uint64_t now,bool on_map) {
             input["preview"]={{"skill",{{"kind",labels[cursor.slot.kind]},{"index",cursor.slot.index}}},
                               {"target",{cursor.target[0],cursor.target[1]}},
                               {"direction",{cursor.direction[0],cursor.direction[1]}}};
+            const auto& t=p.targets;
+            if (!issue && p.can_select && t.observed) {
+                auto values=Json::array();
+                for (unsigned i=0;i<t.count;++i) values.push_back({t.points[i].x,t.points[i].y});
+                input["legal_targets"]={{"skill",input["preview"]["skill"]},{"mode",t.mode},
+                                        {"origin",{t.origin.x,t.origin.y}},{"values",std::move(values)}};
+            }
         }
         if (p.uid>0) input["cat_id"]=std::to_string(p.uid);
         for (unsigned i=0;i<p.count;++i) {

@@ -196,6 +196,31 @@ class StationRPC(unittest.TestCase):
             self.assertNotIn('name', json.dumps(view))
             self.assertNotIn('cat_id', view)
 
+    def test_targets_require_verified_owner_preview_and_bounded_native_points(self):
+        slot = dict(kind='attack', index=0)
+        valid = dict(skill=slot, mode=1, origin=[5, 2], values=[[1, 0], [0, -1]])
+        item = dict(skill=slot, ready=True, reason='available')
+        poll = dict(actor=0, request=1, local_poll=True, slots_read=True, slots=[slot],
+                    preview_status='observed', preview=dict(skill=slot, target=[5, 2], direction=[0, 1]),
+                    button_status='observed', buttons=[item], can_select=True,
+                    legal_targets=dict(valid, name='private', skill=dict(slot, tag='private')))
+        tiles = dict(valid, mode=0, values=[[0, 0], [3, 4]])
+        cases = [poll, dict(poll, legal_targets=tiles), dict(poll, legal_targets=dict(valid, values=[])),
+                 dict(poll, local_poll=False), dict(poll, can_select=False), dict(poll, preview=None),
+                 dict(poll, button_status='unobserved'), dict(poll, slots_read=False)]
+        cases.extend(dict(poll, legal_targets=dict(valid, **diff)) for diff in (
+            dict(skill=dict(kind='move', index=0)), dict(mode=True), dict(mode=3),
+            dict(origin=[-1, 2]), dict(origin=[1, 1024]), dict(mode=0, values=[[0, -1]]),
+            dict(values=[[1, 0], [1, 0]]), dict(values=[[0, 0]]), dict(values=[[1, True]]),
+            dict(values=[['private', 0]]), dict(values=[[]]), dict(values=[[2, 0]]),
+            dict(mode=0, values=[[i, 0] for i in range(257)])))
+        lines = ''.join(json.dumps(dict(waiting_input=True, input=case))+'\n' for case in cases)
+        r = subprocess.run([RPC, '--filter-battle-input'], cwd=self.root, input=lines,
+                           text=True, capture_output=True, timeout=5, check=True)
+        self.assertNotIn('private', r.stdout)
+        targets = [json.loads(line)['legal_targets'] for line in r.stdout.splitlines()]
+        self.assertEqual(targets, [valid, tiles, dict(valid, values=[])]+[None]*(len(cases)-3))
+
     def test_invalid_skill_claim_cannot_cross_the_station(self):
         slot = dict(kind='attack', index=0)
         item = dict(skill=dict(slot, name='private'), ready=True, reason='available', raw='private')

@@ -551,6 +551,23 @@ class LiveReader(unittest.TestCase):
             self.assertEqual(v['preview_status'], why)
             self.assertIsNone(v['legal_targets'])
 
+    def test_native_target_lists_require_a_fresh_matching_bound_owner_poll(self):
+        p, _ = self.server('solo')
+        for name, mode, values in [('tiles', 0, [[2, 4], [3, 5]]), ('dir', 1, [[1, 0], [0, 1]]),
+                                   ('diag', 2, [[-1, 1], [0, 1]]), ('empty', 1, [])]:
+            with self.subTest(name=name):
+                self.drive(p, 'scene skills-list-'+name)
+                r = self.query(p, 'battle actions')
+                self.assertEqual(r['data']['legal_targets'], dict(skill=dict(kind='attack', index=0),
+                                                                 mode=mode, origin=[3, 4], values=values))
+                self.assertEqual(r['state']['battle']['native_applies'], 0)
+        for name in ('mismatch', 'mode', 'origin', 'null', 'overflow', 'count', 'repeat', 'zero', 'invalid', 'missing'):
+            with self.subTest(name=name):
+                self.drive(p, 'scene skills-list-'+name)
+                poll = self.query(p, 'battle actions')['data']
+                self.assertEqual(poll['preview_status'], 'observed')
+                self.assertIsNone(poll['legal_targets'])
+
     def test_combat_buttons_bind_by_captured_skill_and_expire_without_the_menu(self):
         p, _ = self.server('solo')
         kinds = [('move', 0), ('attack', 0), ('bonus', 0), ('spell', 1)]

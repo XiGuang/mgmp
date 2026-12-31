@@ -142,6 +142,31 @@ inline Json buttons(const Json& p,const Json& slots,Json& status) {
     status="observed";
     return result;
 }
+inline Json targets(const Json& p,const Json& preview,const Json& choices) {
+    auto raw=p.find("legal_targets");
+    if (raw==p.end() || !raw->is_object() || !raw->contains("skill") || preview.is_null() ||
+        !flag(p,"can_select")) return nullptr;
+    auto slot=skill(raw->at("skill")),mode=count(*raw,"mode"),origin=vector(*raw,"origin");
+    if (slot.is_null() || slot!=preview.at("skill") || mode.is_null() || mode>2 || origin.is_null())
+        return nullptr;
+    for (const auto& n:origin) if (n<0 || n>=1024) return nullptr;
+    bool bound=false;
+    for (const auto& button:choices) if (button.at("skill")==slot) bound=true;
+    if (!bound) return nullptr;
+    auto list=raw->find("values");
+    if (list==raw->end() || !list->is_array() || list->size()>256) return nullptr;
+    auto values=Json::array();
+    for (const auto& point:*list) {
+        if (!point.is_array() || point.size()!=2) return nullptr;
+        auto x=scalar(point.at(0)),y=scalar(point.at(1));
+        if (x.is_null() || y.is_null() ||
+            (mode==0 ? (x<0 || x>=1024 || y<0 || y>=1024) :
+                       (x< -1 || x>1 || y< -1 || y>1 || (x==0 && y==0)))) return nullptr;
+        for (const auto& prev:values) if (prev==point) return nullptr;
+        values.push_back(point);
+    }
+    return {{"skill",slot},{"mode",mode},{"origin",origin},{"values",values}};
+}
 inline Json input(const Json& b) {
     if (!flag(b,"waiting_input") || !b.contains("input")) return nullptr;
     const auto& p=b.at("input");
@@ -186,7 +211,8 @@ inline Json input(const Json& b) {
             {"button_status",observed},{"buttons",choices},
             {"can_select",flag(p,"can_select") && observed=="observed" &&
                           (status=="observed" || (status=="none" && p.contains("preview") && p.at("preview").is_null()))},
-            {"slots",slots},{"preview_status",status},{"preview",preview},{"legal_targets",nullptr}};
+            {"slots",slots},{"preview_status",status},{"preview",preview},
+            {"legal_targets",targets(p,preview,choices)}};
 }
 // A paired click must refer to the owner's own, still-current player poll.
 // The wire has no free-form battle identifier. Supply it from both reads

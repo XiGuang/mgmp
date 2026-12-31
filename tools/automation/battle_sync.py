@@ -262,6 +262,37 @@ def preview_matches(poll, wanted):
             and vector(value['target']) and vector(value['direction']))
 
 
+def local_targets(poll, skill):
+    """Native candidates for the selected local ability. None means no evidence."""
+    if (not valid_skill(skill) or poll.get('local_poll') is not True
+            or poll.get('can_select') is not True or poll.get('button_status') != 'observed'
+            or not preview_matches(poll, skill)):
+        return None
+    buttons = poll.get('buttons')
+    if type(buttons) is not list or not 1 <= len(buttons) <= 32:
+        return None
+    matching = [b for b in buttons if type(b) is dict and b.get('skill') == skill]
+    if len(matching) != 1 or not valid_skill(matching[0]['skill']):
+        return None
+    t = poll.get('legal_targets')
+    if (type(t) is not dict or set(t) != {'skill', 'origin', 'mode', 'values'}
+            or not valid_skill(t['skill']) or t['skill'] != skill or not number(t['mode'], 2)
+            or not vector(t['origin']) or not all(0 <= x < 1024 for x in t['origin'])
+            or type(t['values']) is not list or len(t['values']) > 256):
+        return None
+    seen = set()
+    for v in t['values']:
+        if not vector(v) or tuple(v) in seen:
+            return None
+        if t['mode'] == 0:
+            if not all(0 <= x < 1024 for x in v):
+                return None
+        elif v == [0, 0] or not all(-1 <= x <= 1 for x in v):
+            return None
+        seen.add(tuple(v))
+    return t
+
+
 def selection_request(states, skill):
     if not valid_skill(skill) or skill not in selection_options(states):
         return None

@@ -266,6 +266,7 @@ class LabTests(unittest.TestCase):
                              ("receipt", "invalid_preview_receipt"), ("remote", "lost_preview_input")]:
             run = object.__new__(lab.Lab)
             run.keys, run.sequences = {"solo": "dummy"}, {}
+            run.scenario = "preview"
             run.report = dict(checks=[], player_actions=12, dispatched_actions=12)
             result = dict(ok=True, result="success", reason="skill_preview_observed", dispatched=True,
                           confirmation_dispatched=fault == "receipt", replayed=False)
@@ -295,6 +296,32 @@ class LabTests(unittest.TestCase):
                                                             native_applies=0, skill="attack", index=0))
                 self.assertEqual((run.report["player_actions"], run.report["dispatched_actions"]), (12, 12))
                 self.assertNotIn("private", json.dumps(run.report))
+
+        for name, skill in (("targets", attack), ("targets-move", move)):
+            for missing in (False, True):
+                run = object.__new__(lab.Lab)
+                run.scenario = name
+                run.report = dict(checks=[])
+
+                def sample(n, values):
+                    t = dict(skill=skill, mode=0, origin=[3, 5], values=values)
+                    return tick(n, preview_status="observed", legal_targets=None if missing else t,
+                                preview=dict(skill=skill, target=[1, 0], direction=[0, 1]))
+
+                seq = [tick(1), tick(2), sample(4, []), sample(5, [[2, 3]])]+[sample(6, [[2, 3]])]*8
+                with self.subTest(scenario=name, missing=missing), patch.object(run, "read", side_effect=seq), \
+                        patch.object(run, "enter_combat", return_value=target), patch.object(lab.time, "sleep"), \
+                        patch.object(run, "dispatch", return_value=sample(3, [])) as send:
+                    if missing:
+                        with self.assertRaisesRegex(lab.Stop, "no_stable_target_list"):
+                            run.first_turn(preview=True)
+                        self.assertNotIn("target_check", run.report)
+                    else:
+                        run.first_turn(preview=True)
+                        self.assertEqual(run.report["target_check"], dict(mode=0, count=0))
+                    self.assertEqual(run.report["skill_preview"], skill)
+                    self.assertEqual(run.report["solo_battle_actions"], 0)
+                    send.assert_called_once()
 
     def test_map_and_turn_require_distinct_polls_and_confirmed_receipt(self):
         run = object.__new__(lab.Lab)
