@@ -64,6 +64,11 @@ def skip_binding(original):
     return re.sub(key, binding, original)
 
 
+def request_foreground(hwnd):
+    import ctypes
+    return bool(ctypes.windll.user32.SetForegroundWindow(ctypes.c_void_p(hwnd)))
+
+
 def window_key(hwnd, pid, down, *, pause=False):
     """Only the intro binding or Escape, only on this observer's window."""
     import ctypes
@@ -72,6 +77,8 @@ def window_key(hwnd, pid, down, *, pause=False):
     owner = ctypes.c_ulong()
     user.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(owner))
     if owner.value != pid or (down and user.GetAsyncKeyState(key) & 0x8000):
+        return False
+    if pause and down and lab.foreground_window() != hwnd:
         return False
     return bool(user.PostMessageW(ctypes.c_void_p(hwnd), 0x100 if down else 0x101, key,
                                   ctypes.c_ssize_t(scan if down else scan | 0xc0000000)))
@@ -493,7 +500,7 @@ class LocalBox(LocalHome):
         self.verify_fixtures()
         return folder, self.clients[role]["pid"]
 
-    def open_pause(self, side):
+    def open_pause(self, side, *, handoff_from=None):
         # The legacy build has no overlay to open the native sidebar.
         # The mod still owns its Quit to Menu button, including the receipt.
         _, pid = self.controller(side)
@@ -504,6 +511,18 @@ class LocalBox(LocalHome):
         if state.get("pair", {}).get("open_pause") is not True:
             return False
         window = game_window(pid)
+        if handoff_from is not None:
+            # Only transfer between this pair, after the active game's native
+            # menu appeared. Re-read the other side on a later tick before Esc.
+            _, previous = self.controller(handoff_from)
+            source = self.read(handoff_from)["state"]
+            before = game_window(previous)
+            lab.check(previous != pid and before and window and source["pid"] == previous
+                      and local_adventure.at_menu(source) and lab.foreground_window() == before,
+                      "pause_foreground_changed")
+            lab.check(request_foreground(window), "pause_focus_denied")
+            self.mark(side + "_pause_foreground")
+            return False
         lab.check(window and window_key(window, pid, True, pause=True), "pause_key_unavailable")
         try:
             time.sleep(.09)

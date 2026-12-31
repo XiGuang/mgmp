@@ -239,15 +239,20 @@ def snapshot(folder, pid, *, source="game"):
     return r
 
 
-def focus(pid):
+def foreground_window():
     import ctypes
     u = ctypes.windll.user32
     u.GetForegroundWindow.restype = ctypes.c_void_p
-    window = u.GetForegroundWindow()
+    return u.GetForegroundWindow()
+
+
+def focus(pid):
+    import ctypes
+    window = foreground_window()
     if not window:
         return None
     owner = ctypes.c_ulong()
-    u.GetWindowThreadProcessId(ctypes.c_void_p(window), ctypes.byref(owner))
+    ctypes.windll.user32.GetWindowThreadProcessId(ctypes.c_void_p(window), ctypes.byref(owner))
     return owner.value == pid if owner.value else None
 
 

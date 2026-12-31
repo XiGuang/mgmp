@@ -207,6 +207,12 @@ def run(probe):
                 raise next((f for f in faults if f.status == "FAIL"), faults[0])
 
 
+def at_menu(state):
+    return state["switching"] is False and any(
+        page["name"] in ("MainMenu", "SaveSelectionScreen") and page["suspended"] is False
+        for page in state["scenes"])
+
+
 def suspend(probe):
     """Use the mod's normal two-player vote. Closing a live adventure is a disconnect."""
     for side in duo.SIDES:
@@ -214,19 +220,30 @@ def suspend(probe):
         row = probe.report["operations"][-1]
         lab.check(row["reason"] == ("suspend_proposed" if side == "host" else "suspend_committed")
                   and not row["confirmation_dispatched"], "invalid_suspend_receipt", "FAIL")
-    opened = set()
+    opened, seen = set(), set()
+    handoff = False
     until = time.monotonic() + 15
     while time.monotonic() < until:
         states = {side: probe.read(side)["state"] for side in duo.SIDES}
-        if all(s["connected"] is False and s["switching"] is False and any(
-                page["name"] in ("MainMenu", "SaveSelectionScreen") and page["suspended"] is False
-                for page in s["scenes"]) for s in states.values()):
+        menu = {side for side, s in states.items() if at_menu(s)}
+        for side in menu - seen:
+            probe.mark(side + "_native_menu")
+        seen.update(menu)
+        if len(menu) == 2 and all(s["connected"] is False for s in states.values()):
             probe.mark("both_at_menu")
             return
-        for side, state in states.items():
-            if (side not in opened and state.get("pair", {}).get("open_pause") is True
-                    and probe.open_pause(side)):
-                opened.add(side)
+        pending = {side for side, s in states.items() if s.get("pair", {}).get("open_pause") is True}
+        pending -= opened | menu
+        # A successful PostMessage to the background process is not input
+        # evidence. Wait for the first native menu before switching windows.
+        if pending and opened <= menu:
+            active = next((side for side, s in states.items() if lab.focus(s["pid"]) is True), None)
+            lab.check(active is not None, "pause_foreground_unavailable")
+            if active in pending and probe.open_pause(active):
+                opened.add(active)
+            elif active in menu and not handoff:
+                probe.open_pause(next(iter(pending)), handoff_from=active)
+                handoff = True
         time.sleep(.1)
     raise lab.Stop("native_quit_unconfirmed", "INCONCLUSIVE")
 

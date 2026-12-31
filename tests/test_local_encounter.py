@@ -96,12 +96,40 @@ class LocalEncounter(unittest.TestCase):
         self.assertTrue(json.loads((probe.root / 'last-agreed.json').read_bytes())['last_agreed'])
         refused('guest', int(probe.connected_run), 'precondition')
         refused('host', 1 if int(probe.connected_run) != 1 else 2, 'stale_run')
+        # The two hidden fixture windows receive real PostMessage calls. Model
+        # the foreground restriction without touching the developer's desktop.
+        windows = {s: local_menu.game_window(game.pid) for s, game in peers.items()}
+        active = windows['guest']
+        requests, ignored = [], []
+        send_key = local_menu.window_key
+
+        def key(window, *args, **kwargs):
+            if window != active:
+                ignored.append(window)
+                return True  # Queued does not mean the game accepted the input.
+            return send_key(window, *args, **kwargs)
+
+        def activate(window):
+            nonlocal active
+            self.assertEqual(active, windows['guest'])
+            self.assertEqual(window, windows['host'])
+            self.assertIn('guest_native_menu', probe.report['checks'])
+            requests.append(window)
+            active = window
+            return True
+
         try:
-            local_adventure.suspend(probe)
+            with patch.object(lab, 'foreground_window', lambda: active), \
+                    patch.object(local_menu, 'request_foreground', activate), \
+                    patch.object(local_menu, 'window_key', key):
+                local_adventure.suspend(probe)
         except lab.Stop as exc:
-            self.fail((str(exc), probe.report.get('operations')))
+            self.fail((str(exc), len(ignored), len(requests)))
+        self.assertFalse(ignored)
+        self.assertEqual(requests, [windows['host']])
         for side in duo.SIDES:
             self.assertEqual(probe.report['checks'].count(side+'_pause_key'), 1)
+            self.assertEqual(probe.report['checks'].count(side+'_native_menu'), 1)
         for game in peers.values():
             game.stdin.close()
             self.assertEqual(game.wait(6), 0)

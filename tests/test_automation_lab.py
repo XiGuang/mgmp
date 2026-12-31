@@ -133,6 +133,33 @@ class LocalMenuTests(unittest.TestCase):
             self.assertEqual(key.call_count, 2)
             key.assert_called_with(77, 12, False, pause=True)
 
+    def test_pause_never_takes_focus_from_another_app_or_an_unfinished_peer(self):
+        probe = local_menu.LocalBox(self.game, self.root, "encounter")
+        probe.connected_run = "7"
+        host = dict(pid=12, role="host", connected=True, run="7", switching=False, pair={"open_pause": True})
+        page = dict(name="MainMenu", suspended=False)
+        guest = dict(pid=13, switching=False, scenes=[page])
+        states = dict(host=host, guest=guest)
+        probe.controller = lambda side: (self.root, states[side]["pid"])
+        probe.read = lambda side: {"state": states[side]}
+        with patch.object(local_menu, "game_window", side_effect=lambda pid: pid + 100), \
+                patch.object(lab, "foreground_window", return_value=113) as active, \
+                patch.object(local_menu, "request_foreground", return_value=False) as request, \
+                patch.object(local_menu, "window_key") as key:
+            for changed in (dict(switching=True), dict(scenes=[]),
+                            dict(scenes=[dict(page, suspended=True)])):
+                with patch.dict(guest, changed), self.assertRaisesRegex(lab.Stop, "pause_foreground_changed"):
+                    probe.open_pause("host", handoff_from="guest")
+            active.return_value = 999
+            with self.assertRaisesRegex(lab.Stop, "pause_foreground_changed"):
+                probe.open_pause("host", handoff_from="guest")
+            request.assert_not_called()
+            active.return_value = 113
+            with self.assertRaisesRegex(lab.Stop, "pause_focus_denied"):
+                probe.open_pause("host", handoff_from="guest")
+            request.assert_called_once_with(112)
+            key.assert_not_called()
+
     def test_private_settings_restored_after_probe_failure(self):
         probe = local_menu.LocalHome(self.game, self.root)
         path = self.root / "settings.txt"
