@@ -268,7 +268,7 @@ def actions_applied(t):
     return True
 
 
-def compare(host_lines, guest_lines, minimum=1):
+def compare(host_lines, guest_lines, minimum=1, *, expected_encounter=None):
     host, guest = Trace(host_lines, "host"), Trace(guest_lines, "guest")
     issues = host.issues + guest.issues
     counts = {t.role: t.totals() for t in (host, guest)}
@@ -361,6 +361,15 @@ def compare(host_lines, guest_lines, minimum=1):
         else:
             finished += 1
 
+    if expected_encounter is not None:
+        key, inputs = expected_encounter
+        if any([b.key for b in side.battles] != [key] for side in (host, guest)):
+            issues.append(issue("unbound_battle", failure=False))
+        elif not issues:
+            actual = [(a['turn'], a['owner'], a['actor_slot'], a['kind'], a['index'],
+                       a['target'] if a['kind'] != 'endturn' else None) for a in actions]
+            if actual != inputs:
+                issues.append(issue("unbound_inputs", failure=False))
     if finished < minimum:
         issues.append(issue("insufficient_completed_battles", failure=False))
     if counts["host"]["hashes"] != counts["guest"]["hashes"]:

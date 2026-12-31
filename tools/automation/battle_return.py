@@ -203,13 +203,18 @@ def confirm(packet, steps=()):
     return result
 
 
+def valid_route(choice):
+    return (type(choice) is dict and choice.get('act') in ('alley', 'desert', 'lab')
+            and choice.get('preference') in ('normal', 'hard', 'crazy', 'impossible')
+            and sync.number(choice.get('round')))
+
+
 def replay_maps(packet, checkpoint, direct):
     selected, choice, entry = packet['selected'], packet['choice'], packet['entry']
     measured(set(selected) == set(sync.SIDES) and all(
         len(selected[s]) == 2 and all(sync.digest(c['tag'], 32) for c in selected[s]) for s in sync.SIDES),
         'missing_selection')
-    measured(choice['act'] in ('alley', 'desert', 'lab') and choice['preference'] in
-             ('normal', 'hard', 'crazy', 'impossible') and sync.number(choice['round']), 'missing_route')
+    measured(valid_route(choice), 'missing_route')
     origin, frames = packet['origin'], [0, 0]
     measured(len(origin) == 7 and all(sync.number(entry.get(k)) for k in ('count', 'index', 'type')),
              'missing_journey')

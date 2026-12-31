@@ -394,6 +394,19 @@ python -B tools/automation/battle_sync.py summary.json --last-policy
 - 输出 `verified_actions`、`coverage`、`compared_turns`。已确认的回执数与每端在本场战斗的实际发送数必须相符。终局必须能通过 `--last-return`。双向均有操作且整场核验通过才返回 0。若发现异常返回 1，缺证据、仍在战斗、从中途开始或只有一个方向返回 2。模拟报告仍标为 `fixture`。
 - `--goal battle` 的 PASS 表示双方已到达已核验的首个战斗输入点。判断完整自主战斗请查看本命令的独立结果。返程个人结算和胜负仍须另外取证。
 
+### P6 离线归档报告
+
+在连续测试结束后，传入同一配对目录（含 `summary.json`、`round-001.json` 等）。第二种用法同时复核最后一轮的两份完整日志，房主在前。
+
+```powershell
+python -B tools/automation/encounter_report.py $pairedDirectory
+python -B tools/automation/encounter_report.py $pairedDirectory $hostLog $guestLog
+```
+
+- 逐轮检查索引、版本绑定、关闭、正式档保护及异常，核对末轮和汇总。对每轮 `encounter` 重算策略、回执、回图与统计。前轮失败不能被末轮覆盖。仅输出末轮自主首战或首个未通过轮次的脱敏 JSON。退出码沿用 `strict_trace` 的 0 PASS、1 FAIL、2 BLOCKED、3 INCONCLUSIVE、4 NOT_RUN。
+- `PASS` 限于归档能证明的共同回图和本机关闭。全程操作数由去重后的命令重算，战斗行动另需双向回执。模拟数据保留 `fixture`。未提供原始日志时 `two_raw_logs=NOT_RUN`，提供后必须通过严格复核，且战斗编号、回合数和双方逐条操作与归档一致。客机正式档、胜负和个人结算仍需另取证。
+- 复现时用 `replay.generation` 找到本机分轮文件，重跑报告核对 `canonical_sha256`（键排序、紧凑 ASCII JSON 的 SHA-256）。它用于匹配输入，不证明来源。用 `--last-policy` 复盘该文件。失败时按可用证据查看从 0 开始的首个未验证步骤、最后已验证行动回合、工作站记录的异常回合或日志差异回合。原始命令、身份标签、路径及日志留在本机。
+
 ### 玩家行动后的独立回合
 
 两端应用了玩家行动后，下一个可操作角色可能还要等几个 AI 回合。执行器只在双方进入同一新回合、无玩家输入、上一条玩家请求及原生应用匹配、行动队列已清空且回合哈希、角色名单与控制权一致时记录 `action_evidence.resolutions`。两个客户端动画时刻的原生应用总数可以不同。在下一个玩家输入或终局仍需完整核对，不能用中间回合代替玩家回执。
