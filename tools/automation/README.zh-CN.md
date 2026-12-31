@@ -60,6 +60,20 @@ python -B tools/automation/save_lab.py inspect $templates[0]
 
 生成过程检查背包上限和仓库容量、装备字节守恒、还原穿戴后的猫档、未指定数据库行及原有出发检查。新目录 `build/test-results/template-*/` 保留独立来源、候选住宅与配方。原目录不必继续存在。`verify` 使用独立来源重新生成并逐字节核对候选。模板摘要只用于检查本机文件一致性，不可据此信任外来包。禁止上传这些文件或将其覆盖到正式档。离线 PASS 只表示结构和来源检查通过。原版对穿戴、加载、出发的实际判定仍为 `NOT_RUN`。
 
+### 单机模板实测
+
+使用本机刚预检的住宅制作模板，要求 `matches_origin` 为真。先构建 `build/Release/mgmp_save_probe.exe` 以及 `build_control` 单机控制版（关闭 `MGMP_LAB_PAIR`）。选用自己的模板编号，在没有游戏进程时运行。以下第二条命令会通过 Steam 启动一台隔离客户端，须在场值守。
+
+```powershell
+python -B tools/automation/template_run.py $templates[0] --prepare-only
+python -B tools/automation/template_run.py $templates[0]
+```
+
+- 每轮先由原生预检从当前账号建立独立 `baseline`，核对来源字节。只接受现有约束配方，从新基线重新生成，复算结果须与模板逐字节一致。正式进度已变化时重新制作模板，禁止用旧模板覆盖正式档。
+- 仅在全新的 `build/test-results/template-run-*/solo` 下写候选与它自己的起始摘要，保留原基线。再做一次原生预检，要求两次均有 `VERIFIED` 和 `LAB`。这些目录不会被识别为新的来源。预检模式只验证部署，原版加载与装箱均为 `NOT_RUN`。
+- 实测模式沿用单机控制和退出流程。进入住宅后，以同帧摘要锁定已提交副本，比对天数、资源、库存各栏的物品字节及顺序、可选猫身份与属性和穿戴。按配方顺序加入两猫，移出第一只再加入。最后核对箱内两猫的身份与所属端以及已提交住宅。遇到正常提交造成的采样错位时至多重读两次，不会重发操作。
+- JSON 和本轮的 `report.json` 区分 `native_load` 与 `native_box`。通过只覆盖所验模板、住宅快照及原版装箱。出发、战斗、结算仍需独立验证。测试副本、原始日志与编号留在本机。
+
 ### 离线双端预检
 
 用 `save_templates.py list` 查看模板编号，选择两份不同模板。下列示例中的 `$home` 与 `$start` 是历史住宅、出发后检查点的本机副本编号。

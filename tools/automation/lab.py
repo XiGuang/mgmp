@@ -359,6 +359,8 @@ def combat_nodes(m):
 
 
 class Lab:
+    run_prefix = "lab-"
+
     def __init__(self, scenario, build, guest_path=False):
         self.bin = build.resolve() / "Release"
         self.scenario = scenario
@@ -370,7 +372,7 @@ class Lab:
         self.sequences = {}
         self.before = None
         RESULTS.mkdir(parents=True, exist_ok=True)
-        self.root = Path(tempfile.mkdtemp(prefix="lab-"+time.strftime("%Y%m%d-%H%M%S-"), dir=RESULTS))
+        self.root = Path(tempfile.mkdtemp(prefix=self.run_prefix+time.strftime("%Y%m%d-%H%M%S-"), dir=RESULTS))
         revision = subprocess.check_output(["git", "-C", ROOT, "rev-parse", "HEAD"]).decode().strip()
         self.report = dict(started=utc(), commit=revision, mod=BUILD, game_build=STEAM_BUILD,
                            scenario=scenario, mode="not_started", status="NOT_RUN", checks=[],
@@ -384,6 +386,21 @@ class Lab:
 
     def profile(self, role):
         return configuration("solo" if role in self.keys else role, self.port, self.keys.get(role))
+
+    def preflight(self, folder, cfg):
+        for name in BINARIES:
+            shutil.copyfile(self.bin / name, folder / name)
+        (folder / "mgmp.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        p = run([folder / "mgmp_preflight.exe", "--quiet"], timeout=120, cwd=folder)
+        (folder / "preflight.log").write_bytes(p.stdout + p.stderr)
+        verify_preflight(p.returncode, p.stdout)
+        slot = folder / "mgmp-lab" / self.account / "campaign01.sav"
+        check(slot.is_file() and slot.stat().st_nlink == 1 and slot.resolve() == slot,
+              "lab_not_private")
+        return slot
+
+    def prepare_copy(self, role, folder):
+        return self.preflight(folder, self.profile(role))
 
     def prepare(self):
         check(os.name == "nt", "requires_windows")
@@ -402,16 +419,7 @@ class Lab:
         for role in roles:
             folder = self.root / role
             folder.mkdir()
-            for name in BINARIES:
-                shutil.copyfile(self.bin / name, folder / name)
-            cfg = self.profile(role)
-            (folder / "mgmp.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-            p = run([folder / "mgmp_preflight.exe", "--quiet"], timeout=120, cwd=folder)
-            (folder / "preflight.log").write_bytes(p.stdout + p.stderr)
-            verify_preflight(p.returncode, p.stdout)
-            slot = folder / "mgmp-lab" / self.account / "campaign01.sav"
-            check(slot.is_file() and slot.stat().st_nlink == 1 and slot.resolve() == slot,
-                  "lab_not_private")
+            slot = self.prepare_copy(role, folder)
             self.slots[role] = sha(slot)
             self.mark(role + "_verified_lab")
         check(profiles() == self.before, "campaign_changed_during_preparation", "FAIL")
@@ -555,7 +563,7 @@ class Lab:
                 record["confirmation_dispatched"])
         return self.read(role)
 
-    def box(self, home):
+    def box(self, home, *, order=None):
         keys = [c.get("id") for c in home["data"]["cats"] if not c.get("unavailable")]
         check(len(keys) >= 2 and all(type(i) is int and 0 < i < 2**63 for i in keys)
               and len(set(keys)) == len(keys), "need_two_eligible_residents")
@@ -567,7 +575,11 @@ class Lab:
             keys = [c["id"] for c in home["data"]["cats"]
                     if not c.get("unavailable") and c.get("job") == "Colorless"]
             check(len(keys) >= 2, "need_two_colorless_residents")
-        first, second = sorted(keys)[:2]
+        if order is None:
+            order = sorted(keys)[:2]
+        check(len(order) == 2 and all(type(n) is int and n in keys for n in order)
+              and order[0] != order[1], "invalid_resident_pair")
+        first, second = order
         moves = [("add", first, [first]), ("add", second, [first, second])]
         if self.scenario == "box":
             moves.extend([("remove", first, [second]), ("add", first, [first, second])])

@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from automation import goal_plan as goals, lab, progression, save_lab as saves, save_templates as templates
+from automation import template_run as live
 
 FIXTURE = None
 if __name__ == '__main__' and len(sys.argv) >= 3:
@@ -289,6 +290,147 @@ class Saves(unittest.TestCase):
     def package(self, data, plan=None):
         self.file.write_bytes(data)
         return templates.create(self.handle, plan or dict(pair=[1, 2]))['template']
+
+    def setup_run(self, name, fresh=None):
+        run = live.TemplateRun(name)
+        run.account = self.base.name
+        run.port = 50001
+        run.bin = run.root/'control'/'Release'
+        run.bin.mkdir(parents=True)
+        (run.bin.parent/'CMakeCache.txt').write_text('MGMP_LAB_PAIR:BOOL=OFF\n')
+        (run.root/'solo').mkdir()
+
+        def preflight(folder, cfg):
+            base = folder/'mgmp-lab'/run.account
+            slot = base/'campaign01.sav'
+            if folder.name == 'baseline':
+                self.assertNotIn('control_key', cfg['debug'])
+                base.mkdir(parents=True)
+                slot.write_bytes(self.original if fresh is None else fresh)
+                (base/self.marker.name).write_text(lab.sha(slot).hex(), encoding='ascii')
+            else:
+                self.assertEqual(cfg['debug']['control_key'], run.key)
+            (folder/'preflight.log').write_bytes(b'VERIFIED 1\nLAB '+lab.sha(slot).hex()[:12].encode()+b'\n')
+            return slot
+
+        run.preflight = preflight
+        return run
+
+    def test_new_origin_only_in_independent_verified_deployment(self):
+        name = self.package(self.original, dict(pair=[2, 1], food=0, pack=[2]))
+        run = self.setup_run(name)
+        meta, (source, expected) = saves.read_package(name)
+        slot = run.prepare_copy('solo', run.root/'solo')
+        self.assertEqual(slot.read_bytes(), expected)
+        self.assertEqual(saves.read_preflight_copy(run.root.name, 'solo'), (expected, True))
+        self.assertEqual(saves.read_preflight_copy(run.root.name, 'baseline'), (source, True))
+        self.assertEqual(list(saves.handles()), [self.handle])
+        self.assertEqual(saves.read_package(name), (meta, [source, expected]))
+        self.assertFalse(os.path.samefile(slot, self.root/name/'candidate.sav'))
+        with self.assertRaisesRegex(lab.Stop, 'requires_empty_solo_lab'):
+            run.prepare_copy('solo', run.root/'solo')
+        self.assertEqual(slot.read_bytes(), expected)
+        slot.write_bytes(source)
+        with self.assertRaisesRegex(lab.Stop, 'candidate_changed'):
+            run.verify_deployment()
+        self.assertEqual(self.file.read_bytes(), self.original)
+
+    def test_unrelated_or_modified_input_stops_before_candidate_creation(self):
+        name = self.package(self.original, dict(pair=[1, 2], gold=9))
+        run = self.setup_run(name, fresh=image('guest'))
+        with self.assertRaisesRegex(lab.Stop, 'source_mismatch'):
+            run.prepare_copy('solo', run.root/'solo')
+        self.assertFalse(list((run.root/'solo').iterdir()))
+        meta, _ = saves.read_package(name)
+        for reason, data in [('pristine_source_required', dict(meta, matches_origin=1)),
+                             ('template_replay_mismatch', dict(meta, plan=dict(meta['plan'], gold=10)))]:
+            (self.root/name/'recipe.json').write_text(json.dumps(data))
+            run = self.setup_run(name)
+            with self.assertRaisesRegex(lab.Stop, reason):
+                run.prepare_copy('solo', run.root/'solo')
+            self.assertFalse(list((run.root/'solo').iterdir()))
+        run = self.setup_run(name)
+        (run.bin.parent/'CMakeCache.txt').write_text('MGMP_LAB_PAIR:BOOL=ON\n')
+        with self.assertRaisesRegex(lab.Stop, 'unpaired_build'):
+            run.prepare_copy('solo', run.root/'solo')
+
+    def snapshot(self, data):
+        view, = saves.project(data)
+        cats = [dict(id=800000+c['ref'], identity=990000+c['ref'], level=c['level'], job=c['job'],
+                     gear=[v['item'] if v else '' for v in c['worn']]) for c in view['cats']]
+        committed = dict(sha256=hashlib.sha256(data).hexdigest(), gold=view['gold'], food=view['food'])
+        return dict(state=dict(role='solo', home_source='last_lab_save', connected=False, switching=False,
+                               scene='House', scene_controllable=True, local=dict(ids=[]),
+                               day=view['day'], committed_home=committed), data=dict(cats=cats, party=[]))
+
+    def test_observation_binds_exact_resource_inventory_and_roster(self):
+        data, plan, _ = templates.derive(self.original, dict(pair=[2, 1], food=7, pack=[1], swap_worn=[2]))
+        view = self.snapshot(data)
+        def verify(v):
+            return live.verify_home(data, data, plan['pair'], v)
+        self.assertEqual(list(verify(view).items()), [(800002, 990002), (800001, 990001)])
+        expected, actual = saves.project(data, data)
+        actual['cats'].reverse()
+        for cat, n in zip(actual['cats'], [1, 2], strict=True):
+            cat['cat'] = n
+        reordered = self.snapshot(data)
+        reordered['data']['cats'].reverse()
+        with patch.object(saves, 'project', return_value=[expected, actual]):
+            self.assertEqual(verify(reordered), {800002: 990002, 800001: 990001})
+        for reason, change in [('template_home_unavailable', dict(cats_truncated=True)),
+                               ('template_home_unavailable', dict(connected=True)),
+                               ('committed_image_unconfirmed', dict(committed_home={})),
+                               ('template_day_mismatch', dict(day=8))]:
+            with self.assertRaisesRegex(lab.Stop, reason):
+                verify(dict(view, state=dict(view['state'], **change)))
+        for bad, reason in [(dict(food=5), 'food'), (dict(pack=[2]), 'inventory'),
+                            (dict(swap_worn=[]), 'roster')]:
+            current, _, _ = templates.derive(self.original, dict(plan, **bad))
+            with self.assertRaisesRegex(lab.Stop, 'template_'+reason+'_mismatch'):
+                live.verify_home(data, current, plan['pair'], self.snapshot(current))
+        for field, value, reason in [('id', 800002, 'duplicate'), ('identity', 990002, 'duplicate'),
+                                     ('job', 'wrong', 'resident'), ('gear', ['']*5, 'gear')]:
+            frame = self.snapshot(data)
+            frame['data']['cats'][0][field] = value
+            with self.assertRaisesRegex(lab.Stop, 'live_'+reason):
+                verify(frame)
+
+    def test_template_pair_respects_order_checks_final_ownership_and_redacts(self):
+        name = self.package(self.original, dict(pair=[2, 1], food=0))
+        for bad in (False, True):
+            run = self.setup_run(name)
+            run.prepare_copy('solo', run.root/'solo')
+            home = self.snapshot(run.candidate)
+            a, b = home['data']['cats']
+            party = [dict(a, owner='guest' if bad else 'solo'), dict(b, owner='solo')]
+            final = dict(home, data=dict(home['data'], party=party),
+                         state=dict(home['state'], local=dict(ids=[a['id'], b['id']])))
+            def turn(*cats):
+                return dict(state=dict(home['state'], local=dict(ids=[c['id'] for c in cats])),
+                            data=dict(party=[dict(c, owner='solo') for c in cats]))
+            frames = [turn(b), turn(b, a), turn(a), turn(a, b)]
+            with patch.object(run, 'act', side_effect=frames) as act, patch.object(run, 'read', return_value=final):
+                if bad:
+                    with self.assertRaisesRegex(lab.Stop, 'template_party_mismatch'):
+                        run.box(home)
+                else:
+                    self.assertEqual(run.box(home), (b['id'], a['id']))
+                self.assertEqual([c.kwargs['cat'] for c in act.call_args_list], [b['id'], a['id'], b['id'], b['id']])
+            self.assertEqual(run.report['native_box'], 'INCONCLUSIVE' if bad else 'PASS')
+            for token in (name, run.key, run.account, '800002', '990001', 'sha256', str(self.root)):
+                self.assertNotIn(token, json.dumps(run.report))
+
+    def test_snapshot_mismatch_repeats_only_the_read(self):
+        name = self.package(self.original)
+        run = self.setup_run(name)
+        run.prepare_copy('solo', run.root/'solo')
+        view = self.snapshot(run.candidate)
+        view['state']['committed_home']['sha256'] = '0'*64
+        with patch.object(run, 'act') as send, patch.object(run, 'read', return_value=view) as read:
+            with self.assertRaisesRegex(lab.Stop, 'committed_image_unconfirmed'):
+                run.box(view)
+            self.assertEqual(read.call_count, 2)
+            send.assert_not_called()
 
     def test_verified_template_goal_ranking_and_resource_filters(self):
         catalog = progression.Catalog()

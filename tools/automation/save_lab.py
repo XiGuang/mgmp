@@ -96,12 +96,16 @@ def read_source(handle):
         return images[1], None
     match = SOURCE.fullmatch(handle)
     check(match, 'bad_source')
-    role = directory(*match.groups())
+    return read_preflight_copy(*match.groups())
+
+
+def read_preflight_copy(run, side):
+    role = directory(run, side)
     log = read_file(role / 'preflight.log', 256*1024)
     lab.verify_preflight(0, log)
-    roots = list(directory(*match.groups(), 'mgmp-lab').iterdir())
+    roots = list(directory(run, side, 'mgmp-lab').iterdir())
     check(len(roots) == 1 and re.fullmatch(r'[0-9]{1,20}', roots[0].name), 'ambiguous_lab')
-    base = directory(*match.groups(), 'mgmp-lab', roots[0].name)
+    base = directory(run, side, 'mgmp-lab', roots[0].name)
     origin = read_file(base / 'campaign01.origin.sha256', 64)
     check(re.fullmatch(rb'[0-9a-f]{64}', origin) and
           re.findall(rb'(?m)^LAB[ \t]+([0-9a-f]{12})(?=\s|$)', log) == [origin[:12]], 'lab_origin_changed')

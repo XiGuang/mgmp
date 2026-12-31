@@ -109,6 +109,9 @@ class LabTests(unittest.TestCase):
                 with self.assertRaisesRegex(lab.Stop, "need_two_eligible"):
                     run.box(dict(data=dict(cats=[dict(id=i) for i in duplicate])))
             with patch.object(run, "act") as act:
+                for bad in ([], [63274], [63274, 63274], [False, 63274], [92845, 9]):
+                    with self.assertRaisesRegex(lab.Stop, "invalid_resident_pair"):
+                        run.box(home, order=bad)
                 for state in ({}, dict(local=None), dict(local={}), dict(local=dict(ids=None))):
                     with self.assertRaisesRegex(lab.Stop, "box_unobserved"):
                         run.box(dict(home, state=state))
