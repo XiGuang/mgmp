@@ -346,6 +346,9 @@ if(MGMP_TEST_PYTHON)
         "${CMAKE_CURRENT_SOURCE_DIR}/test_strict_trace.py")
     add_test(NAME test_automation_lab COMMAND "${MGMP_TEST_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test_automation_lab.py")
+    add_test(NAME test_configured_pair COMMAND "${MGMP_TEST_PYTHON}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_configured_pair.py" "$<TARGET_FILE:test_expedition_link>")
+    set_tests_properties(test_configured_pair PROPERTIES TIMEOUT 40 LABELS tcp)
     add_test(NAME test_battle_sync COMMAND "${MGMP_TEST_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test_battle_sync.py")
     add_test(NAME test_paired_driver COMMAND "${MGMP_TEST_PYTHON}" -B

@@ -6,11 +6,23 @@
 
 ```powershell
 python -B tools/automation/local_menu.py $env:MEWGENICS_EXE
+python -B tools/automation/local_menu.py $env:MEWGENICS_EXE --interactive
 ```
 
-默认只启动两个原生窗口，检查三次响应后自动请求关闭。请勿选档，两个进程仍共用同一份游戏设置和存档目录。脚本在启动前核对可执行文件哈希、备份战役，结束后比对战役文件。备份和报告保存在 `build/test-results/local-menu-*/`。若关闭失败，检查窗口并手动退出。脚本不会强杀进程或恢复存档。
+第一条是冒烟测试，检查三次窗口响应后自动请求关闭。第二条保留两个原生窗口，允许分别使用测试槽，手动退出两个窗口后再核对结果。两条都不加载模组。仅适用于本次验证的旧版离线目录及其已有配置，登记版 Steam 安装请用下一节。
+
+首次运行在 `build_local_profiles/{host,guest}` 建立两份完整测试副本，约需 10.2 GB 可用空间。仅在副本中分别设置本地档案编号，原安装不改动。两组战役、日志和设置位于各自的 AppData 子目录。后续固定复用这对编号，启动前核对源文件、配置、档案标记和文件链接，拒绝接管已有的其他档案。两边都能使用一号槽。开场对话期间退出可能仍显示空槽。
+
+每轮先备份战役，结束后检查两个档案是否都更新了日志并有独立的测试数据库。冒烟模式核对所有战役不变，交互模式允许两份专用测试档变化。备份和报告保存在 `build/test-results/local-menu-*/`。若关闭失败，检查窗口并手动退出。脚本不会强杀进程或恢复存档。不要提交副本、编号、日志或存档。
 
 实验参数 `--mod` 使用单独的 `build_local_menu` 诊断构建，要求 `MGMP_LOCAL_MENU_PROBE`、`MGMP_BUILD_TESTS`、`MGMP_LIVE_INSPECT` 开启且 `MGMP_LIVE_CONTROL` 关闭。该构建禁用选档和显示叠层，只检查主菜单与回环握手。本机安全软件已拦截实验加载器，待安全审查后再验证。不要关闭防护或添加排除项。原生测试通过不代表握手通过。
+
+单独验证启动配置与 TCP 握手可运行下列回归。它创建两个独立的测试进程，用同一个配置生成函数指定两端角色。只接受回环监听、双方 Ready、相同非零会话编号及正常关闭。游戏场景、资源索引及存档使用测试数据。
+
+```powershell
+cmake --build build --config Release --target test_expedition_link
+ctest --test-dir build -C Release -R '^test_configured_pair$' --no-tests=error -V
+```
 
 ### 登记的 Steam 客户端
 

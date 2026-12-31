@@ -7,9 +7,10 @@ import shutil
 import socket
 
 if __package__:
-    from . import lab
+    from . import lab, local_profiles
 else:
     import lab
+    import local_profiles
 
 
 GAME_SHA = "c3a41e436a93fa58cd386ec46dad5c2a6f21a583d33c3a57a15a2604c726439e"
@@ -30,12 +31,15 @@ class LocalPair(lab.Lab):
     def __init__(self, game, build):
         super().__init__("pair", build, guest_path=True)
         self.game = game.resolve()
+        self.pair = lab.ROOT / "build_local_profiles"
+        self.accounts = {}
         self.report.update(game_build="legacy-c3a41e", scenario="local-menu", host_launch="path")
 
     def prepare(self):
         lab.check(os.name == "nt", "requires_windows")
         lab.check(not lab.processes(), "preexisting_game")
         verify_game(self.game)
+        self.appdata = local_profiles.game_profiles()
         self.before = lab.campaign_files()
         backup = self.root / "campaign-backup"
         backup.mkdir()
@@ -49,18 +53,46 @@ class LocalPair(lab.Lab):
         self.mark("campaign_backup_verified" if self.before else "no_existing_campaigns")
         lab.check(lab.campaign_files() == self.before, "campaign_changed_during_preparation", "FAIL")
 
+    def prepare_profiles(self):
+        self.accounts = local_profiles.deploy(self.game, self.pair, self.appdata)
+        self.log_times = {}
+        for role, account in self.accounts.items():
+            log = account / "logs/debug.log"
+            self.log_times[role] = log.stat().st_mtime_ns if log.exists() else None
+        lab.check(not lab.processes() and lab.campaign_files() == self.before, "deployment_changed")
+        self.mark("private_client_copies")
+
+    def cleanup(self):
+        super().cleanup()
+        if self.report["mode"] in ("two_native_windows", "real_pair") and "closed" in self.report["checks"]:
+            local_profiles.check_outputs(self.accounts, self.log_times)
+            self.mark("separate_profile_writes")
+
 
 class NativePair(LocalPair):
-    def __init__(self, game, build):
+    def __init__(self, game, build, interactive=False):
         super().__init__(game, build)
+        self.interactive = interactive
         self.report.update(scenario="native-pair", mod=None, uncovered=["handshake", "gameplay", "battle"])
+
+    def verify_campaigns(self):
+        if not self.interactive:
+            return super().verify_campaigns()
+        def originals(images):
+            return {p: h for p, h in images.items() if p.parent.parent not in self.accounts.values()}
+        lab.check(originals(lab.campaign_files()) == originals(self.before), "campaign_changed", "FAIL")
+        self.mark("original_campaign_bytes_unchanged")
 
     def probe(self):
         self.prepare()
+        self.prepare_profiles()
         shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         script = Path(__file__).with_name("native_pair.ps1")
-        result = lab.run([shell, "-NoProfile", "-NonInteractive", "-File", script, self.game],
-                         timeout=150)
+        args = [shell, "-NoProfile", "-NonInteractive", "-File", script, self.pair,
+                self.accounts["host"], self.accounts["guest"]]
+        if self.interactive:
+            args.append("-Interactive")
+        result = lab.run(args, timeout=None if self.interactive else 150)
         (self.root / "native.log").write_bytes(result.stdout + result.stderr)
         lab.check(result.returncode == 0 and b"PAIR_OK" in result.stdout, "native_pair_failed")
         self.report["mode"] = "two_native_windows"
@@ -72,11 +104,13 @@ class LocalMenu(LocalPair):
     def prepare(self):
         lab.environment()
         super().prepare()
+        lab.check((self.bin / "mgmp_loader.exe").is_file(), "local_loader_unavailable")
         cache = (self.bin.parent / "CMakeCache.txt").read_text(encoding="utf-8").splitlines()
         lab.check({"MGMP_LOCAL_MENU_PROBE:BOOL=ON", "MGMP_LIVE_INSPECT:BOOL=ON",
                    "MGMP_LIVE_CONTROL:BOOL=OFF"}.issubset(cache)
                   and b"LOCAL MENU PROBE:" in (self.bin / "mgmp.dll").read_bytes(),
                   "requires_local_menu_build")
+        self.prepare_profiles()
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
@@ -89,6 +123,7 @@ class LocalMenu(LocalPair):
 
     def launch(self, role, explicit=True):
         folder = self.root / role
+        self.game = self.pair / role / "Mewgenics.exe"
         verify_game(self.game)
         lab.check(lab.processes_match(lab.processes(), self.clients), "unexpected_process")
         lab.check(lab.campaign_files() == self.before, "campaign_changed", "FAIL")
@@ -104,11 +139,13 @@ class LocalMenu(LocalPair):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game", type=Path, help="Path to the game directory or executable")
-    parser.add_argument("--mod", action="store_true", help="Use the separate local menu probe build")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--mod", action="store_true", help="Use the separate local menu probe build")
+    mode.add_argument("--interactive", action="store_true", help="Wait for both native test games to exit")
     parser.add_argument("--build", type=Path, default=lab.ROOT / "build_local_menu")
     args = parser.parse_args()
     game = args.game / "Mewgenics.exe" if args.game.is_dir() else args.game
-    probe = (LocalMenu if args.mod else NativePair)(game, args.build)
+    probe = LocalMenu(game, args.build) if args.mod else NativePair(game, args.build, args.interactive)
     result = probe.execute()
     print(json.dumps(result))
     return 0 if result["status"] == "PASS" else 1

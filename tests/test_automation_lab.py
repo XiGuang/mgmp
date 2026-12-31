@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from automation import lab, local_menu, steam_launch
+from automation import lab, local_menu, local_profiles, steam_launch
 
 
 class LocalMenuTests(unittest.TestCase):
@@ -16,15 +16,29 @@ class LocalMenuTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        self.game = self.root / "Mewgenics.exe"
-        for name in ("Mewgenics.exe", "resources.gpak", "steam_api64.dll"):
-            (self.root / name).write_bytes(b"fixture")
+        source = self.root / "source"
+        self.game = source / "Mewgenics.exe"
+        for name in local_profiles.PAYLOAD:
+            (source / name).parent.mkdir(exist_ok=True, parents=True)
+            (source / name).write_bytes(b"fixture")
+        (source / local_profiles.INI).write_bytes(b"[Settings]\r\n#AccountId=0\r\nOther=yes\r\n")
+        self.enterContext(patch.object(lab, "ROOT", self.root))
         self.enterContext(patch.object(lab, "RESULTS", self.root))
         self.enterContext(patch.dict(lab.os.environ, APPDATA=str(self.root), SystemRoot=str(self.root)))
         self.enterContext(patch.object(lab.subprocess, "check_output", return_value=b"fixture"))
         self.processes = self.enterContext(patch.object(lab, "processes", return_value=[]))
         self.run_script = self.enterContext(patch.object(lab, "run"))
         self.probe = local_menu.NativePair(self.game, self.root)
+        self.probe.appdata = self.root / "Glaiel Games/Mewgenics"
+        self.enterContext(patch.object(local_profiles, "game_profiles", return_value=self.probe.appdata))
+
+    def simulate_windows(self, args, **kwargs):
+        for account in self.probe.accounts.values():
+            (account / "logs").mkdir(exist_ok=True)
+            (account / "logs/debug.log").write_bytes(b"boot")
+            (account / "saves").mkdir(exist_ok=True)
+            (account / "saves/test00.sav").write_bytes(b"SQLite format 3\0")
+        return lab.subprocess.CompletedProcess(args, 0, b"PAIR_OK", b"")
 
     def test_wrong_build_or_running_client_never_launched(self):
         with self.assertRaisesRegex(lab.Stop, "wrong_local_game_build"):
@@ -36,14 +50,64 @@ class LocalMenuTests(unittest.TestCase):
 
     def test_no_campaign_and_no_mod_are_distinct_from_handshake(self):
         with patch.object(local_menu, "GAME_SHA", lab.sha(self.game).hex()):
-            self.run_script.return_value = lab.subprocess.CompletedProcess([], 0, b"PAIR_OK", b"")
+            self.run_script.side_effect = self.simulate_windows
             report = self.probe.execute()
         self.assertEqual(report["status"], "PASS")
         self.assertIn("handshake", report["uncovered"])
         self.assertNotIn("same_loopback_session", report["checks"])
         self.assertIn("no_existing_campaigns", report["checks"])
+        self.assertIn("separate_profile_writes", report["checks"])
         with self.assertRaisesRegex(lab.Stop, "no_campaign_files"):
             lab.profiles()
+
+    def test_distinct_persistent_accounts_and_unchanged_source(self):
+        original = (self.game.parent / local_profiles.INI).read_bytes()
+        self.probe.before = {}
+        self.probe.prepare_profiles()
+        accounts = self.probe.accounts.copy()
+        self.assertNotEqual(accounts["host"], accounts["guest"])
+        for role, account in accounts.items():
+            expected = local_profiles.profile_ini(original, int(account.name) - local_profiles.BASE)
+            self.assertEqual((self.probe.pair / role / local_profiles.INI).read_bytes(), expected)
+        self.assertEqual((self.game.parent / local_profiles.INI).read_bytes(), original)
+        self.probe.prepare_profiles()
+        self.assertEqual(accounts, self.probe.accounts)
+        (accounts["guest"] / ".mgmp-local-pair").write_text("host")
+        with self.assertRaisesRegex(lab.Stop, "unowned_profile"):
+            self.probe.prepare_profiles()
+
+    def test_two_windows_without_profile_writes_do_not_pass(self):
+        self.run_script.return_value = lab.subprocess.CompletedProcess([], 0, b"PAIR_OK", b"")
+        with patch.object(local_menu, "GAME_SHA", lab.sha(self.game).hex()):
+            self.assertEqual(self.probe.execute()["reason"], "shared_or_missing_profile_file")
+
+    def test_duplicate_account_and_shared_save_rejected(self):
+        with self.assertRaisesRegex(lab.Stop, "unexpected_local_profile"):
+            local_profiles.profile_ini(b"AccountId=1\nAccountId=2", 123456789)
+        self.probe.before = {}
+        self.probe.prepare_profiles()
+        self.simulate_windows([])
+        saves = [account / "saves" for account in self.probe.accounts.values()]
+        first = saves[0] / "steamcampaign01.sav"
+        first.write_bytes(b"test")
+        (saves[1] / first.name).hardlink_to(first)
+        self.probe.before = lab.campaign_files()
+        with self.assertRaisesRegex(lab.Stop, "shared_or_missing_profile_file"):
+            self.probe.prepare_profiles()
+
+    def test_interactive_allows_only_its_two_profiles_to_change(self):
+        self.probe.interactive = True
+        self.probe.before = {}
+        self.probe.prepare_profiles()
+        self.simulate_windows([])
+        for account in self.probe.accounts.values():
+            (account / "saves/steamcampaign01.sav").write_bytes(b"test")
+        self.probe.verify_campaigns()
+        other = self.root / "Glaiel Games/Mewgenics/other/saves"
+        other.mkdir(parents=True)
+        (other / "steamcampaign01.sav").write_bytes(b"unexpected")
+        with self.assertRaisesRegex(lab.Stop, "campaign_changed"):
+            self.probe.verify_campaigns()
 
     def test_pending_write_and_changed_campaign(self):
         slot = self.root / "Glaiel Games/Mewgenics/123/saves/campaign01.sav"

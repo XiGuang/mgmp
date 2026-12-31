@@ -995,6 +995,10 @@ class Lab:
             self.mark(role + ("_background_frames" if background and focus(c["pid"]) is False
                               else "_frames"))
 
+    def verify_campaigns(self):
+        check(campaign_files() == self.before, "campaign_changed", "FAIL")
+        self.mark("campaign_bytes_unchanged")
+
     def cleanup(self):
         for client in reversed(list(self.clients.values())):
             processes(close=client)
@@ -1005,8 +1009,7 @@ class Lab:
         if self.clients:
             self.mark("closed")
         if self.before is not None:
-            check(campaign_files() == self.before, "campaign_changed", "FAIL")
-            self.mark("campaign_bytes_unchanged")
+            self.verify_campaigns()
         for role in self.keys:
             cfg = self.root / role / "mgmp.json"
             if cfg.is_file() and cfg.resolve() == cfg and cfg.stat().st_nlink == 1:
