@@ -55,10 +55,10 @@ def preflight(probe, issues):
     # staged for each side. Presence does not grant a live operation.
     commands = ("--local-pair", "box add", "box ready", "route propose", "route accept", "prep focus",
                 "class select", "class confirm", "adventure launch", "map select", "battle select",
-                "battle confirm", "battle end-turn", "level select", "local_levels", "session suspend")
+                "battle confirm", "battle end-turn", "occupants", "level select", "local_levels", "session suspend")
     required = {"mgmp_ctl.exe": commands, "mgmp_loader.exe": (),
                 "mgmp.dll": ("LOCAL CONTROL PROBE:", "local_levels", "open_pause", "level_choice_observed",
-                             "node_entry_observed", "skill_preview_observed", "ability_applied",
+                             "node_entry_observed", "skill_preview_observed", "ability_applied", "occupants",
                              "end_turn_observed", "suspend_proposed", "suspend_committed", "pause_peer_unavailable")}
     if probe.goal == "run":
         required["mgmp_ctl.exe"] += ("event select",)

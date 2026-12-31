@@ -27,8 +27,11 @@ def decision(row, command, start, states):
     # Original station 10 reports predate the separate ranking hint.
     if 'ranking' in row:
         hint = row['ranking']
+        current = hint['tile'] if hint.get('basis') == 'poll' else None
         require(sync.vector(hint['boundary']) and all(0 <= n < 1024 for n in hint['boundary'])
-                and same(hint, battle_player.ranking(start, hint['boundary']))
+                and same(hint, battle_player.ranking(start, hint['boundary'], current))
+                and (current is None or (sync.vector(current) and all(0 <= n < 1024 for n in current)
+                     and (not ability or same(current, row['origin']))))
                 and (ability or 'origin' not in row), 'decision_position_mismatch')
     if not ability:
         require(row['reason'] in ('no_attack_or_move', 'no_mobile_ai')

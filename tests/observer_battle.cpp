@@ -149,6 +149,7 @@ struct Board {
         keys[0]=actor.data;
         keys[1]=other.data;
         tc.put(kTC_Scene,component.data);
+        actor.put(kComp_Entity,component.data);
         tc.put(kTC_QueueCount,3u);
         component.put(kScene_Sub,sub.data);
         sub.put(kSub_Holder,holder.data);

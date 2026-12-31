@@ -110,6 +110,20 @@ inline Json rows(const Json& data,bool& complete) {
     }
     return result;
 }
+#ifdef MGMP_LOCAL_HOME_PROBE
+// Add post-action values only to the local actor page, never to the
+// NextTurn material. A remote player poll has no current occupants.
+inline bool occupants(Json& page,const Json& poll,size_t total,size_t offset) {
+    const auto board=poll.find("occupants");
+    if (board==poll.end()) return true;
+    if (!board->is_array() || board->size()!=total) return false;
+    for (size_t i=0;i<page.size();++i) {
+        const auto& at=board->at(offset+i);
+        page[i]["current"]=at.is_null()?Json(nullptr):Json{{"tile",vector(at,"tile")},{"hp",count(at,"hp")}};
+    }
+    return true;
+}
+#endif
 inline std::string material(Json roster) {
     // Presentation writes facing during combat animations. Keep it on the
     // diagnostic page, never compare it across machines (see mgmp_lockstep).
