@@ -328,7 +328,7 @@ class Driver:
                         if result['status'] != 'PASS':
                             break
                 if result['status'] == 'PASS' and observed is not None:
-                    prior, expected = observed
+                    prior, expected, _ = observed
                     before = prior['readings'][-1]
                     result = battle_sync.ability_confirmed(before, readings[-1], expected)
                     if result['status'] == 'PASS' and any(
@@ -352,8 +352,9 @@ class Driver:
                 packet['cooldown'] = cooldown
             self.events[-1]['preview_evidence'] = packet
         if observed is not None:
-            prior, expected = observed
-            event.update(expected=expected, observation_from=prior['event']['action_point'])
+            prior, expected, source = observed
+            event.update(expected=expected, observation_from=prior['event']['action_point'],
+                         observation_source=source)
             self.last_observation = dict(before=prior, after=dict(event=event, readings=readings))
         if result['status'] == 'PASS' and any(e['battle_id'] == result['battle_id']
                                               for e in self.battle_returns):
@@ -402,7 +403,7 @@ class Driver:
         check(type(point) is str and prior and prior['event'].get('action_point') == point
               and not self.returned(prior),
               'stable_battle_point_required')
-        return self.sync_check(observed=(prior, expected))
+        return self.sync_check(observed=(prior, expected, 'external'))
 
     def returned(self, prior):
         return any(e['battle_id'] == prior['event']['battle_id'] for e in self.battle_returns)
@@ -648,7 +649,7 @@ class Driver:
                    s['actions']['applied'] == seen['applied']+1 and not s['actions']['pending'] and
                    s['actions']['outstanding'] is False for s in current.values()):
                 receipt = (self.sync_check(end_from=prior['readings'][-1]) if end else
-                           self.sync_check(observed=(prior, expected)))
+                           self.sync_check(observed=(prior, expected, 'driver')))
                 if receipt['status'] == 'PASS':
                     check(receipt['turn'] >= boundary, 'turn_counter_rewind', 'FAIL')
                     event['action_evidence']['after'] = self.last_agreed
@@ -1313,8 +1314,10 @@ class Run:
                                joint_map=driver.map_summary, requested_entry=driver.entry)
             if driver.policy:
                 self.report['battle_policy'] = driver.policy
+            # Keep every original row for replay. Count a dispatch once per side/request.
+            commands = {(e['side'], e['id']): e for e in driver.events}.values()
             self.report['confirmed_upgrades'] = {
-                s: sum(e['side'] == s and e.get('level_confirmed') is True for e in driver.events)
+                s: sum(e['side'] == s and e.get('level_confirmed') is True for e in commands)
                 for s in SIDES}
             if driver.pending_level:
                 self.report['pending_level'] = driver.pending_level
@@ -1331,10 +1334,10 @@ class Run:
                                        driver.battle_checks if 'battle_id' in e}))
                 if driver.last_observation:
                     self.report.update(last_observation=driver.last_observation,
-                                       observed_abilities={side: sum(
-                                           e['status'] == 'PASS' and 'observation_from' in e
-                                           and e['last_player']['owner'] == side for e in driver.battle_checks)
-                                           for side in SIDES})
+                                       observed_abilities={side: len({
+                                           (e['battle_id'], e['applied']) for e in driver.battle_checks
+                                           if e['status'] == 'PASS' and e.get('observation_source') == 'external'
+                                           and e['last_player']['owner'] == side}) for side in SIDES})
                 if driver.first_combat_error and not self.report.get('first_divergence'):
                     self.report['first_divergence'] = driver.first_combat_error
                     self.record_failure('FAIL', driver.first_combat_error['event']['reason'])
@@ -1357,17 +1360,18 @@ class Run:
                 if not driver.first_combat_error:
                     self.record_failure(fault['status'], fault['reason'])
             self.report['synchronized_battle_actions'] = {
-                side: sum(e['side'] == side and e.get('synchronized') is True for e in driver.events)
+                side: len({(e['battle_id'], e['receipt']['applied']) for e in commands
+                           if e['side'] == side and e.get('synchronized') is True})
                 for side in SIDES}
             self.report['confirmed_commands'] = {
                 side: sum(e['side'] == side and e.get('dispatched') is True and e['result'] == 'success'
-                          for e in driver.events) for side in SIDES}
+                          for e in commands) for side in SIDES}
             # Keep RPC receipts, native confirmations and gameplay counts
             # distinct. A failed click may have been dispatched exactly once.
             self.report['confirmed_previews'] = {
-                side: sum(e['side'] == side and e.get('preview_confirmed') is True for e in driver.events)
+                side: sum(e['side'] == side and e.get('preview_confirmed') is True for e in commands)
                 for side in SIDES}
-            actions = [e for e in driver.events if not e['command'].startswith('session ')
+            actions = [e for e in commands if not e['command'].startswith('session ')
                        and e['command'] != 'battle select']
             for side in SIDES:
                 self.report[side+'_actions'] = sum(

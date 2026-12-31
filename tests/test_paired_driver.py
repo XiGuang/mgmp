@@ -571,12 +571,12 @@ class DriverChecks(unittest.TestCase):
     def test_report_counts_only_confirmed_player_actions(self):
         driver = paired.Driver(Mock(), {})
         driver.events = [
-            dict(side='host', command='game play', result='success', dispatched=True),
-            dict(side='host', command='session steam-host', result='success', dispatched=True),
-            dict(side='guest', command='box ready', result='success', dispatched=True,
+            dict(side='host', id=1, command='game play', result='success', dispatched=True),
+            dict(side='host', id=2, command='session steam-host', result='success', dispatched=True),
+            dict(side='guest', id=1, command='box ready', result='success', dispatched=True,
                  confirmation_dispatched=True),
-            dict(side='guest', command='class select', result='timeout', dispatched=True),
-            dict(side='host', command='prep focus', result='refused', dispatched=False),
+            dict(side='guest', id=2, command='class select', result='timeout', dispatched=True),
+            dict(side='host', id=3, command='prep focus', result='refused', dispatched=False),
         ]
         with tempfile.TemporaryDirectory() as tmp:
             run = object.__new__(paired.Run)

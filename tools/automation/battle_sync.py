@@ -662,7 +662,25 @@ def observation(summary):
             or any(type(c) is not dict or 'observation_from' in c for c in checks[j+1:])
             or not ability(end.get('expected'))):
         raise ValueError
-    return audit(first, second, end['expected'])
+    result = audit(first, second, end['expected'])
+    if result['status'] == 'PASS':
+        # The pre-label format used this same packet for both command paths.
+        # Missing commands alone never establish that a person acted.
+        commands = [c for c in summary.get('commands', []) if c.get('command') == 'battle confirm'
+                    and c.get('action_evidence', {}).get('before', {}).get('event', {}).get('action_point') == marker]
+        source = end.get('observation_source')
+        origin = 'unknown'
+        if len(commands) == 1 and source in (None, 'driver'):
+            c = commands[0]
+            if (c.get('dispatched') is True and c.get('synchronized') is True and c.get('result') == 'success'
+                    and c.get('side') == start['owner'] and c.get('receipt') == result['last_player']
+                    and c.get('expected') == end['expected']
+                    and all(c['action_evidence'].get(k) == packet[k] for k in ('before', 'after'))):
+                origin = 'driver'
+        elif not commands and source == 'external':
+            origin = 'external'
+        result['observation_source'] = origin
+    return result
 
 
 def selection_audit(summary, command=None):
@@ -919,6 +937,8 @@ def main():
     except (KeyError, OSError, ValueError, TypeError, AttributeError, RecursionError):
         report = dict(scope='battle_policy' if args.last_policy else 'battle_return' if args.last_return else 'battle_input',
                       status='INCONCLUSIVE', reason='invalid_summary', compared_turns=0)
+    if args.last_observation:
+        report.setdefault('observation_source', 'unknown')
     print(json.dumps(report, separators=(',', ':'), allow_nan=False))
     return {'PASS': 0, 'FAIL': 1, 'INCONCLUSIVE': 2}[report['status']]
 

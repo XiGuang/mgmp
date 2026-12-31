@@ -378,6 +378,23 @@ class Previews(unittest.TestCase):
         self.assertNotIn('end_point', event)
         return event['confirm_point']
 
+    def test_dispatched_ability_is_not_a_second_external_action(self):
+        self.report.report.update(generation=1, started='unit', kit_commit='c'*40, mode='fixture')
+        self.driver.confirm_target(self.select_target(), dict(mode=0, x=5, y=2))
+        report = self.report.report
+        self.assertEqual(report['observed_abilities'], dict(host=0, guest=0))
+        self.assertEqual(sync.observation(report)['observation_source'], 'driver')
+        # Old stations had no source label. Only a bound command establishes origin.
+        report['last_observation']['after']['event'].pop('observation_source')
+        self.assertEqual(sync.observation(report)['observation_source'], 'driver')
+        saved = report['commands'].pop()
+        self.assertEqual(sync.observation(report)['observation_source'], 'unknown')
+        report['commands'].extend([saved, saved])
+        self.assertEqual(sync.observation(report)['observation_source'], 'unknown')
+        self.report.save(self.driver)
+        self.assertEqual(report['synchronized_battle_actions'], dict(host=0, guest=1))
+        self.assertEqual(report['player_actions'], 1)
+
     def test_confirm_native_target_both_and_replay(self):
         point = self.select_target()
         result = self.driver.confirm_target(point, dict(mode=0, x=5, y=2))
@@ -682,6 +699,14 @@ class Turns(unittest.TestCase):
                            text=True, capture_output=True)
         self.assertEqual((r.returncode, r.stderr), (0, ''), r.stdout)
         self.assertEqual(json.loads(r.stdout)['compared_turns'], 0)
+        self.assertEqual(json.loads(r.stdout)['observation_source'], 'external')
+        self.driver.battle_checks.append(dict(event))
+        self.report.save(self.driver)
+        self.assertEqual(self.report.report['observed_abilities'], dict(host=0, guest=1))
+        with self.assertRaises(ValueError):
+            sync.observation(self.report.report)
+        self.driver.battle_checks.pop()
+        self.report.save(self.driver)
         report = json.loads(saved.read_text(encoding='ascii'))
         report['last_observation']['before']['event']['action_point'] = 'f'*16
         with self.assertRaises(ValueError):
@@ -826,6 +851,8 @@ class Turns(unittest.TestCase):
             battle_return.replay_resolutions(bad)
         self.assertEqual(self.report.report['compared_turns'], 5)
         self.assertEqual(self.report.report['synchronized_battle_actions']['guest'], 1)
+        self.assertEqual(self.report.report['player_actions'], 1)
+        self.assertNotIn('observed_abilities', self.report.report)
 
     def test_same_ai_turn_cannot_postpone_timeout_or_resend(self):
         with self.assertRaisesRegex(lab.Stop, 'end_turn_sync_timeout'):
@@ -986,7 +1013,7 @@ class ReturnChecks(unittest.TestCase):
                                                         reason='available' if s == 'host' else 'disabled')])
                 self.dest[s]['map']['frame'] = f
             d.entry_maps.append(window)
-        d.events.append(dict(side='host', command='map select', battle_id='1'*16, joint_entry=True,
+        d.events.append(dict(side='host', id=1, command='map select', battle_id='1'*16, joint_entry=True,
                              dispatched=True, result='success', parameters=dict(at=0, node=1, type=5, frame=2)))
         if preview:
             original = d.endpoint.request.side_effect

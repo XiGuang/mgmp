@@ -427,7 +427,8 @@ python -B tools/automation/battle_sync.py first.json second.json
 ```
 
 - 此命令只发 `battle status` 读取请求。预期操作留在本地用于比对。成功后换发新的 `action_point`，旧点不能重复计数。未观察到动作可重查原点。发生冲突时冻结写入并采集诊断，停止继续操作。
-- `observed_abilities` 分房主与客机统计，只记录成功复核的外部操作。驱动实际发送的操作数另计。`last_observation` 保留本轮最近一次核验前后的原始双端读取，仅限本机。可以用 `python -B tools/automation/battle_sync.py summary.json --last-observation` 重算。不要把这条命令当成施放技能的命令。
+- `observed_abilities` 只计 `verify-action` 复核成功的外部操作。驱动派发按端和请求号去重，双端同步按战斗和玩家应用序号去重。原版回执、AI 或状态效果的应用次数不能叠加到玩家操作数。
+- `last_observation` 保留最近一次能力核验的双端读取，仅限本机。用 `python -B tools/automation/battle_sync.py summary.json --last-observation` 重算。`observation_source` 为 `driver`、`external` 或 `unknown`。旧档的观察数可能包含自动确认，只有能关联唯一命令和回执时才归入驱动派发，缺少来源证据时保留未知。
 
 ### 离线复核一次玩家操作
 
