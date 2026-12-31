@@ -293,6 +293,7 @@ add_test(NAME test_sigscan COMMAND test_sigscan)
 add_executable(test_resolve_live test_resolve_live.cpp ${CMAKE_SOURCE_DIR}/src/core/mgmp_sigscan.cpp)
 target_include_directories(test_resolve_live PRIVATE ${CMAKE_SOURCE_DIR}/src/core)
 add_test(NAME test_resolve_live COMMAND test_resolve_live)
+set_tests_properties(test_resolve_live PROPERTIES SKIP_RETURN_CODE 77)
 
 add_executable(test_battleid test_battleid.cpp)
 target_include_directories(test_battleid PRIVATE ${CMAKE_SOURCE_DIR}/src/session)
@@ -327,6 +328,8 @@ find_program(MGMP_TEST_PYTHON NAMES python)
 add_test(NAME test_mgmp_ctl_demo COMMAND mgmp_ctl --demo)
 set_tests_properties(test_mgmp_ctl_demo PROPERTIES TIMEOUT 25 LABELS tcp)
 if(MGMP_TEST_PYTHON)
+    add_test(NAME test_quality COMMAND "${MGMP_TEST_PYTHON}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_quality.py")
     add_test(NAME test_progression COMMAND "${MGMP_TEST_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test_progression.py")
     add_test(NAME test_save_lab COMMAND "${MGMP_TEST_PYTHON}" -B

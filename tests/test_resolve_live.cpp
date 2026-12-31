@@ -17,7 +17,7 @@
 //   - the hint path on all 49 real patterns at once -- the assertion being that
 //     resolution is FREE on the pinned build, which is the design's main claim.
 //
-// It skips, loudly and successfully, when the game is not on this machine.
+// CTest reports a skip when the game is not on this machine.
 #include "mgmp_sigscan.h"
 #include "mgmp_sigs.generated.h"
 
@@ -41,7 +41,7 @@ int main(int argc, char** argv) {
 
     if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
         std::printf("SKIP: %s not present on this machine\n", path);
-        return 0;                      // not a failure; the game is not a build dep
+        return 77;                     // SKIP_RETURN_CODE in tests/CMakeLists.txt
     }
 
     // AS_IMAGE_RESOURCE maps with section alignment and never executes anything.
