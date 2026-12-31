@@ -45,6 +45,10 @@ def eligible(view):
           and s["role"] == "solo" and not s["connected"] and not s["switching"]
           and s["scene_controllable"] and not s.get("cats_truncated")
           and (s.get("local") or {}).get("ids") == [], "private_home_required")
+    return residents(view)
+
+
+def residents(view):
     pairs = [(row["id"], row["identity"]) for row in view["data"]["cats"] if not row.get("unavailable")]
     check(2 <= len(pairs) <= 128 and
           all(type(i) is int and 0 < i < 2**63 and type(u) is int and 0 < u < 2**64 for i, u in pairs)
@@ -53,9 +57,12 @@ def eligible(view):
 
 
 def choose(host, guest):
+    return distinct_party(eligible(host), eligible(guest))
+
+
+def distinct_party(left, right):
     # Local row keys are not cross-save identities. A mirrored save often
     # has identical candidates on both sides. Leave two for the guest.
-    left, right = eligible(host), eligible(guest)
     for pair in itertools.combinations(left, 2):
         candidates = [c for c in right if c[1] not in (pair[0][1], pair[1][1])]
         if len(candidates) >= 2:

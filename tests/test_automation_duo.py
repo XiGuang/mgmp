@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch, Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from automation import duo, lab, mixed
+from automation import duo, lab, local_menu, mixed
 
 BIN = PEER = None
 if __name__ == "__main__" and len(sys.argv) == 3:
@@ -65,6 +65,66 @@ class DuoTests(unittest.TestCase):
         view["data"]["party"][0]["unavailable"] = True
         with self.assertRaisesRegex(lab.Stop, "unobserved_identity"):
             duo.verify_party(view, "guest", roster)
+
+    def local_box(self):
+        probe = local_menu.LocalBox(self.root / "Mewgenics.exe", self.root)
+        probe.connected_run = "7"
+        probe.port = 23456
+        return probe
+
+    def test_local_box_role_keys_and_receipt(self):
+        probe = self.local_box()
+        self.assertNotEqual(probe.keys["host"], probe.keys["guest"])
+        for side, role in zip(duo.SIDES, ("host", "client")):
+            cfg = probe.profile(side)
+            self.assertEqual(cfg["net"]["role"], role)
+            self.assertTrue(cfg["net"]["loopback_only"])
+            self.assertTrue(cfg["debug"]["test_copy"])
+            self.assertEqual(cfg["debug"]["control_key"], probe.keys[side])
+        with self.assertRaisesRegex(lab.Stop, "control_process_changed"):
+            probe.check_control("host", "game play")
+        result = dict(result="success", ok=True, dispatched=True, replayed=False, reason="box_add_observed")
+        for change in (dict(reason="box_remove_observed"), dict(replayed=True), dict(dispatched=False),
+                       dict(confirmation_dispatched=True)):
+            with patch.object(probe, "check_control", return_value=(self.root, 101)), \
+                    patch.object(lab, "control", return_value=dict(result, **change)), \
+                    self.assertRaisesRegex(lab.Stop, "invalid_.*receipt"):
+                probe.dispatch("host", "box add", cat=1)
+        self.assertEqual(probe.report["player_actions"], 0)
+
+    def test_local_box_requires_replicated_revision_and_identity(self):
+        probe = self.local_box()
+        roster = {"host": [], "guest": []}
+        empty = dict(ids=[], ready=False, revision=0)
+        filled = dict(ids=[1], ready=False, revision=1)
+
+        def view(side, local, remote, owner="host"):
+            return dict(state=dict(role=side, run="7", stage="home", connected=True, scene="House",
+                                   scene_controllable=True, switching=False, home_source="session_home",
+                                   lab_mirror_live=True, app_layout=True, save_idle=True,
+                                   local=local, remote=remote, battle={}),
+                        data=dict(party=[dict(id=1, identity=10, owner=owner)]
+                                  if local["ids"] or remote["ids"] else []))
+
+        before = {"host": view("host", empty, empty), "guest": view("guest", empty, empty)}
+        host = view("host", filled, empty)
+        guest = view("guest", empty, filled)
+        with patch.object(probe, "dispatch") as send, patch.object(duo.time, "sleep"), \
+                patch.object(probe, "read", side_effect=[host, before["guest"], host, guest]):
+            after, _ = probe.move("host", "add", (1, 10), roster, before)
+            send.assert_called_once_with("host", "box add", cat=1)
+            self.assertEqual(after, dict(host=[(1, 10)], guest=[]))
+        for bad, why in ((view("guest", empty, dict(filled, revision=2)), "box_revision_changed"),
+                         (view("guest", empty, filled, "guest"), "owner_or_identity"),
+                         (dict(guest, state=dict(guest["state"], run="8")), "session_changed"),
+                         (dict(guest, state=dict(guest["state"], lab_mirror_live=False)), "box_scene_changed")):
+            with patch.object(probe, "dispatch"), patch.object(probe, "read", side_effect=[host, bad]), \
+                    self.assertRaisesRegex(lab.Stop, why):
+                probe.move("host", "add", (1, 10), roster, before)
+        with patch.object(probe, "dispatch"), patch.object(probe, "read", side_effect=[host, before["guest"]]), \
+                patch.object(duo.time, "monotonic", side_effect=[0, 1, 11]), patch.object(duo.time, "sleep"), \
+                self.assertRaisesRegex(lab.Stop, "box_replication_timeout"):
+            probe.move("host", "add", (1, 10), roster, before)
 
     def test_refuse_config_before_launch(self):
         bad = self.root / "bad.json"

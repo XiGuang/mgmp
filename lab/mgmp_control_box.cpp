@@ -1,4 +1,4 @@
-// Local pre-invitation lab only. Use the same native place_cat as the drop
+// Local lab residents only. Use the same native place_cat as the drop
 // handler. It asks the target to accept, removes from the original area on
 // success and maintains both the area's roster and the actor's location.
 #include "mgmp_control_box.h"

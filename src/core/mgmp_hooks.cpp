@@ -1252,7 +1252,9 @@ bool hooks_verify_module(uintptr_t base, char* err, size_t err_size) {
         _snprintf_s(err, err_size, _TRUNCATE, "expected legacy local menu probe configuration");
         return false;
     }
-#ifdef MGMP_LOCAL_HOME_PROBE
+#if defined(MGMP_LOCAL_HOME_PROBE) && defined(MGMP_LIVE_CONTROL)
+    log_raw("LOCAL CONTROL PROBE: isolated mirror only");
+#elif defined(MGMP_LOCAL_HOME_PROBE)
     log_raw("LOCAL HOME PROBE: isolated mirror only");
 #else
     log_raw("LOCAL MENU PROBE: campaign selection disabled");
@@ -1301,8 +1303,9 @@ int hooks_install() {
     savefile_set_base(g_base);
     leave_set_base(g_base);
 #ifndef MGMP_LOCAL_MENU_PROBE
-    // SDL slots and house screen bounds are pinned to the newer build.
     overlay_set_base(g_base);
+#endif
+#if !defined(MGMP_LOCAL_MENU_PROBE) || defined(MGMP_LIVE_CONTROL)
     house_set_base(g_base);
 #endif
 

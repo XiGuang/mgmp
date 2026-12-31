@@ -119,6 +119,17 @@ bool permitted(Op op) {
     if (!pair::writes_allowed()) return false;
 #endif
     if (!enabled() || !redirect_ready() || session_request_pending()) return false;
+#ifdef MGMP_LOCAL_HOME_PROBE
+    // Legacy loopback starts connected. Only the two redirected first slots
+    // are eligible, and only while neither owner has committed to departure.
+    const auto& trip=expedition::trip();
+    const auto& box=expedition::box();
+    const auto* mirror=inspect_solo_home();
+    if (!box_op(op) || !session_ready() || !session_native_box() || net_peer_count()!=2 ||
+        !trip.id() || trip.slot()!=0 || trip.stage()!=expedition::Stage::Local ||
+        (net_role()!=(trip.guest()?NetRole::Client:NetRole::Host)) ||
+        box.local().ready || box.remote().ready || !mirror || *mirror!=trip.baseline()) return false;
+#endif
     if (op==Op::Play || op==Op::LoadLab)
         return solo() && !savefile_local_selected() && page()==(op==Op::Play?Page::Menu:Page::Picker);
     if (op==Op::MapSelect) return prepared.valid() && map_page(prepared.run);
@@ -144,10 +155,14 @@ bool permitted(Op op) {
         expedition::trip().stage()==expedition::Stage::Prep && house_box_home() &&
         !leave_scene_attached("YesNoPrompt");
     if (depart_op(op)) return !leave_scene_attached("YesNoPrompt");
-    if (box_op(op))
-        return solo() && savefile_local_ready() && inspect_solo_home() &&
+    if (box_op(op)) {
+#ifndef MGMP_LOCAL_HOME_PROBE
+        if (!solo()) return false;
+#endif
+        return savefile_local_ready() && inspect_solo_home() &&
                hooks_is_live(T_HouseCatClickUpd) && hooks_is_live(T_ButchBoxPlace) &&
                hooks_is_live(T_HouseRoomRemove);
+    }
     if (op==Op::Disconnect)
         return net_active() && session_own_cats() && !session_ready() && net_role()==NetRole::Host &&
                net_peer_count()<=1;
