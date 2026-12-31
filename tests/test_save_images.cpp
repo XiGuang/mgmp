@@ -26,6 +26,8 @@ int main(int argc,char** argv) {
         db.file("npc_progress",s.npc);
         db.file("unlocks",s.unlocks);
         for (const auto& [k,n]:s.flags) db.set(k,n);
+    } else if (mode=="outdoor") {
+        db.file("house_state",room({1,2,3,4,5},2));
     } else if (mode=="twin") {
         db.put_cat(2,cat(101,8));
     } else if (mode=="quest") {

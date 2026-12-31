@@ -51,6 +51,9 @@ def verify_home(candidate, current, pair, snapshot):
               and type(live.get('identity')) is int and 0 < live['identity'] < 2**64
               and type(live.get('level')) is int and live['level'] == row['level']
               and (row['job'] == 'unknown' or live.get('job') == row['job']), 'live_resident_mismatch', 'FAIL')
+        check(type(row.get('saved_outdoor')) is bool and live.get('saved_outdoor') is row['saved_outdoor']
+              and live.get('live_location') in ('assigned', 'unassigned', 'unobserved'),
+              'live_placement_unconfirmed', 'INCONCLUSIVE')
         gear = live.get('gear')
         check(type(gear) is list and len(gear) == len(row['worn']) == 5
               and all((v['item'] == 'unknown' or v['item'] == name) if v else name == ''
@@ -67,11 +70,14 @@ class TemplateRun(lab.Lab):
     # mistaken for an unmodified campaign or a new root for another recipe.
     run_prefix = 'template-run-'
 
-    def __init__(self, handle, *, prepare_only=False):
+    def __init__(self, handle, *, prepare_only=False, load_only=False):
+        check(not (prepare_only and load_only), 'choose_one_mode')
         super().__init__('box', lab.ROOT / 'build_control')
         self.handle = handle
         self.prepare_only = prepare_only
-        self.report.update(scenario='template-prepare' if prepare_only else 'template-box',
+        self.load_only = load_only
+        scenario = 'template-prepare' if prepare_only else 'template-load' if load_only else 'template-box'
+        self.report.update(scenario=scenario,
                            native_load='NOT_RUN', native_box='NOT_RUN', solo_actions=0,
                            uncovered=['native_load', 'native_box', 'departure', 'battle', 'settlement'])
 
@@ -146,9 +152,14 @@ class TemplateRun(lab.Lab):
 
     def box(self, home):
         home, chosen = self.selection(home)
+        residents = {c['id']: c for c in home['data']['cats']}
+        self.report['initial_placements'] = [
+            {k: residents[cat][k] for k in ('saved_outdoor', 'live_location')} for cat in chosen]
         self.report['native_load'] = 'PASS'
         self.report['uncovered'].remove('native_load')
         self.mark('committed_template_matched')
+        if self.load_only:
+            return tuple(chosen)
         self.report['native_box'] = 'INCONCLUSIVE'
         pair = super().box(home, order=list(chosen))
         view, final = self.selection(self.read('solo'))
@@ -180,9 +191,11 @@ class TemplateRun(lab.Lab):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('template', help='private local template handle, never a path')
-    parser.add_argument('--prepare-only', action='store_true', help='verify both copies without starting Steam')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--prepare-only', action='store_true', help='verify both copies without starting Steam')
+    modes.add_argument('--load-only', action='store_true', help='load the home and inspect without placing cats')
     args = parser.parse_args()
-    report = TemplateRun(args.template, prepare_only=args.prepare_only).execute()
+    report = TemplateRun(args.template, prepare_only=args.prepare_only, load_only=args.load_only).execute()
     print(json.dumps(report, allow_nan=False))
     return 0 if report['status'] == 'PASS' else 1 if report['status'] == 'FAIL' else 2
 

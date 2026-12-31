@@ -256,6 +256,10 @@ struct Sim {
             db.set("mapflag_DesertUnlocked",1);
         if (profile=="all" || (!guest && profile=="default")) db.set("mapflag_LabUnlocked",1);
         for (int key:{1,2}) db.put_cat(key,resident(key));
+#ifdef MGMP_OBSERVER_FIXTURE
+        if (profile=="control-fresh-outdoor" || profile=="control-fresh-outdoor-pipe")
+            db.file("house_state",room({1,2,3,4,5},2));
+#endif
         db.file("inventory_storage",bucket({gear("Keep"),gear(guest?"Boots":"Hat"),
                                               gear(guest?"Potion":"WaterBottle_Full")}));
         before=db.bytes();

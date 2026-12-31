@@ -91,6 +91,7 @@ struct Labels {
         for (const auto& c:h.cats) {
             require(identities.insert(c.info.identity).second,"duplicate_resident");
             r["cats"].push_back(resident(c,unsigned(identities.size())));
+            if (!running) r["cats"].back()["saved_outdoor"]=c.saved_outdoor;
         }
         for (auto key:{"storage","backpack","trash"}) {
             const auto bytes=block();

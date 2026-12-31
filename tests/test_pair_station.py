@@ -212,7 +212,8 @@ class Paired(PairFixture):
             game = self.h if side == 'host' else self.g
             self.assertNotIn('committed_home', self.query(game, 'snapshot')['state'])
             residents = self.request(side, 3, 'cats list')
-            self.assertNotIn('committed_home', json.dumps([loaded, residents]))
+            for field in ('committed_home', 'saved_outdoor', 'live_location'):
+                self.assertNotIn(field, json.dumps([loaded, residents]))
             self.assertEqual(len(residents['cats']), 2)
             self.request(side, 4, 'box add', cat=1)
             self.request(side, 5, 'box add', cat=2)

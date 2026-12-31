@@ -65,6 +65,10 @@ class Saves(unittest.TestCase):
         self.assertEqual([c['age'] for c in v['cats']], [4, 2])
         self.assertEqual([c['job'] for c in v['cats']], ['Colorless', 'Fighter'])
         self.assertEqual(v['cats'][0]['worn'][2]['item'], 'Original')
+        self.assertEqual([c['saved_outdoor'] for c in v['cats']], [False, False])
+        outside, away = saves.project(image('outdoor'), image('adventure'))
+        self.assertEqual([c['saved_outdoor'] for c in outside['cats']], [False, True])
+        self.assertTrue(all('saved_outdoor' not in c for c in away['cats']))
         self.assertIsNone(v['cats'][0]['attributes'])
         items = v['inventory']['storage']
         self.assertEqual(items[0]['item'], items[1]['item'])
@@ -291,8 +295,8 @@ class Saves(unittest.TestCase):
         self.file.write_bytes(data)
         return templates.create(self.handle, plan or dict(pair=[1, 2]))['template']
 
-    def setup_run(self, name, fresh=None):
-        run = live.TemplateRun(name)
+    def setup_run(self, name, fresh=None, **options):
+        run = live.TemplateRun(name, **options)
         run.account = self.base.name
         run.port = 50001
         run.bin = run.root/'control'/'Release'
@@ -357,6 +361,7 @@ class Saves(unittest.TestCase):
     def snapshot(self, data):
         view, = saves.project(data)
         cats = [dict(id=800000+c['ref'], identity=990000+c['ref'], level=c['level'], job=c['job'],
+                     saved_outdoor=c['saved_outdoor'], live_location='assigned',
                      gear=[v['item'] if v else '' for v in c['worn']]) for c in view['cats']]
         committed = dict(sha256=hashlib.sha256(data).hexdigest(), gold=view['gold'], food=view['food'])
         return dict(state=dict(role='solo', home_source='last_lab_save', connected=False, switching=False,
@@ -389,11 +394,32 @@ class Saves(unittest.TestCase):
             with self.assertRaisesRegex(lab.Stop, 'template_'+reason+'_mismatch'):
                 live.verify_home(data, current, plan['pair'], self.snapshot(current))
         for field, value, reason in [('id', 800002, 'duplicate'), ('identity', 990002, 'duplicate'),
+                                     ('saved_outdoor', True, 'placement'), ('live_location', 'other', 'placement'),
                                      ('job', 'wrong', 'resident'), ('gear', ['']*5, 'gear')]:
             frame = self.snapshot(data)
             frame['data']['cats'][0][field] = value
             with self.assertRaisesRegex(lab.Stop, 'live_'+reason):
                 verify(frame)
+
+    def test_template_load_reads_both_origins_but_does_not_place(self):
+        with self.assertRaisesRegex(lab.Stop, 'choose_one_mode'):
+            live.TemplateRun('unavailable', load_only=True, prepare_only=True)
+        data = image('outdoor')
+        self.marker.write_text(hashlib.sha256(data).hexdigest())
+        self.log.write_bytes(b'VERIFIED 1\nLAB '+self.marker.read_bytes()[:12]+b'\n')
+        name = self.package(data, dict(pair=[2, 1]))
+        run = self.setup_run(name, fresh=data, load_only=True)
+        run.prepare_copy('solo', run.root/'solo')
+        view = self.snapshot(data)
+        view['data']['cats'][1]['live_location'] = 'unassigned'
+        with patch.object(run, 'act') as send:
+            self.assertEqual(run.box(view), (800002, 800001))
+            send.assert_not_called()
+        self.assertEqual(run.report['native_load'], 'PASS')
+        self.assertEqual(run.report['native_box'], 'NOT_RUN')
+        self.assertEqual(run.report['initial_placements'], [
+            dict(saved_outdoor=True, live_location='unassigned'),
+            dict(saved_outdoor=False, live_location='assigned')])
 
     def test_template_pair_respects_order_checks_final_ownership_and_redacts(self):
         name = self.package(self.original, dict(pair=[2, 1], food=0))

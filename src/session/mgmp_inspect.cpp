@@ -21,6 +21,7 @@
 #include <bcrypt.h>
 #include "mgmp_lab_pipe.h"
 #include <algorithm>
+#include <map>
 
 namespace mgmp::inspect {
 namespace {
@@ -107,6 +108,39 @@ void committed_home(Json& out,const Bytes& image,const Home& home) {
     out["committed_home"]={{"sha256",hex},{"gold",home.gold},{"food",home.food}};
 }
 
+// A saved outdoor placement alone does not prove that the live actor
+// currently has no area. Read the source bucket without refreshing it.
+void placement_evidence(Json& cats,const Home& home) {
+    using components::read;
+    const void* scene=nullptr;
+    bool suspended=true;
+    std::vector<const void*> actors;
+    std::map<uint64_t,const void*> current;
+    if (leave_find_scene(kScene_House,&scene,&suspended) && scene && !suspended &&
+        components::active(scene,kCompId_HouseCat,actors)) {
+        for (const auto* actor:actors) {
+            uint64_t id=0;
+            if (!read(actor,kHCat_CatId,id)) {current.clear();break;}
+            if (!current.emplace(id,actor).second) current[id]=nullptr;
+        }
+    }
+    for (size_t i=0;i<cats.size();++i) {
+        const auto& c=home.cats[i];
+        auto& row=cats[i];
+        row["saved_outdoor"]=c.saved_outdoor;
+        row["live_location"]="unobserved";
+        const auto it=current.find(c.cat.key);
+        if (it==current.end() || !it->second) continue;
+        const auto* actor=it->second;
+        uint8_t exists=0,departed=1;
+        const void* area=nullptr;
+        if (read(actor,kHCat_Exists,exists) && exists==1 &&
+            read(actor,kHCat_Departed,departed) && !departed &&
+            read(actor,kHCat_CurrentLocation,area))
+            row["live_location"]=area?"assigned":"unassigned";
+    }
+}
+
 void residence(Json& out,bool solo) {
     // Only committed in-memory snapshots. Never force a save, WAL flush,
     // native selector update or slot selection to answer a query.
@@ -126,6 +160,7 @@ void residence(Json& out,bool solo) {
         cats.push_back(cat_details(c.cat));
     }
     if (!solo) return;
+    if (out.contains("committed_home")) placement_evidence(cats,*home);
     uint64_t ids[4]{};
     size_t count=0;
     if (!inspect_solo_box(ids,count)) {

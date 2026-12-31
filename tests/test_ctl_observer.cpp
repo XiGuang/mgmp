@@ -205,7 +205,8 @@ void init_box_fixture(const std::string& profile) {
     place_in_fixture=place;
     reject=profile=="control-reject";
     mismatch=profile=="control-mismatch";
-    room_vt[kCPA_TryPlaceSlot]=profile=="control-pipe"?addr_of(T_HousePipePlace):1;
+    room_vt[kCPA_TryPlaceSlot]=(profile=="control-pipe" || profile=="control-fresh-outdoor-pipe")?
+        addr_of(T_HousePipePlace):1;
     put(box_data,kBox_ActorCount,4u);
     put(box_data,kBox_SeatCount,4u);
     put(box_data,kBox_Actors,slots);
@@ -214,6 +215,8 @@ void init_box_fixture(const std::string& profile) {
         put(cats[i],kHCat_Exists,uint8_t(1));
         put(cats[i],kHCat_CurrentLocation,rooms[0]);
     }
+    if (profile=="control-fresh-outdoor" || profile=="control-fresh-missing-location")
+        put(cats[1],kHCat_CurrentLocation,static_cast<void*>(nullptr));
     if (profile=="control-drag") put(manager,kHCatClick_HeldCat,cats[0]);
     if (profile=="control-departed") put(cats[0],kHCat_Departed,uint8_t(1));
     if (profile=="control-boxed") place(box_data,cats[0]);
@@ -225,10 +228,16 @@ void mount_box_fixture() {
     const void* scene=nullptr;
     if (!leave_find_scene(kScene_House,&scene,nullptr) || !scene) std::abort();
     struct Bucket {uint32_t capacity=0,count=0;void** data=nullptr;};
-    static Bucket buckets[kCompId_ButchBox+1]{};
+    static Bucket buckets[kCompId_HouseCat+1]{};
     static void* set[]={box_data,box_data};
     put(const_cast<void*>(scene),kScene_ComponentBuckets,buckets);
     buckets[kCompId_ButchBox]={2,1,set};
+    buckets[kCompId_HouseCat]={2,2,cats};
+    for (auto* actor:cats) {
+        put(actor,kComp_Active,uint8_t(1));
+        put(actor,kComp_Enabled,uint8_t(1));
+        put(actor,kComp_Scene,scene);
+    }
     put(box_data,kComp_Active,uint8_t(1));
     put(box_data,kComp_Enabled,uint8_t(1));
     put(box_data,kComp_Scene,scene);

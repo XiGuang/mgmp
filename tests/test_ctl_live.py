@@ -225,6 +225,20 @@ class LiveReader(unittest.TestCase):
         self.control(p, 8, 'session host', 'refused')
         self.assertEqual(self.control(p, 9, 'session disconnect')['reason'], 'disconnected')
 
+    def test_saved_outdoor_and_live_assignment_are_independent(self):
+        for profile, outside, area in [('fresh-outdoor', True, 'unassigned'),
+                                       ('fresh-missing-location', False, 'unassigned'),
+                                       ('fresh-outdoor-pipe', True, 'assigned')]:
+            with self.subTest(profile=profile):
+                p, _ = self.server('control-' + profile)
+                self.control(p, 1, 'game play')
+                self.control(p, 2, 'game load-lab')
+                residents = self.query(p, 'cats list')['data']
+                self.assertEqual([(c['saved_outdoor'], c['live_location']) for c in residents],
+                                 [(False, 'assigned'), (outside, area)])
+                self.assertEqual(self.query(p, 'cats list')['data'], residents)
+                self.assertEqual(self.query(p, 'snapshot')['state']['local']['ids'], [])
+
     def test_control_box_roundtrip_and_arguments(self):
         p, _ = self.server('control')
         for bad in (None, True, '1', -1, 0, 1.5, 2**63):
