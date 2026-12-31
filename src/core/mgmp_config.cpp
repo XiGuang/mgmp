@@ -291,6 +291,15 @@ void hooks_implied_by(bool net_configured) {
         }
     }
 
+#if defined(MGMP_LIVE_INSPECT) || defined(MGMP_SESSION_TEST)
+    // LAB-015: solo diagnostics also need the enclosing CombatMenu scope.
+    // Do not imply a network role, peer targeting or the other co-op hooks.
+    if (g_cfg.test_copy && g_cfg.live_inspect && g_cfg.net_native_box) {
+        g_cfg.hook[T_CombatMenuUpdate] = true;
+        g_cfg.hook[T_ButtonUpdate] = true;
+    }
+#endif
+
     // The panel needs the frame hook one step removed: its connect buttons can
     // start a session in a process launched with role = off, and a socket with
     // nothing pumping it is the same dead handshake as above.

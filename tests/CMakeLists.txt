@@ -316,6 +316,9 @@ target_include_directories(test_config PRIVATE
     ${CMAKE_SOURCE_DIR}/src/core ${CMAKE_SOURCE_DIR}/third_party)
 target_compile_definitions(test_config PRIVATE
     WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS NOMINMAX)
+if(MGMP_LIVE_INSPECT)
+    target_compile_definitions(test_config PRIVATE MGMP_LIVE_INSPECT)
+endif()
 add_test(NAME test_config COMMAND test_config)
 
 find_program(MGMP_TEST_PYTHON NAMES python)

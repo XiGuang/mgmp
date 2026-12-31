@@ -1,6 +1,7 @@
 // Native game boundary for test_expedition_link. Config, handshake, slot
 // capture, save redirection, WAL publication and all expedition code are real.
 #include "mgmp_addresses.h"
+#include "mgmp_config.h"
 #include "mgmp_resolve.h"
 #include "mgmp_log.h"
 #include "mgmp_savefile.h"
@@ -395,7 +396,12 @@ void check_reload(const Bytes& expected) {
 namespace mgmp {
 const wchar_t* test_session_root() { return fixture::root.c_str(); }
 bool lockstep_halted() { return fixture::halted; }
-bool hooks_is_live(int target) { return target!=T_MewDirectorInit || !fixture::missing_redirect; }
+bool hooks_is_live(int target) {
+    // A synthetic bar must not authorize a command when the real DLL
+    // would never have installed the enclosing combat menu callback.
+    if (target==T_CombatMenuUpdate || target==T_ButtonUpdate) return config().hook[target];
+    return target!=T_MewDirectorInit || !fixture::missing_redirect;
+}
 int hooks_install_late() { return 1; }
 uint64_t* rng_global_stream() { return nullptr; }
 void house_on_map_ready() {}

@@ -80,11 +80,40 @@
       "reason": "end_button_unobserved",
       "dispatched_end_turn": false,
       "issue": "LAB-015"
+    },
+    {
+      "scenario": "turn",
+      "start_utc": "04:34:18",
+      "end_utc": "04:35:31",
+      "commit": "1817dd0",
+      "local_change": "LAB-015 isolated combat menu configuration in this commit",
+      "status": "PASS",
+      "player_actions": 13,
+      "battles": 1,
+      "battle_actions": 1,
+      "map_select": "node_entry_observed",
+      "input": {
+        "ordinal": 1,
+        "turn": 0,
+        "native_applies": 0,
+        "actor": 20,
+        "request": 1
+      },
+      "player_receipt": {
+        "actor": 20,
+        "owner": "solo",
+        "turn": 0,
+        "kind": "endturn",
+        "request": 1,
+        "native_index": 1
+      },
+      "result": "end_turn_observed",
+      "background_frames_verified": true,
+      "issue": "LAB-015"
     }
   ],
-  "fix": "LAB-006 verified at the native battle boundary. Retain input protection on the underlying map and battle.",
+  "fix": "LAB-006 verified at the native battle boundary. Retain input protection on the underlying map and battle. LAB-015 verified on the first native solo end-turn receipt.",
   "uncovered": [
-    "solo end-turn receipt",
     "skill selection",
     "target confirmation",
     "paired gameplay",

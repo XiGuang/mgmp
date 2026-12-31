@@ -164,6 +164,27 @@ int main() {
         check(wcsstr(c.log_path,    L"runF.log") != nullptr, "log path honoured");
     }
 
+    printf("-- LAB-015: observing an isolated solo battle needs both native callbacks --\n");
+    {
+        const Config& c = load(R"({"net":{"role":"off","native_box":true},"ui":{"enabled":false},"debug":{"test_copy":true,"live_inspect":true}})");
+#ifdef MGMP_LIVE_INSPECT
+        check(c.live_inspect && c.hook[T_CombatMenuUpdate] && c.hook[T_ButtonUpdate],
+              "private observer sees the solo skill and end-turn bar without networking or panel");
+#else
+        check(!c.live_inspect && !c.hook[T_CombatMenuUpdate] && !c.hook[T_ButtonUpdate],
+              "an ordinary build never opts into solo bar observation");
+#endif
+        check(!c.live_control && !c.hook[T_TurnOrderPortraitUpdate] && !c.hook[T_UpdateDecision] &&
+              !c.hook[T_HighlightRefresh] && !c.hook[T_DirectorUpdate],
+              "observing a solo bar does not start co-op or enable commands");
+        check(!load(R"({"debug":{"test_copy":true}})").hook[T_CombatMenuUpdate],
+              "a test copy alone has no diagnostic combat scope");
+        check(!load(R"({"debug":{"live_inspect":true}})").hook[T_CombatMenuUpdate],
+              "a normal save has no diagnostic combat scope");
+        check(!load(R"({"net":{"native_box":false},"debug":{"test_copy":true,"live_inspect":true}})").hook[T_CombatMenuUpdate],
+              "legacy box configuration has no diagnostic combat scope");
+    }
+
     printf("-- hooks the file cannot name are still implied correctly --\n");
     {
         const Config& c = load(R"({ "net": { "role": "host" }, "ui": { "enabled": false } })");
