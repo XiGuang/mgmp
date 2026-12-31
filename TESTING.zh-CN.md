@@ -83,6 +83,8 @@ git switch --no-track -c task/p57-example origin/test/p57-live-inspect
 
 仓库公开。每轮提交包含相关代码、回归用例和必要的脱敏结论。纯测试结果可写到 `docs/testing/`，记录基线提交、版本、执行命令、预期、实测和未覆盖项。仅按文件名暂存，核对 `git diff --cached` 和 `git diff --cached --check` 后提交。不要提交本地配置、存档、原始日志、采样文件、个人标识、游戏二进制或密钥。
 
-按 [AGENTS.md](AGENTS.md) 完成自检，确认当前分支为任务分支后用 `git push -u origin HEAD` 回传。向 `test/p57-live-inspect` 提 PR，报告链接、提交号和验证结果。等待 `Windows x64 Release` 通过，失败时在同一任务分支修复。禁止直接推送测试分支或强推。
+按 [AGENTS.md](AGENTS.md) 完成自检，确认当前分支为任务分支后用 `git push -u origin HEAD` 回传。向 `test/p57-live-inspect` 提 PR。禁止直接推送测试分支或强推。
+
+本仓库的非草稿 PR 通过 `Windows x64 Release` 后，工作流会自动合入测试分支。需要人工复核或等待实机结果时先建草稿，转为可审阅状态后会重新检查。检查失败就在原任务分支修复。确认 PR 显示 Merged 后，报告链接、合并提交号和验证结果。若未合并，报告阻塞原因。
 
 功能开发设备用 `git fetch origin test/p57-live-inspect` 和 `git log --oneline HEAD..FETCH_HEAD` 查看新增提交，核对差异后按需合并。无需改动 `main` 或 `mgmp-updates`。
