@@ -245,6 +245,7 @@ class Driver:
                              battle_id=self.last_agreed['event']['battle_id'], synchronized=False)
             self.events.append(event)
             self.save(self)
+            check(not self.frozen, 'writes_frozen', 'FAIL')
         try:
             r = self.endpoint.request(side, request)
             check(type(r) is dict and r.get('result') in ('success', 'failed', 'timeout', 'refused')
@@ -1315,7 +1316,11 @@ class Run:
             if driver.policy:
                 self.report['battle_policy'] = driver.policy
             # Keep every original row for replay. Count a dispatch once per side/request.
-            commands = {(e['side'], e['id']): e for e in driver.events}.values()
+            commands, error = battle_return.unique_requests(driver.events)
+            if error:
+                driver.frozen = self.report['writes_frozen'] = True
+                if self.report.get('reason') != error:
+                    self.record_failure('FAIL', error)
             self.report['confirmed_upgrades'] = {
                 s: sum(e['side'] == s and e.get('level_confirmed') is True for e in commands)
                 for s in SIDES}
@@ -1325,7 +1330,7 @@ class Run:
                 self.report.pop('pending_level', None)
             if driver.battle_checks:
                 points = {(e['battle_id'], e['turn']) for e in driver.battle_checks if e['status'] == 'PASS'}
-                for command in driver.events:
+                for command in commands:
                     for sample in command.get('action_evidence', {}).get('resolutions', []):
                         e = sample['event']
                         points.add((e['battle_id'], e['turn']))

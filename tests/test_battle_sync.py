@@ -1205,7 +1205,7 @@ class ReturnChecks(unittest.TestCase):
         self.assertEqual(result['status'], 'PASS', result)
         checks[:0] = [initial, result]
         battle = initial['battle_id']
-        report['commands'].insert(1, dict(command='battle end-turn', side='host', result='success',
+        report['commands'].insert(1, dict(command='battle end-turn', side='host', id=2, result='success',
             dispatched=True, confirmation_dispatched=False, reason='end_turn_observed',
             battle_id=battle, parameters=sync.end_request(before[-1]), synchronized=True, next_turn=5,
             receipt=result['last_player'], action_evidence=dict(before=dict(event=initial, readings=before),
@@ -1251,6 +1251,24 @@ class ReturnChecks(unittest.TestCase):
         self.assertEqual(policy_replay.audit(report)['reason'], 'decision_position_mismatch')
         spell['ranking'].update(basis='boundary', tile=[3, True])
         self.assertEqual(policy_replay.audit(report)['reason'], 'decision_position_mismatch')
+
+    def test_round_rejects_reused_request_even_outside_combat(self):
+        report = self.policy_packet()
+        report['commands'].insert(0, dict(side='host', id=1, command='game play', result='success', dispatched=True))
+        for audit in (battle_return.audit, policy_replay.audit):
+            proof = audit(report)
+            self.assertEqual((proof['status'], proof['reason']), ('FAIL', 'conflicting_request'))
+
+    def test_manual_return_cannot_certify_a_missing_policy_command(self):
+        report = self.policy_packet()
+        report['commands'].pop(1)
+        self.assertNotEqual(policy_replay.audit(report)['status'], 'PASS')
+        self.assertEqual(battle_return.audit(report)['status'], 'INCONCLUSIVE')
+        del report['battle_policy']
+        self.assertEqual(battle_return.audit(report)['status'], 'PASS')
+        self.assertNotEqual(policy_replay.audit(report)['status'], 'PASS')
+        report['scenario'] = 'encounter'
+        self.assertNotEqual(battle_return.audit(report)['status'], 'PASS')
 
     def test_return_and_policy_reject_duplicate_or_incomplete_receipts(self):
         report = self.policy_packet()

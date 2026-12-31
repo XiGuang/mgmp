@@ -242,6 +242,34 @@ class ReportPublication(unittest.TestCase):
         r.save()
         self.path = r.out / 'summary.json'
 
+    def test_conflicting_request_never_wins_by_order(self):
+        r = self.runlog
+        first = dict(side='host', id=1, command='game play', result='success', dispatched=True)
+        peer = dict(first, side='guest')
+        r.driver.events = [first, dict(first), peer]
+        r.report['status'] = 'PASS'
+        r.save(r.driver)
+        self.assertEqual((r.report['status'], r.report['player_actions']), ('PASS', 2))
+        for other in (dict(first, command='session steam-host'), dict(first, result='timeout'),
+                      dict(first, dispatched=1)):
+            for rows in ([first, other, first], [other, first, first]):
+                r.driver = paired.Driver(Mock(), {}, r.save)
+                r.driver.events = rows + [peer]
+                r.report = dict(r.new_report('battle'), status='PASS')
+                r.save(r.driver)
+                saved = json.loads(self.path.read_bytes())
+                self.assertEqual((saved['host_actions'], saved['guest_actions']), (0, 1))
+                self.assertEqual(saved['commands'], rows + [peer])
+                self.assertEqual((saved['status'], saved['reason']), ('FAIL', 'conflicting_request'))
+                self.assertTrue(r.driver.frozen)
+
+    def test_conflict_detected_before_dispatch(self):
+        r = self.runlog
+        r.driver.events = [dict(side='host', id=1, command='box ready', result='success', dispatched=True)]
+        with self.assertRaises(lab.Stop):
+            r.driver.call('host', 'game play')
+        r.driver.endpoint.request.assert_not_called()
+
     def test_encounter_never_passes_on_limit_or_missing_final_evidence(self):
         r = self.runlog
         r.index = dict(serial=11)

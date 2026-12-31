@@ -267,11 +267,30 @@ def replay_resolutions(command, terminal=None):
     require(sync.number(turn) and turn >= last, 'turn_counter_rewind')
 
 
+def unique_requests(events):
+    """Count identical JSON records once, excluding all versions of a conflicting request."""
+    rows = {}
+    invalid = False
+    for event in events:
+        side, request = event.get('side'), event.get('id')
+        if side not in sync.SIDES or not sync.number(request, 2**64-1) or not request:
+            invalid = True
+            continue
+        key = side, request
+        prior = rows.setdefault(key, event)
+        if prior is not event and prior is not None and not same(prior, event):
+            rows[key] = None
+    error = 'conflicting_request' if None in rows.values() else 'invalid_request_id' if invalid else None
+    return [row for row in rows.values() if row is not None], error
+
+
 def check_round(summary):
     fault = sync.first_fault(summary)
     require(not fault, fault)
     require(not summary.get('first_divergence') and summary.get('status') != 'FAIL', 'station_failed')
     measured(sync.gameplay_intact(summary) and not summary.get('action_error'), 'station_frozen')
+    _, error = unique_requests(summary['commands'])
+    require(not error, error)
 
 
 def player_commands(summary, battle):
@@ -384,8 +403,21 @@ def audit(summary):
     try:
         check_round(summary)
         result = replay_map(summary)
-        for command in player_commands(summary, result['battle_id']):
+        commands = player_commands(summary, result['battle_id'])
+        for command in commands:
             replay_action(summary, command, result if command.get('returned') is True else None)
+        # Manual play can leave gaps in the command list, but an explicitly
+        # automated step must be backed by the matching driver receipt.
+        claimed = [r for r in summary.get('battle_policy', []) if r['battle_id'] == result['battle_id']
+                   and r.get('synchronized') is True]
+        if summary.get('scenario') == 'encounter':
+            measured(len(claimed) == len(commands) == result['host_actions'] + result['guest_actions'],
+                     'incomplete_encounter_commands')
+        receipts = {c['receipt']['applied']: c for c in commands}
+        for row in claimed:
+            command = receipts.pop(row['receipt']['applied'], None)
+            measured(command and command['side'] == row['owner'] and same(command['receipt'], row['receipt']),
+                     'missing_policy_command')
         return result
     except lab.Stop as exc:
         status, reason = ('FAIL' if exc.status == 'FAIL' else 'INCONCLUSIVE'), str(exc)

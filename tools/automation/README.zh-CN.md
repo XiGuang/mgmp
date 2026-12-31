@@ -428,6 +428,7 @@ python -B tools/automation/battle_sync.py first.json second.json
 
 - 此命令只发 `battle status` 读取请求。预期操作留在本地用于比对。成功后换发新的 `action_point`，旧点不能重复计数。未观察到动作可重查原点。发生冲突时冻结写入并采集诊断，停止继续操作。
 - `observed_abilities` 只计 `verify-action` 复核成功的外部操作。驱动派发按端和请求号去重，双端同步按战斗和玩家应用序号去重。原版回执、AI 或状态效果的应用次数不能叠加到玩家操作数。
+- 同端同请求号的完整记录一致时，派发统计只计一次。内容或类型冲突时，该编号全部排除，保留原始记录，冻结操作并报告 `conflicting_request`。离线复核仍检查原始回执顺序及唯一性。
 - `last_observation` 保留最近一次能力核验的双端读取，仅限本机。用 `python -B tools/automation/battle_sync.py summary.json --last-observation` 重算。`observation_source` 为 `driver`、`external` 或 `unknown`。旧档的观察数可能包含自动确认，只有能关联唯一命令和回执时才归入驱动派发，缺少来源证据时保留未知。
 
 ### 离线复核一次玩家操作
@@ -468,7 +469,7 @@ python -B tools/automation/battle_sync.py before.json after.json --expect expect
 3. 结果写入 `battle_returns`。缺一个方向为 `INCONCLUSIVE`，证据冲突时 `FAIL` 并冻结操作。`completed_battles` 统计已证明回图的场次，`bidirectional_battles` 统计其中双向覆盖的场次。`traced_player_actions` 与驱动直接发出的命令分开，已完成战斗的对比回合按日志计数，避免重复累计输入点。回图后旧操作点失效，可在同一地图选择下一处直接相邻的战斗。
 
 在有完整相邻节点证据的构建上，`joint_map.direct_exits` 和最新一条 `battle_returns[].direct_exits` 区分战斗类与其余类型。节点编号和类型须跨端、跨样本一致。房主和客机按钮状态分开记录，`stable` 表示两次样本的按钮状态没有变化。关系错误时证据不足，集合不同时失败并停止操作。字段缺失表示旧记录没有足够数据，空数组才表示没有直连节点。这些字段不证明任务进度、关卡类型名称或可执行的非战斗动作。
-4. `scope=battle_return` 的 `PASS` 仅证明本场到共同地图的同步和双向覆盖。胜负、返家和私人存档结算仍须额外证据。原始双端读取及本轮标签仅保存在本机。
+4. `scope=battle_return` 的 `PASS` 仅证明本场到共同地图的同步和双向覆盖。人工操作可以没有驱动命令，但声明已同步的策略步骤必须有对应命令与回执。`encounter` 还要求命令和策略步数覆盖双方实发总数。整场自主战斗必须另经 `--last-policy` 从首步重算，不能凭回图成功认定。胜负、返家和私人存档结算仍须额外证据。原始双端读取及本轮标签仅保存在本机。
 
 ### 战后升级页
 
