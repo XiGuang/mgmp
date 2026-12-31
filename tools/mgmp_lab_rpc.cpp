@@ -28,7 +28,7 @@ constexpr Label commands[]={
     {Kind::StationStatus,"station status"},{Kind::StationPrepare,"station prepare"},
     {Kind::StationCommit,"station commit"},{Kind::BattleActors,"battle actors"},
     {Kind::BattleActions,"battle actions"},{Kind::EndTurn,"battle end-turn"},
-    {Kind::MapSelect,"map select"}
+    {Kind::MapSelect,"map select"},{Kind::SelectSkill,"battle select"}
 };
 Json clean_reason(const Json& r) {
     return label(r,"reason",{"precondition","safety_gate","missing_lab_key","invalid_request",
@@ -55,6 +55,8 @@ Json clean_reason(const Json& r) {
         "multiple_starts","chapter_page_observed","native_start_returned",
         "stale_battle_input","wrong_battle_owner","end_button_unavailable","battle_input_spent",
         "battle_receipt_changed","end_turn_observed","node_entry_observed","map_choice_unavailable",
+        "skill_unavailable","skill_already_selected","skill_binding_changed",
+        "skill_preview_observed","skill_preview_changed",
         "map_choice_changed","map_choice_spent","map_entry_changed"});
 }
 // The guest may have disabled buttons. Keep topology and local readiness
@@ -198,9 +200,14 @@ bool parse(const std::string& line,Call& out) {
     };
     if (r.contains("timeout_ms") && !number("timeout_ms",q.timeout_ms)) return false;
     if (has_cat(q.kind) && !number("cat",q.cat)) return false;
-    const bool end=q.kind==Kind::EndTurn;
-    if (end && (!number("actor",q.cat) || !number("turn",q.round) ||
-                !number("request",q.act) || !number("applied",q.level))) return false;
+    const bool skill=q.kind==Kind::SelectSkill,battle=skill || q.kind==Kind::EndTurn;
+    if (battle && (!number("actor",q.cat) || !number("turn",q.round) ||
+                   !number("request",q.act) || !number("applied",q.level))) return false;
+    if (skill) {
+        uint32_t index=0;
+        if (!number("index",index) || !r["skill"].is_string()) return false;
+        q.cat=mgmp::lab::selection(q.cat,r["skill"].get_ref<const std::string&>(),index);
+    }
     const bool select=q.kind==Kind::MapSelect;
     if (select && (!number("node",q.cat) || !number("at",q.round) ||
                    !number("type",q.act) || !number("frame",q.level))) return false;
@@ -217,7 +224,7 @@ bool parse(const std::string& line,Call& out) {
         while (q.level<4 && r["preference"]!=mgmp::inspect::levels[q.level]) ++q.level;
     }
     if (r.size()!=2u+r.contains("timeout_ms")+has_cat(q.kind)+(q.kind==Kind::ClassSelect)+
-        3u*route(q.kind)+2u*lifecycle(q.kind)+page+4u*end+4u*select || !q.valid()) return false;
+        3u*route(q.kind)+2u*lifecycle(q.kind)+page+4u*battle+2u*skill+4u*select || !q.valid()) return false;
     out=q;
     return true;
 }
@@ -470,7 +477,7 @@ Json Station::execute(const Call& q,uint64_t deadline) {
     if (read(q.kind)) {
         result["state"]=latest_;
         if (q.kind==Kind::Diagnostic) result["diagnostics"]=diagnostics();
-        if (q.kind==Kind::Battle) battle_poll_=nullptr;
+        if (q.kind==Kind::Battle) battle_poll_=skill_poll_=nullptr;
         if (q.kind==Kind::Battle || q.kind==Kind::BattleActors || q.kind==Kind::BattleActions) {
             const auto& b=s.at("battle");
             if (!flag(b,"observed")) return failure(q.id,"no_battle_boundary");
@@ -501,8 +508,11 @@ Json Station::execute(const Call& q,uint64_t deadline) {
                     }
                 }
             }
-            if (q.kind==Kind::Battle && !frozen_ && complete && !input.is_null())
+            if (q.kind==Kind::Battle && !frozen_ && complete && !input.is_null()) {
                 battle_poll_=battle::authorization(s);
+                skill_poll_=battle::authorization(s,true);
+                skill_tick_=poll_tick_;
+            }
             if (q.kind==Kind::BattleActions && input.is_null())
                 return failure(q.id,"no_fresh_input");
             if (q.kind==Kind::BattleActors) {
@@ -551,13 +561,28 @@ Json Station::execute(const Call& q,uint64_t deadline) {
         if (!available(observed,q) || !available(current,q)) return failure(q.id,"map_choice_unavailable");
         local.update({{"fingerprint",current.at("fingerprint")},{"node",q.cat},{"at",q.round},{"type",q.act}});
     }
-    if (q.kind==Kind::EndTurn) {
-        auto observed=std::move(battle_poll_);
-        battle_poll_=nullptr;
-        if (observed.is_null() || observed!=battle::authorization(s) || observed.at("actor")!=q.cat ||
-            observed.at("turn")!=q.round || observed.at("request")!=q.act || observed.at("applied")!=q.level)
+    if (q.kind==Kind::EndTurn || q.kind==Kind::SelectSkill) {
+        const bool select=q.kind==Kind::SelectSkill;
+        auto observed=select?std::move(skill_poll_):std::move(battle_poll_);
+        // A write attempt consumes both grants, including on refusal.
+        battle_poll_=skill_poll_=nullptr;
+        if (observed.is_null() || observed!=battle::authorization(s,select) ||
+            observed.at("actor")!=mgmp::lab::actor_of(q.cat) || observed.at("turn")!=q.round ||
+            observed.at("request")!=q.act || observed.at("applied")!=q.level)
             return failure(q.id,"stale_battle_input");
-        local.update(observed);
+        if (select) {
+            if (s.at("battle").at("input").at("poll_ms")<=skill_tick_)
+                return failure(q.id,"stale_battle_input");
+            const auto slot=mgmp::lab::skill_of(q.cat);
+            Json desired={{"kind",mgmp::lab::skill_names[slot.kind]},{"index",slot.index}};
+            bool found=false;
+            for (const auto& item:observed.at("buttons"))
+                if (item.at("skill")==desired && flag(item,"ready")) found=true;
+            if (!found || observed.at("selected")==desired) return failure(q.id,"skill_unavailable");
+            local["skill"]=desired.at("kind");
+            local["index"]=slot.index;
+        }
+        for (auto field:{"battle_id","actor","turn","request","applied"}) local[field]=observed.at(field);
     }
     if (prep_op(q.kind)) {
         const auto current=prep(s,d);

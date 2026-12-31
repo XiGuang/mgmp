@@ -93,6 +93,7 @@ rpc::Kind request_kind(control::Op op) {
         case Op::ClassConfirm:return Kind::ClassConfirm;
         case Op::Launch:return Kind::Launch;
         case Op::EndTurn:return Kind::EndTurn;
+        case Op::SelectSkill:return Kind::SelectSkill;
         case Op::MapSelect:return Kind::MapSelect;
         case Op::Propose:return Kind::Propose;
         case Op::Accept:return Kind::Accept;
@@ -128,7 +129,8 @@ bool writes_allowed() noexcept {
 bool authorized(uint32_t caller,const control::Request& q) noexcept {
     if (q.op==control::Op::MapSelect && !bridge.matches_map(q.args.cat,q.args.round,q.args.act))
         return false;
-    if (q.op==control::Op::EndTurn && !bridge.matches_end(q.args.cat,q.args.round,q.args.act,q.args.level))
+    if (control::battle_op(q.op) &&
+        !bridge.matches_battle(request_kind(q.op),q.args.cat,q.args.round,q.args.act,q.args.level))
         return false;
     return caller && config().pair_station==caller &&
         bridge.allows(q.id,request_kind(q.op),GetTickCount64()) && q.deadline<=bridge.local_deadline();

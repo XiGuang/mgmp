@@ -348,6 +348,12 @@ ctest --test-dir build -C Release -R '^test_(station_rpc|ctl_live)$' --output-on
 {"id":13,"command":"battle select","ordinal":1,"turn":0,"actor":3,"request":1,"native_applies":0,"skill":"spell","index":1}
 ```
 
+配对版先在双方各读取两次 `battle status`，检查同一稳定输入点。只向角色所属端发送以下格式。站点从所属端最后一次观察绑定战斗编号，发出前再次读取新鲜轮询，对照原有按钮、选中槽和行动计数。任一战斗写请求会同时消耗选择与结束回合的观察授权。禁止把上轮编号、`battle_id` 或单人字段放入配对命令。
+
+```json
+{"id":42,"command":"battle select","actor":0,"turn":5,"request":12,"applied":8,"skill":"attack","index":0}
+```
+
 - `move`、`attack`、`bonus` 仅接受索引 0。`spell` 只接受当前角色已观测到的原始索引 0–63。要求 `can_select=true`、目标槽有可用按钮、没有待提交的决策，且该槽尚未选中。不能指定目标格或方向。拒绝可能直接施放的目标模式。
 - 游戏线程在按钮更新时现场复核绑定，按原版按下或释放方式点击一次。只有下一次新鲜轮询仍属于同一角色和请求、选中的技能吻合且原生动作和网络计数没变，才会返回 `skill_preview_observed`。这次点击与结束回合共用防重放限制。一个输入请求最多派发一次按钮操作，即使超时也不能换编号重试。
 - 成功仅说明原版已经选择技能，玩家操作数保持不变。实际移动、攻击或施法须另外取得合法目标和原生应用回执。

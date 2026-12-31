@@ -91,12 +91,36 @@ void end_turn() {
     send(l.h,guest,a+292).accept(l.g,host,b+300);
     EXPECT(!l.g.allows(1,end.kind,b+301));
     EXPECT(ask(l.g,Action::Poll,b+302,{},true).call==end);
-    EXPECT(l.g.allows(1,end.kind,b+303) && l.g.matches_end(0,7,42,10));
-    EXPECT(!l.g.matches_end(1,7,42,10) && !l.g.matches_end(0,6,42,10));
-    EXPECT(!l.g.matches_end(0,7,43,10) && !l.g.matches_end(0,7,42,11));
+    EXPECT(l.g.allows(1,end.kind,b+303) && l.g.matches_battle(end.kind,0,7,42,10));
+    EXPECT(!l.g.matches_battle(end.kind,1,7,42,10) && !l.g.matches_battle(end.kind,0,6,42,10));
+    EXPECT(!l.g.matches_battle(end.kind,0,7,43,10) && !l.g.matches_battle(end.kind,0,7,42,11));
     EXPECT(!l.g.allows(1,play.kind,b+304));
     EXPECT(ask(l.g,Action::Complete,b+305,end,true).result==Result::Available);
     EXPECT(!l.g.allows(1,end.kind,b+306));
+}
+void select_skill() {
+    Lab l;
+    const auto slot=lab::selection(253,"spell",63);
+    const Call select{1,rpc::Kind::SelectSkill,5000,slot,7,42,10};
+    EXPECT(select.valid() && !rpc::read(select.kind) && lab::actor_of(slot)==253);
+    EXPECT(lab::skill_of(slot).kind==SLOT_SPELL && lab::skill_of(slot).index==63);
+    for (auto cat:{0u,253u,slot+1,68u<<8,UINT32_MAX}) {
+        auto invalid=select;
+        invalid.cat=cat;
+        EXPECT(!invalid.valid());
+    }
+    EXPECT(ask(l.h,Action::Remote,a+291,select).result==Result::Pending);
+    send(l.h,guest,a+292).accept(l.g,host,b+300);
+    EXPECT(!l.g.allows(1,select.kind,b+301));
+    EXPECT(ask(l.g,Action::Poll,b+302,{},true).call==select);
+    EXPECT(l.g.allows(1,select.kind,b+303));
+    EXPECT(l.g.matches_battle(select.kind,slot,7,42,10));
+    EXPECT(!l.g.matches_battle(rpc::Kind::EndTurn,slot,7,42,10));
+    EXPECT(!l.g.matches_battle(select.kind,lab::selection(253,"spell",62),7,42,10));
+    EXPECT(!l.g.matches_battle(select.kind,slot-1,7,42,10));
+    EXPECT(!l.g.matches_battle(select.kind,slot,7,42,11));
+    EXPECT(ask(l.g,Action::Complete,b+305,select,true).result==Result::Available);
+    EXPECT(!l.g.allows(1,select.kind,b+306));
 }
 void map_select() {
     Lab l;
@@ -116,6 +140,7 @@ void map_select() {
 }
 void commands() {
     end_turn();
+    select_skill();
     map_select();
     Lab l;
     auto p=l.request();

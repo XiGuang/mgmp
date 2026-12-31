@@ -184,12 +184,14 @@ inline Json input(const Json& b) {
     return {{"actor",actor},{"owner",label(p,"owner",{"host","guest","solo"})},{"end_turn",end},
             {"local_poll",flag(p,"local_poll")},{"request",request},{"slots_read",flag(p,"slots_read")},
             {"button_status",observed},{"buttons",choices},
+            {"can_select",flag(p,"can_select") && observed=="observed" &&
+                          (status=="observed" || (status=="none" && p.contains("preview") && p.at("preview").is_null()))},
             {"slots",slots},{"preview_status",status},{"preview",preview},{"legal_targets",nullptr}};
 }
 // A paired click must refer to the owner's own, still-current player poll.
 // The wire has no free-form battle identifier. Supply it from both reads
 // here and check it a third time on the native callback thread.
-inline Json authorization(const Json& s) {
+inline Json authorization(const Json& s,bool select=false) {
     if (!s.contains("pair") || !s.contains("battle") || !s.contains("role") ||
         !s.contains("scene") || s.at("scene")!="Battle" || !s.contains("stage") ||
         s.at("stage")!="adventure" || !flag(s,"connected") || !flag(s,"scene_controllable") ||
@@ -208,7 +210,7 @@ inline Json authorization(const Json& s) {
         agreements.is_null() || agreements<=turn || count(a,"pending")!=0 ||
         !a.contains("outstanding") || a.at("outstanding")!=false) return nullptr;
     const auto p=input(b);
-    if (p.is_null() || !flag(p,"local_poll") || !flag(p.at("end_turn"),"ready") ||
+    if (p.is_null() || !flag(p,"local_poll") ||
         p.at("owner")!=s.at("role") || (s.at("role")!="host" && s.at("role")!="guest") ||
         flag(pair,"hosting")!=(s.at("role")=="host")) return nullptr;
     const auto& raw=b.at("input");
@@ -216,7 +218,15 @@ inline Json authorization(const Json& s) {
         !raw.contains("poll_ms") || !raw.at("poll_ms").is_number_unsigned()) return nullptr;
     const auto now=s.at("tick_ms").get<uint64_t>(),tick=raw.at("poll_ms").get<uint64_t>();
     if (!tick || tick>now || now-tick>750) return nullptr;
-    return {{"battle_id",id},{"turn",turn},{"actor",p.at("actor")},
-            {"request",p.at("request")},{"applied",applied}};
+    Json out={{"battle_id",id},{"turn",turn},{"actor",p.at("actor")},
+              {"request",p.at("request")},{"applied",applied}};
+    if (!select) return flag(p.at("end_turn"),"ready")?out:Json(nullptr);
+    if (!flag(p,"can_select")) return nullptr;
+    out["buttons"]=p.at("buttons");
+    out["native"]=count(b,"native_applies");
+    out["sent"]=count(a,"sent");
+    if (out["native"].is_null() || out["sent"].is_null() || out["sent"]>applied) return nullptr;
+    out["selected"]=p.at("preview_status")=="observed"?p.at("preview").at("skill"):Json(nullptr);
+    return out;
 }
 } // namespace lab_rpc::battle

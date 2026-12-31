@@ -2,6 +2,7 @@
 // Paired station messages are independent of the game wire and the local
 // control pipe. No strings, Steam identities, save keys, paths or ports.
 #include "mgmp_lab_jobs.h"
+#include "mgmp_lab_skills.h"
 #include <cstdint>
 namespace mgmp::rpc {
 enum class Kind : uint32_t {
@@ -9,7 +10,8 @@ enum class Kind : uint32_t {
     Play, LoadLab, BoxAdd, BoxRemove, Ready, Propose, Accept,
     SteamHost, SteamJoin, SteamApprove,
     Prep, PrepFocus, ClassSelect, ClassConfirm, Launch, Map,
-    StationStatus, StationPrepare, StationCommit, BattleActors, BattleActions, EndTurn, MapSelect
+    StationStatus, StationPrepare, StationCommit, BattleActors, BattleActions, EndTurn, MapSelect,
+    SelectSkill
 };
 inline bool read(Kind k) {
     return (k>=Kind::Status && k<=Kind::Battle) || k==Kind::Prep || k==Kind::Map ||
@@ -32,13 +34,16 @@ struct Call {
     bool valid() const {
         if (!id || id>max_id || timeout_ms<250 || timeout_ms>20000) return false;
         if (lifecycle(kind)) return round && round<UINT32_MAX && act<=INT32_MAX && !cat && !level;
-        // 254 starting slots, up to 24 rows per read. The page is zero based.
-        // EndTurn reuses the four words for actor, turn, request, applied.
+        // Both commands bind actor, turn, poll request and applied count.
+        // The select command also packs a validated slot into the actor word.
         // The station supplies the battle id from its own previous observation.
-        if (kind==Kind::EndTurn) return cat<254 && round<UINT32_MAX && act && act<UINT32_MAX && level<UINT32_MAX;
+        if (kind==Kind::EndTurn || kind==Kind::SelectSkill)
+            return (kind==Kind::EndTurn?cat<254:lab::valid_selection(cat)) &&
+                   round<UINT32_MAX && act && act<UINT32_MAX && level<UINT32_MAX;
         // The caller names the host's observed map frame. The station
         // must still verify the expedition and current map fingerprint.
         if (kind==Kind::MapSelect) return cat<512 && round<512 && cat!=round && act>=5 && act<=8 && level;
+        // 254 starting slots, up to 24 rows per read. The page is zero based.
         if (kind==Kind::BattleActors) return !cat && !round && !level && act<=10;
         if (route(kind)) return !cat && act>=1 && act<=3 && level<4 &&
             round<UINT32_MAX && (kind!=Kind::Accept || round);

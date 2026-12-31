@@ -421,6 +421,50 @@ class Combat(PairFixture):
         self.assertEqual([e['side'] for e in driver.events if e.get('synchronized')], forwarded)
 
 
+class SelectSkill(PairFixture):
+    def test_select_on_each_owner_and_never_on_peer(self):
+        self.pair()
+        driver = paired.Driver(paired.Endpoint(live.CLI, self.h.pid, self.hostkey),
+                               dict(act='alley', preference='normal'))
+        driver.probe('map')
+        for n, side in enumerate(paired.SIDES):
+            other = paired.SIDES[1-n]
+            for game in (self.h, self.g):
+                self.drive(game, 'scene skills-'+side)
+            point = driver.sync_check()
+            self.assertEqual((point['status'], point['owner']), ('PASS', side))
+            poll = driver.latest[side]['battle']['input']
+            self.assertTrue(poll['can_select'])
+            self.assertFalse(driver.latest[other]['battle']['input']['can_select'])
+            skill = dict(skill='spell', index=1) if n else dict(skill='attack', index=0)
+            params = dict(skill, actor=0, turn=0, request=poll['request'], applied=0)
+
+            def invoke(who, command='battle select', ok=False, **fields):
+                driver.sequence[who] += 1
+                return self.request(who, driver.sequence[who], command, ok, **fields)
+
+            self.assertEqual(invoke(other, **params)['reason'], 'stale_battle_input')
+            self.assertEqual(invoke(side, **dict(params, skill='spell', index=0))['reason'], 'skill_unavailable')
+            self.assertEqual(invoke(side, **params)['reason'], 'stale_battle_input')
+            driver.call(side, 'battle status')
+            self.assertEqual(invoke(side, **dict(params, actor=1))['reason'], 'stale_battle_input')
+            driver.call(side, 'battle status')
+            result = invoke(side, ok=True, **params)
+            self.assertTrue(result['dispatched'])
+            self.assertEqual(result['reason'], 'skill_preview_observed')
+            self.assertTrue(self.request(side, driver.sequence[side], 'battle select', **params)['replayed'])
+            self.assertEqual(invoke(side, **params)['reason'], 'stale_battle_input')
+            current = driver.sync_check()
+            self.assertEqual(current['status'], 'PASS')
+            self.assertEqual((current['applied'], current['native_applies']), (0, 0))
+            self.assertIsNone(current['last_player'])
+            observed = driver.latest[side]['battle']['input']
+            self.assertEqual(observed['preview']['skill'], dict(kind=skill['skill'], index=skill['index']))
+            self.assertEqual(observed['request'], poll['request'])
+            self.assertIsNone(driver.latest[other]['battle']['input']['preview'])
+            self.assertEqual(invoke(side, **dict(params, skill='move', index=0))['reason'], 'battle_input_spent')
+
+
 class Return(PairFixture):
     @staticmethod
     def history(host):

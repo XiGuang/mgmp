@@ -617,6 +617,10 @@ void button_updated(void* button) {
             BattlePlan now;
             if (auto why=plan_input(r.args,now)) return finish("refused",why);
             if (!r.battle.matches(now)) return finish("refused","stale_battle_input");
+#ifdef MGMP_LAB_PAIR
+            if (config().pair_station && !pair::link().allows(r.id,rpc::Kind::SelectSkill,GetTickCount64()))
+                return finish("refused","safety_gate");
+#endif
             const auto click=reinterpret_cast<void(*)(void*,bool)>(addr_of_call(C_ButtonClick));
             if (!click) return finish("refused","button_unavailable");
             if (claim(op,r.id,now.poll)) click(button,press);
