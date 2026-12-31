@@ -72,7 +72,7 @@ class LocalEncounter(unittest.TestCase):
                 self.assertEqual(side, 'host')
                 self.assertEqual(args['selection']['type'], 9)
                 for mode, reason in [('title', 'event_title'), ('unbound', 'incomplete_event_bindings'),
-                                     ('unknown', 'unknown_event_subject'),
+                                     ('unknown', 'unknown_event_subject'), ('wrong-scene', 'wrong_event_scene'),
                                      ('duplicate', 'duplicate_event_button'), ('short', 'bad_event_options')]:
                     self.drive(self.g, 'scene event-'+mode)
                     state = probe.read('guest')['state']
@@ -80,6 +80,8 @@ class LocalEncounter(unittest.TestCase):
                     self.assertIn('Map', [p['name'] for p in state['scenes'] if p['suspended']])
                     self.assertEqual(state['scene'], 'Event')
                     self.assertEqual(state['event'], dict(observed=False, reason=reason))
+                self.drive(self.g, 'scene event-home')
+                self.assertEqual(probe.read('guest')['state']['event']['available'], [1])
                 self.drive(self.g, 'scene event-guest')
                 for s in peers:
                     append(s, 'checkpoint confirmed gen=3 id=000000000000abcd target=1')

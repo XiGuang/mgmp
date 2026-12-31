@@ -75,10 +75,12 @@ void map_tag(void* handler,bool valid) {
                              ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?P@??Click@MapNode@glaiel@@");
 }
 #ifdef MGMP_LOCAL_HOME_PROBE
-void title_tag(void* handler) {
-    struct TitleTag:Tag { const void* slots[2]{}; };
-    static TitleTag tag;
-    tag.attach(handler,".?AV?$_Func_impl_no_alloc@V<lambda_1>@?1??setupTitle@WorldEvent@glaiel@@QEAAXXZ@X$$V@std@@");
+void event_tag(void* handler,bool option) {
+    struct EventTag:Tag { const void* slots[2]{}; };
+    static EventTag choice,title;
+    choice.slots[1]=reinterpret_cast<const void*>(&event_tag);
+    if (option) choice.attach(handler,".?AV?$_Func_impl_no_alloc@V<lambda_1>@?CO@??setupActionChoice@WorldEvent@glaiel@@QEAAXXZ@X$$V@std@@");
+    else title.attach(handler,".?AV?$_Func_impl_no_alloc@V<lambda_1>@?1??setupTitle@WorldEvent@glaiel@@QEAAXXZ@X$$V@std@@");
 }
 #endif
 void scene(const char*,bool,bool);

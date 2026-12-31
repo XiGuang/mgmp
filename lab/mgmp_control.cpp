@@ -807,7 +807,7 @@ void button_updated(void* button) {
         if (r.op!=op || r.status || r.dispatched) return;
         EventClick target;
         if (auto why=event_button(r.args,button,target)) return finish("refused",why);
-        if (!target.handler) return;
+        if (!target.screen) return;
         const auto click=reinterpret_cast<void(*)(void*,bool)>(addr_of_call(C_ButtonClick));
         if (!click) return finish("refused","button_unavailable");
         if (!claim(op,r.id)) return;

@@ -22,8 +22,8 @@ using inspect::Json;
 constexpr unsigned limit=64;
 
 struct Button {
-    const void *self=nullptr,*handler=nullptr;
-    bool press=false;
+    const void* self=nullptr;
+    EventClick binding{};
     const char* blocked=nullptr;
 };
 struct Event {
@@ -43,9 +43,7 @@ bool text(const void* src, unsigned offset, char (&value)[N]) {
 
 // Identify a dialogue before/after the actual offer. Never export its
 // text, callbacks or addresses, and never treat a label as authorization.
-const char* dialogue(const void* handler) {
-    char name[256]{};
-    const auto value=rtti_class_name(handler,name,sizeof name);
+const char* dialogue(const char* value) {
     if (std::strstr(value,"??setupTitle@WorldEvent@")) return "event_title";
     if (std::strstr(value,"??setupCatChoice@WorldEvent@")) return "event_subject";
     if (std::strstr(value,"??setupActionChoice@WorldEvent@")) return "event_option_wrapper";
@@ -71,6 +69,11 @@ const char* capture(Event& e) {
     e.node=node.at("index");
 
     const auto expected=addr_of(T_EventChoice);
+    if (!expected) return "missing_event_commit";
+    struct Offer {
+        uint64_t identity;
+        char name[128],stats[limit][64],actions[limit][64];
+    } data{};
     const void* event=nullptr;
     const char* waiting=nullptr;
     uintptr_t begin=0,end=0;
@@ -81,8 +84,15 @@ const char* capture(Event& e) {
         if (!read(button,kBtn_ClickHandler,cb)) return "bad_event_button";
         if (!cb) continue;
         if (!read(cb,0,vt) || !read(vt,16,callback)) return "bad_event_handler";
-        if (!expected || callback!=expected) {
-            if (auto why=dialogue(cb)) {
+        // Legacy setupActionChoice wraps the real commit in a second
+        // lambda. Both carry the same WorldEvent* and option entry*.
+        char name[256]{};
+        const auto value=rtti_class_name(cb,name,sizeof name);
+        const bool wrapper=!std::strcmp(value,".?AV?$_Func_impl_no_alloc@V<lambda_1>@?CO@"
+                                             "??setupActionChoice@WorldEvent@glaiel@@QEAAXXZ@X$$V@std@@");
+        if (wrapper && !callback) return "bad_event_handler";
+        if (!wrapper && callback!=expected) {
+            if (auto why=dialogue(value)) {
                 bool press=false;
                 if (!inspect::components::click_blocker(button,press))
                     waiting=waiting?"multiple_event_buttons":why;
@@ -92,6 +102,8 @@ const char* capture(Event& e) {
         if (!read(cb,8,screen) || !screen || !read(cb,16,option)) return "bad_event_capture";
         if (!event) {
             event=screen;
+            const void* parent=nullptr;
+            if (!read(event,kComp_Scene,parent) || parent!=scene) return "wrong_event_scene";
             if (!read(event,kEvt_OptBegin,begin) || !read(event,kEvt_OptEnd,end) || !begin ||
                 end<=begin || (end-begin)%kOptStride || (end-begin)/kOptStride>limit)
                 return "bad_event_options";
@@ -99,11 +111,16 @@ const char* capture(Event& e) {
         }
         if (event!=screen || option<begin || option>=end || (option-begin)%kOptStride)
             return "wrong_event_binding";
-        auto& b=e.buttons[(option-begin)/kOptStride];
+        const unsigned index=unsigned((option-begin)/kOptStride);
+        auto& b=e.buttons[index];
         if (b.self) return "duplicate_event_button";
         b.self=button;
-        b.handler=cb;
-        b.blocked=inspect::components::click_blocker(button,b.press);
+        b.binding={screen,reinterpret_cast<const void*>(option)};
+        b.blocked=inspect::components::click_blocker(button,b.binding.press);
+        if (wrapper) {
+            if (!text(cb,24,data.actions[index])) return "unreadable_event_action";
+            if (!std::strcmp(data.actions[index],"home")) b.blocked="early_return";
+        }
         ++found;
     }
     if (!event && waiting) return waiting;
@@ -124,10 +141,6 @@ const char* capture(Event& e) {
         }
         if (!identity) return "missing_event_subject";
     }
-    struct Offer {
-        uint64_t identity;
-        char name[128],stats[limit][64];
-    } data{};
     data.identity=identity;
     if (!text(event,kEvt_EventName,data.name) || !data.name[0]) return "missing_event_name";
     for (unsigned i=0;i<e.count;++i)
@@ -136,7 +149,8 @@ const char* capture(Event& e) {
     e.offer=savefile_hash(&data,sizeof(data));
     return nullptr;
 }
-const void* in_flight=nullptr;
+const EventClick* in_flight=nullptr;
+unsigned commits=0;
 bool accepted=false;
 uint64_t spent=0;
 } // namespace
@@ -162,20 +176,25 @@ const char* event_button(const Arguments& a,const void* button,EventClick& click
     if (spent==e.sequence) return "event_spent";
     const auto& b=e.buttons[a.cat];
     if (b.blocked) return b.blocked;
-    if (b.self==button) click={b.handler,b.press};
+    if (b.self==button) click=b.binding;
     return nullptr;
 }
 
 void event_accepted(const void* handler) noexcept {
-    if (in_flight && handler==in_flight) accepted=true;
+    if (!in_flight) return;
+    const void *screen=nullptr,*option=nullptr;
+    ++commits;
+    accepted=read(handler,8,screen) && read(handler,16,option) &&
+        screen==in_flight->screen && option==in_flight->option;
 }
 
 bool select_event(const EventClick& click,void* button,uint64_t sequence,void (*native)(void*,bool)) {
     spent=sequence;
     accepted=false;
-    in_flight=click.handler;
+    commits=0;
+    in_flight=&click;
     native(button,click.press);
     in_flight=nullptr;
-    return accepted;
+    return accepted && commits==1;
 }
 } // namespace mgmp::control

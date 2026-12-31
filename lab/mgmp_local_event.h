@@ -5,7 +5,7 @@ namespace mgmp::control {
 bool event_page(uint64_t run);
 nlohmann::json event_snapshot();
 struct EventClick {
-    const void* handler=nullptr;
+    const void *screen=nullptr,*option=nullptr;
     bool press=false;
 };
 const char* event_button(const Arguments&,const void* button,EventClick&);

@@ -207,7 +207,12 @@ def event(driver, probe, readings, key, node):
         time.sleep(.1)
     else:
         raise lab.Stop("no_shared_event_choice", "INCONCLUSIVE")
-    views, key, edges = stable_map(driver, entry)
+    try:
+        views, key, edges = stable_map(driver, entry)
+    except lab.Stop as exc:
+        if str(exc) == "route_map_unconfirmed":
+            packet["after_choice"] = event_states(probe)
+        raise
     packet["readings"] = views
     while not matching_logs(files, offsets, entry, decision):
         lab.check(time.monotonic() < until, "missing_event_receipt", "INCONCLUSIVE")
