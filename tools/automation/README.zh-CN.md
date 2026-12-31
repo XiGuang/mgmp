@@ -15,7 +15,19 @@ python -B tools/automation/local_menu.py $env:MEWGENICS_EXE --interactive
 
 每轮先备份战役，结束后检查两个档案是否都更新了日志并有独立的测试数据库。冒烟模式核对所有战役不变，交互模式允许两份专用测试档变化。备份和报告保存在 `build/test-results/local-menu-*/`。若关闭失败，检查窗口并手动退出。脚本不会强杀进程或恢复存档。不要提交副本、编号、日志或存档。
 
-实验参数 `--mod` 使用单独的 `build_local_menu` 诊断构建，要求 `MGMP_LOCAL_MENU_PROBE`、`MGMP_BUILD_TESTS`、`MGMP_LIVE_INSPECT` 开启且 `MGMP_LIVE_CONTROL` 关闭。该构建禁用选档和显示叠层，只检查主菜单与回环握手。本机安全软件已拦截实验加载器，待安全审查后再验证。不要关闭防护或添加排除项。原生测试通过不代表握手通过。
+**实机联机测试**　将 `MEWGENICS_EXE` 指向上述旧客户端。使用独立的只读诊断构建，禁用选档和游戏叠层。原版目录和模组副本分别校验，若安全软件阻止加载，应保留诊断信息并停止这轮测试。
+
+```powershell
+cmake -S . -B build_local_menu -A x64 -DMGMP_BUILD_TESTS=ON -DMGMP_LIVE_INSPECT=ON -DMGMP_LIVE_CONTROL=OFF -DMGMP_LOCAL_MENU_PROBE=ON
+cmake --build build_local_menu --config Release --target mgmp mgmp_ctl mgmp_loader
+python -B tools/automation/local_menu.py $env:MEWGENICS_EXE --mod
+```
+
+两端到达可操作的主菜单后，查看本轮 `report.json` 中的 `checks` 和 `menu_watch`。
+
+- `same_loopback_session` 表示两端角色正确，均已连接且会话编号相同。脚本还会检查房主仅监听 127.0.0.1。
+- `stable_menu_session` 要求 11 轮采样期间会话编号不变、两端均在主菜单且帧时间戳递增。首尾两次 TCP 表快照必须显示同一对游戏进程使用相同的回环端口互连。`background_samples` 只统计读取前后均确认处于后台的次数。
+- `guest_exited` 和 `host_observed_disconnect` 分别表示客机已退出，房主在后续主菜单帧报告离线。最后关闭房主，核对所有战役和两份档案的写入位置。仅当整轮 `status` 为 `PASS` 才算通过。此流程不覆盖进家、战斗或结算。
 
 单独验证启动配置与 TCP 握手可运行下列回归。它创建两个独立的测试进程，用同一个配置生成函数指定两端角色。只接受回环监听、双方 Ready、相同非零会话编号及正常关闭。游戏场景、资源索引及存档使用测试数据。
 
