@@ -35,7 +35,7 @@ Shared-run co-op multiplayer for Mewgenics (2–4 players, direct-IP TCP, inject
 
 ## Quality checks and maintenance
 
-- For P57 test work, branch from the latest `origin/test/p57-live-inspect`, push only the task branch and open a PR targeting `test/p57-live-inspect`. Wait for `Windows x64 Release` to pass. See [TESTING.zh-CN.md](TESTING.zh-CN.md) for existing local work.
+- For P57 test work, branch from the latest `origin/test/p57-live-inspect`, push only the task branch and target `test/p57-live-inspect` in the PR. Same-repository PRs merge automatically after `Windows x64 Release` passes. Use a draft to hold for review. Verify the merge before reporting completion. See [TESTING.zh-CN.md](TESTING.zh-CN.md) for existing local work.
 - Run `python -B tools/quality.py` for working changes. Add `--base <ref>` to include commits since the merge base. Checks cover tracked and non-ignored untracked files.
 - Run `python -B tools/quality.py --release` before integration. It builds x64 in `build_quality/`, checks DLL and loader dependencies for lab sources and flags, and requires every named core test to run and pass. Use `--full` for all registered Release tests. Report skips and live coverage separately.
 - Run `python -B tools/quality.py --lab` for paired diagnostics and station changes. It builds separately in `build_quality_lab/` and runs the offline fixtures. Never distribute that DLL as a regular release.
