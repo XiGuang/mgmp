@@ -49,6 +49,69 @@ class LocalMenuTests(unittest.TestCase):
             self.probe.prepare()
         self.run_script.assert_not_called()
 
+    def test_skip_binding_preserves_other_controls(self):
+        prior = (b"other 1\r\nzcontrolbinding_skip_0_type 5\r\n"
+                 b"zcontrolbinding_skip_numbindings 1\r\nvolume 5\r\n")
+        edited = local_menu.skip_binding(prior)
+        self.assertIn(b"zcontrolbinding_skip_1_buttonid 64", edited)
+        self.assertIn(b"zcontrolbinding_skip_numbindings 2", edited)
+        self.assertIn(b"zcontrolbinding_skip_0_type 5", edited)
+        self.assertTrue(edited.endswith(b"volume 5\r\n"))
+        self.assertIn(b"zcontrolbinding_skip_numbindings 1", local_menu.skip_binding(b"other 1"))
+        self.assertIsNone(local_menu.skip_binding(prior + b"zcontrolbinding_pause_0_buttonid 64\n"))
+        self.assertIsNone(local_menu.skip_binding(b"zcontrolbinding_skip_numbindings 3\n"))
+        with self.assertRaisesRegex(lab.Stop, "unexpected_skip_bindings"):
+            local_menu.skip_binding(prior + prior)
+
+    def test_skip_only_active_startup_cutscene_and_release_once(self):
+        film = dict(name="Cutscene", suspended=False, controllable=True)
+        intro = dict(pid=11, role="host", switching=False, scene="PauseMenu",
+                     scenes=[film, dict(name="PauseMenu", suspended=False)])
+        menu = dict(intro, scene="MainMenu", scene_controllable=True, scenes=[])
+        info = {}
+        with patch.object(local_menu, "game_window", return_value=42), \
+                patch.object(local_menu, "skip_key", return_value=True) as key:
+            hold = local_menu.IntroHold("host", info, True)
+            for state in (dict(intro, role="guest"), dict(intro, switching=True),
+                          dict(intro, scenes=[dict(film, suspended=True)]),
+                          dict(intro, scenes=[film, dict(name="House", suspended=False)])):
+                hold.observe(state)
+            local_menu.IntroHold("host", {}, False).observe(intro)
+            key.assert_not_called()
+            hold.observe(intro)
+            hold.observe(intro)
+            key.assert_called_once_with(42, 11, True)
+            hold.observe(menu)
+            hold.observe(intro)
+            hold.release()
+            self.assertEqual(key.call_count, 2)
+            key.assert_called_with(42, 11, False)
+        self.assertEqual(info["hold"], "released")
+        self.assertIn("menu_ms", info)
+
+    def test_skip_releases_after_deadline_even_if_film_continues(self):
+        state = dict(pid=12, role="guest", switching=False, scene="Cutscene",
+                     scenes=[dict(name="Cutscene", suspended=False, controllable=True)])
+        with patch.object(local_menu, "game_window", return_value=77), \
+                patch.object(local_menu, "skip_key", return_value=True) as key, \
+                patch.object(time, "monotonic", side_effect=[0, 1, 5, 5, 6]):
+            hold = local_menu.IntroHold("guest", {}, True)
+            for _ in range(3):
+                hold.observe(state)
+            self.assertEqual(key.call_count, 2)
+            key.assert_called_with(77, 12, False)
+
+    def test_private_settings_restored_after_probe_failure(self):
+        probe = local_menu.LocalHome(self.game, self.root)
+        path = self.root / "settings.txt"
+        path.write_bytes(b"temporary")
+        probe.settings[path] = b"before"
+        with patch.object(local_menu.LocalPair, "cleanup", side_effect=lab.Stop("failed_check")), \
+                self.assertRaisesRegex(lab.Stop, "failed_check"):
+            probe.cleanup()
+        self.assertEqual(path.read_bytes(), b"before")
+        self.assertIn("intro_settings_restored", probe.report["checks"])
+
     def test_no_campaign_and_no_mod_are_distinct_from_handshake(self):
         with patch.object(local_menu, "GAME_SHA", lab.sha(self.game).hex()):
             self.run_script.side_effect = self.simulate_windows

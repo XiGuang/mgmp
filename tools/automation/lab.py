@@ -486,7 +486,7 @@ class Lab:
               "deployment_changed")
         self.launch_verified(role, explicit)
 
-    def launch_verified(self, role, explicit):
+    def launch_verified(self, role, explicit, on_startup=None):
         folder = self.root / role
         # The documented explicit-path launch still runs the original Steam
         # initialization. A Steam relaunch must create a new process.
@@ -521,6 +521,8 @@ class Lab:
                     raise
                 time.sleep(.25)
                 continue
+            if on_startup:
+                on_startup(s)
             if startup(history, s) and s["role"] == ("solo" if role in self.keys else role):
                 check(len(list(folder.glob("mgmp_trace_*.log"))) == 1, "missing_trace")
                 self.mark(role + "_menu_and_trace")

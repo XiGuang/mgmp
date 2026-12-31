@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import socket
 import sqlite3
@@ -24,6 +25,91 @@ def verify_game(game):
               and lab.sha(game).hex() == GAME_SHA, "wrong_local_game_build")
     lab.check(all((game.parent / name).is_file() for name in ("resources.gpak", "steam_api64.dll")),
               "incomplete_game_directory")
+
+
+def game_window(pid):
+    import ctypes
+    user = ctypes.windll.user32
+    user.FindWindowExW.restype = ctypes.c_void_p
+    hwnd = None
+    while True:
+        hwnd = user.FindWindowExW(None, ctypes.c_void_p(hwnd), None, "Mewgenics!")
+        if not hwnd:
+            return None
+        owner = ctypes.c_ulong()
+        user.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(owner))
+        if owner.value == pid:
+            return hwnd
+
+
+def skip_binding(original):
+    # Add F7 (SDL scancode 64) to the skip action in this test profile only.
+    key = rb"(?m)^zcontrolbinding_skip_numbindings ([0-9]+)\r?$"
+    counts = re.findall(key, original)
+    if not counts and b"zcontrolbinding_skip_" not in original:
+        original += b"\nzcontrolbinding_skip_numbindings 0\n"
+        counts = [b"0"]
+    lab.check(len(counts) == 1, "unexpected_skip_bindings")
+    index = int(counts[0])
+    if index >= 3 or re.search(rb"(?m)^zcontrolbinding_\w+_buttonid 64\r?$", original):
+        return None  # Respect a full binding list or another use of F7.
+    prefix = b"zcontrolbinding_skip_%d_" % index
+    lab.check(prefix not in original, "unexpected_skip_bindings")
+    binding = (prefix + b"buttonid 64\n" + prefix + b"direction 0\n" + prefix + b"type 1\n"
+               + b"zcontrolbinding_skip_numbindings %d" % (index + 1))
+    return re.sub(key, binding, original)
+
+
+def skip_key(hwnd, pid, down):
+    """Post F7 only to the game window associated with the live observer."""
+    import ctypes
+    user = ctypes.windll.user32
+    owner = ctypes.c_ulong()
+    user.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(owner))
+    if owner.value != pid or (down and user.GetAsyncKeyState(0x76) & 0x8000):
+        return False
+    return bool(user.PostMessageW(ctypes.c_void_p(hwnd), 0x100 if down else 0x101, 0x76,
+                                  ctypes.c_ssize_t(0x00410001 if down else 0xc0410001)))
+
+
+class IntroHold:
+    def __init__(self, role, report, enabled):
+        self.role = role
+        self.report = report
+        self.report["hold"] = "waiting" if enabled else "disabled"
+        self.hwnd = None
+        self.started = time.monotonic()
+
+    def observe(self, state):
+        now = time.monotonic()
+        # PauseMenu is also active during the film and wins the observer's
+        # display label. Require the actual cutscene row, not that label.
+        active = {s["name"] for s in state["scenes"] if s["suspended"] is False}
+        intro = (state["role"] == self.role and not state["switching"]
+                 and state["scene"] in ("Cutscene", "PauseMenu")
+                 and any(s["name"] == "Cutscene" and s["suspended"] is False
+                         and s.get("controllable") is True for s in state["scenes"])
+                 and active <= {"Cutscene", "PauseMenu", "Shared", "ToolTip", "Transition",
+                                "PostProcess", "DebugOverlay"})
+        if self.hwnd:
+            if not intro or now - self.pressed >= 4:
+                self.release()
+        elif intro and self.report["hold"] == "waiting":
+            self.pid = state["pid"]
+            window = game_window(self.pid)
+            if window and skip_key(window, self.pid, True):
+                self.hwnd = window
+                self.pressed = now
+                self.report["hold"] = "pressed"
+        if state["scene"] == "MainMenu" and state.get("scene_controllable"):
+            self.report["menu_ms"] = int((now - self.started) * 1000)
+
+    def release(self):
+        if self.hwnd:
+            window, self.hwnd = self.hwnd, None
+            self.report["hold_ms"] = int((time.monotonic() - self.pressed) * 1000)
+            lab.check(skip_key(window, self.pid, False), self.role + "_release_failed", "FAIL")
+            self.report["hold"] = "released"
 
 
 class LocalPair(lab.Lab):
@@ -104,6 +190,21 @@ class NativePair(LocalPair):
 
 class LocalMenu(LocalPair):
     marker = b"LOCAL MENU PROBE:"
+    skip_intro = True
+
+    def __init__(self, game, build):
+        super().__init__(game, build)
+        self.settings = {}
+
+    def cleanup(self):
+        try:
+            super().cleanup()
+        finally:
+            if self.settings and not lab.processes():
+                for path, original in self.settings.items():
+                    local_profiles.private(path).write_bytes(original)
+                    lab.check(path.read_bytes() == original, "settings_restore_failed", "FAIL")
+                self.mark("intro_settings_restored")
 
     def peer_port(self):
         """Verify both endpoints in one TCP table snapshot, without logging other sockets."""
@@ -206,7 +307,24 @@ class LocalMenu(LocalPair):
         lab.check(all(lab.sha(folder / name) == lab.sha(self.bin / name) for name in FILES)
                   and json.loads((folder / "mgmp.json").read_bytes()) == self.profile(role)
                   and not (folder / "mgmp-lab").exists(), "deployment_changed")
-        self.launch_verified(role, explicit=True)
+        report = self.report.setdefault("intro", {}).setdefault(role, {})
+        enabled = self.skip_intro
+        if enabled:
+            settings = local_profiles.private(self.accounts[role] / "settings.txt")
+            original = settings.read_bytes()
+            patched = skip_binding(original)
+            if patched is None:
+                enabled = False
+                report["binding_conflict"] = True
+            else:
+                (folder / "settings-before.txt").write_bytes(original)
+                self.settings[settings] = original
+                settings.write_bytes(patched)
+        hold = IntroHold(role, report, enabled)
+        try:
+            self.launch_verified(role, explicit=True, on_startup=hold.observe)
+        finally:
+            hold.release()
         if role == "host":
             lab.loopback_listener(self.clients[role]["pid"], self.port)
             self.mark("loopback_only_listener")
@@ -326,13 +444,19 @@ def main():
     mode.add_argument("--home", action="store_true", help="Open two distinct backed-up homes in lab mirrors")
     mode.add_argument("--interactive", action="store_true", help="Wait for both native test games to exit")
     parser.add_argument("--build", type=Path)
+    parser.add_argument("--skip-intro", action=argparse.BooleanOptionalAction,
+                        help="Hold to skip the opening with --mod or --home (default on)")
     args = parser.parse_args()
+    if args.skip_intro is not None and not (args.mod or args.home):
+        parser.error("--skip-intro requires --mod or --home")
     game = args.game / "Mewgenics.exe" if args.game.is_dir() else args.game
     build = args.build or lab.ROOT / ("build_local_home" if args.home else "build_local_menu")
     if args.home:
         probe = LocalHome(game, build)
     else:
         probe = LocalMenu(game, build) if args.mod else NativePair(game, build, args.interactive)
+    if args.skip_intro is not None:
+        probe.skip_intro = args.skip_intro
     result = probe.execute()
     print(json.dumps(result))
     return 0 if result["status"] == "PASS" else 1
