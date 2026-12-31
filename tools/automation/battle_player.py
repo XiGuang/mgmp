@@ -205,6 +205,11 @@ def encounter(driver, interrupted=lambda: False):
     """One autonomous first combat with the same seed and spell windows as LAB-020."""
     check(driver.entry and not driver.policy and not driver.battle_returns, 'first_encounter_required',
           'INCONCLUSIVE')
+    return play_node(driver, interrupted)
+
+
+def play_node(driver, interrupted=lambda: False):
+    """Reuse the same bounded schedule for a newly confirmed combat node."""
     for limit, spells in ENCOUNTER_STAGES:
         result = run(driver, limit, seed=ENCOUNTER_SEED, spells=spells, interrupted=interrupted, levelups=True)
         if (result.get('returned') or result.get('status') != 'INCONCLUSIVE'

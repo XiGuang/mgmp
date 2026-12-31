@@ -325,7 +325,7 @@ def replay_map(summary):
     binding = packet['binding']
     local = binding['mode'] == 'real_pair'
     if local:
-        measured(summary.get('scenario') == 'encounter' and summary.get('game_build') == 'legacy-c3a41e'
+        measured(summary.get('scenario') in ('encounter', 'run') and summary.get('game_build') == 'legacy-c3a41e'
                  and summary.get('commit') == binding['kit_commit'] and binding['generation'] == 1
                  and all(k in summary['checks'] for k in ('loopback_endpoints_verified',
                          'both_live_homes', 'four_paired_identities', 'joint_map_verified', 'closed',

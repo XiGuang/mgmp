@@ -90,6 +90,23 @@ class StrictTrace(unittest.TestCase):
                 self.assertEqual((first['turn'], first['fields']), (0, [field]))
                 self.assert_issue(compare(host, self.g, expected_encounter=evidence), 'turn_hash')
 
+    def test_bind_each_battle_to_its_own_inputs_and_turns(self):
+        logs = trace(True, 2), trace(False, 2)
+        expected = [(0, 'host', 0, 'attack', 0, [2, 2]), (1, 'guest', 1, 'endturn', 0, None)]
+        sample = dict(rng='0000000000000abc', state='0000000000000cde', queue=0)
+        first, last = [(f'{i:016x}', expected, {0: sample}) for i in (10, 11)]
+        self.assertEqual(compare(*logs, expected_encounter=[first, last])['status'], 'PASS')
+        for bad in ([first], [last, first], [first, first], []):
+            self.assert_issue(compare(*logs, expected_encounter=bad), 'unbound_battle', 'INCONCLUSIVE')
+        self.assert_issue(compare(*logs, expected_encounter=[first, (last[0], expected[:-1], last[2])]),
+                          'unbound_inputs', 'INCONCLUSIVE')
+        for idx in (0, 1):
+            rows = [first, last]
+            rows[idx] = rows[idx][:2] + ({0: dict(sample, queue=2)},)
+            mismatch = compare(*logs, expected_encounter=rows)
+            self.assert_issue(mismatch, 'archive_turn_hash')
+            self.assertEqual(mismatch['first_divergence']['battle'], idx+1)
+
     def test_differing_components_and_preceding_action(self):
         for key, old, new in (("state", "0cde", "0cdf"), ("queue", "queue=0", "queue=1"),
                               ("rng", "0abc", "0abd"), ("live", "chars=3", "chars=4"),

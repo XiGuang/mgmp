@@ -43,6 +43,8 @@ def preflight(probe, issues):
             issues.append("legacy_addresses")
         if b"legacy upgrades: available" not in result.stdout:
             issues.append("legacy_upgrade_sites")
+        if probe.goal == "run" and b"legacy events: available" not in result.stdout:
+            issues.append("legacy_event_sites")
     except (OSError, subprocess.SubprocessError):
         issues.append("legacy_resolver_unavailable")
     if len(set(probe.keys.values())) != 2:
@@ -58,6 +60,9 @@ def preflight(probe, issues):
                 "mgmp.dll": ("LOCAL CONTROL PROBE:", "local_levels", "open_pause", "level_choice_observed",
                              "node_entry_observed", "skill_preview_observed", "ability_applied",
                              "end_turn_observed", "suspend_proposed", "suspend_committed", "pause_peer_unavailable")}
+    if probe.goal == "run":
+        required["mgmp_ctl.exe"] += ("event select",)
+        required["mgmp.dll"] += ("local_events", "event_choice_observed")
     for side in duo.SIDES:
         folder = probe.root / side
         if side in probe.accounts:
@@ -149,9 +154,9 @@ class LocalEndpoint:
 def run(probe):
     report = probe.report
     report.update(choice=duo.scenario(duo.DEFAULT), uncovered=["battle", "settlement", "equipment"])
-    combat = probe.goal == "encounter"
+    combat = probe.goal in ("encounter", "run")
     if combat:
-        report.update(scenario="encounter", generation=1, kit_commit=report["commit"], two_raw_logs="NOT_RUN")
+        report.update(scenario=probe.goal, generation=1, kit_commit=report["commit"], two_raw_logs="NOT_RUN")
 
     faults = []
 
@@ -193,6 +198,12 @@ def run(probe):
             lab.check(driver.joint_key and driver.map_summary, "joint_map_unconfirmed", "INCONCLUSIVE")
             if combat:
                 result = battle_player.encounter(driver)
+                if probe.goal == "run":
+                    if __package__:
+                        from . import local_journey
+                    else:
+                        import local_journey
+                    return local_journey.continue_route(driver, probe, result)
                 lab.check(result.get("status") == "PASS" and result.get("returned") is True
                           and result.get("reason") == "common_map_return",
                           result.get("reason", "incomplete_encounter"),

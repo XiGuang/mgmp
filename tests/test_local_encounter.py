@@ -1,5 +1,6 @@
 """Two local TCP game fixtures, two real batch controllers, no station or game."""
 import json
+import copy
 from pathlib import Path
 import secrets
 import shutil
@@ -11,6 +12,7 @@ from unittest.mock import patch
 import test_ctl_live as live
 import test_pair_station as station
 from automation import duo, lab, local_adventure, local_menu, paired, policy_replay
+from automation import local_journey
 
 if __name__ == '__main__':
     live.CLI, live.SERVER = (Path(sys.argv.pop(1)).resolve() for _ in range(2))
@@ -42,6 +44,54 @@ class LocalEncounter(unittest.TestCase):
 
     def test_suspend_on_first_stable_map(self):
         self.exercise('map')
+
+    def test_local_event_after_upgrades(self):
+        self.exercise('run')
+
+    def event_transition(self, probe, peers, logs, dispatch):
+        def append(side, msg, tag='RESUME'):
+            with logs[side].open('ab') as stream:
+                stream.write(f'000033 0000 {tag} {msg}\n'.encode('ascii'))
+
+        def send(side, command, **args):
+            if command == 'event select':
+                self.assertEqual(side, 'guest')
+                params = args['selection']
+                self.assertEqual((params['node'], params['index'], params['count']), (2, 0, 2))
+
+                def refuse(role, choice, reason):
+                    seq = probe.sequences[role] = probe.sequences.get(role, 0)+1
+                    r = lab.control(*probe.controller(role), probe.keys[role], seq, command, selection=choice)
+                    self.assertEqual((r['result'], r['dispatched'], r['reason']), ('refused', False, reason))
+
+                refuse('host', params, 'not_event_owner')
+                refuse('guest', dict(params, sequence=params['sequence']+1), 'event_offer_changed')
+                refuse('guest', dict(params, offer='ffffffffffffffff'), 'event_offer_changed')
+            result = dispatch(side, command, **args)
+            if command == 'map select':
+                self.assertEqual(side, 'host')
+                self.assertEqual(args['selection']['type'], 9)
+                for mode, reason in [('unbound', 'incomplete_event_bindings'), ('unknown', 'unknown_event_subject'),
+                                     ('duplicate', 'duplicate_event_button'), ('short', 'bad_event_options')]:
+                    self.drive(self.g, 'scene event-'+mode)
+                    self.assertEqual(probe.read('guest')['state']['event'], dict(observed=False, reason=reason))
+                self.drive(self.g, 'scene event-guest')
+                for s in peers:
+                    append(s, 'checkpoint confirmed gen=3 id=000000000000abcd target=1')
+                    append(s, 'entry verified gen=3 type=9 node=2 rng=000000000000abcd attempt=0')
+                    for point in ('node entry', 'the event screen'):
+                        append(s, 'node 0000000000001234 at '+point+' AGREES with peer '+str(int(s == 'host'))+
+                               ' (rng+history+cats+inventory)', 'NODEHASH')
+            if command == 'event select':
+                refuse('guest', params, 'event_spent')
+                for s, game in peers.items():
+                    self.drive(game, 'scene after-event')
+                    prefix = '-> event option' if s == 'guest' else "applied the host's event choice: option"
+                    append(s, prefix+" 0/2 ('a')", 'CHOICE')
+                    append(s, 'checkpoint confirmed gen=4 id=000000000000abce target=0')
+            return result
+
+        return send
 
     def exercise(self, goal):
         self.h, port = self.server('control-pair-local')
@@ -80,6 +130,8 @@ class LocalEncounter(unittest.TestCase):
 
         refused('host', int(probe.connected_run), 'precondition')
         probe.roster = probe.pack()
+        if goal == 'run':
+            probe.dispatch = self.event_transition(probe, peers, logs, probe.dispatch)
         original = paired.Driver.enter_battle
         send = local_adventure.LocalEndpoint.request
 
@@ -96,7 +148,14 @@ class LocalEncounter(unittest.TestCase):
         with patch.object(paired.Driver, 'enter_battle', enter), patch.object(
                 local_adventure.LocalEndpoint, 'request', request):
             result = local_adventure.run(probe)
-        if goal == 'encounter':
+        if goal == 'run':
+            self.assertEqual((result['status'], result['reason']), ('INCONCLUSIVE', 'unhandled_route_node'))
+            self.assertEqual(probe.report['joint_map']['at'], 2)
+            self.assertEqual(probe.report['checks'].count('joint_event_return'), 1)
+            self.assertEqual(len(probe.report['journey']), 2)
+            self.assertEqual(probe.report['confirmed_upgrades'], dict(host=1, guest=1))
+            self.assertEqual(probe.report['synchronized_battle_actions'], dict(host=1, guest=1))
+        elif goal == 'encounter':
             self.assertTrue(result['returned'])
             self.assertEqual(probe.report['synchronized_battle_actions'], dict(host=1, guest=1))
             self.assertEqual(probe.report['confirmed_upgrades'], dict(host=1, guest=1))
@@ -149,12 +208,46 @@ class LocalEncounter(unittest.TestCase):
             return
         for path in logs.values():
             with path.open('a', encoding='ascii') as outlog:
-                outlog.write('000050 0000 RESUME joint suspend ticket=1 gen=2\n'
+                gen = 4 if goal == 'run' else 2
+                outlog.write(f'000050 0000 RESUME joint suspend ticket=1 gen={gen}\n'
                              '000051 0000 RESUME returned to menu via native quit\n'
                              '000052 0000 LOCKSTEP done: 1 sent, 2 applied, 0 still pending, 0 desync(s)\n'
                              '000053 0000 LOCKSTEP 3 turn hash(es) compared and agreed\n')
         row = probe.report
         row['status'] = result['status']
+        if goal == 'run':
+            local_journey.verify_route(probe)
+            self.assertEqual(row['status'], 'INCONCLUSIVE')
+            self.assertEqual((row['two_raw_logs'], row['verified_route']['battles'],
+                              row['verified_route']['events'], row['verified_route']['verified_actions']),
+                             ('PASS', 1, 1, 2))
+            # A real double read can straddle a turn. It grants no action and
+            # cannot add an agreed turn to the two raw traces.
+            probe.report = transient = copy.deepcopy(row)
+            transient['battle_checks'].insert(0, dict(status='INCONCLUSIVE', reason='point_changed',
+                                                       scope='battle_input', compared_turns=0))
+            transient['journey'][0]['check_end'] += 1
+            local_journey.verify_route(probe)
+            self.assertEqual(transient['verified_route']['compared_turns'], 3)
+            transient['battle_checks'][0]['status'] = 'PASS'
+            with self.assertRaisesRegex(lab.Stop, 'mixed_battle_window'):
+                local_journey.verify_route(probe)
+            for fault in ('gap', 'stale', 'wrong_owner', 'missing_command', 'broken_receipt'):
+                probe.report = bad = copy.deepcopy(row)
+                if fault == 'gap':
+                    del bad['journey'][0]
+                elif fault == 'stale':
+                    offer = bad['journey'][1]['offers']
+                    offer[1] = offer[0]
+                elif fault == 'wrong_owner':
+                    bad['commands'][-1]['side'] = 'host'
+                elif fault == 'broken_receipt':
+                    bad['journey'][1]['ends']['guest'] -= 96
+                else:
+                    del bad['commands'][-1]
+                with self.subTest(fault=fault), self.assertRaises(lab.Stop):
+                    local_journey.verify_route(probe)
+            return
         local_adventure.verify_closed(probe)
         self.assertEqual((row['policy_audit']['verified_actions'], row['two_raw_logs']), (2, 'PASS'))
         self.assertEqual(row['verified_encounter']['compared_turns'], 3)
