@@ -22,6 +22,10 @@ using namespace mgmp::inspect;
 void scene(const char*,bool,bool);
 bool level_scene(const std::string&);
 void poll_level_fixture();
+#ifdef MGMP_LOCAL_HOME_PROBE
+void event_scene(const std::string&);
+void poll_event_fixture();
+#endif
 void adventure_layers(const char*,const std::string&);
 void map_tag(void*,bool);
 void skill_tag(void*,bool);
@@ -200,6 +204,9 @@ struct Route {
             for (unsigned j=0;j<4;++j) nodes[i].put(kNode_Seed+j*8,uint64_t(11+i*4+j));
         }
         marker.put(kMarker_AtNode,pointers[0]);
+#ifdef MGMP_LOCAL_HOME_PROBE
+        nodes[2].put(kNode_Type,9u);
+#endif
         marker.put(kMarker_Selected,pointers[1]);
         tick=true;
     }
@@ -225,10 +232,14 @@ struct Route {
         nodes[1].put(kNode_InCount,1u);
         nodes[1].put(kNode_Complete,uint8_t(name=="path-complete"));
         nodes[1].put(kNode_Blocked,uint8_t(name=="path-locked"));
-        nodes[1].put(kNode_Button,button.data);
-        nodes[1].put(kNode_Graphics,graphic.data);
+        bind_button(1,name);
+        if (name=="path-move") marker.put(kMarker_NextNode,pointers[1]);
+    }
+    void bind_button(unsigned index,const std::string& name) {
+        nodes[index].put(kNode_Button,button.data);
+        nodes[index].put(kNode_Graphics,graphic.data);
         map_tag(handler.data,name!="path-tag");
-        handler.put(8,pointers[name=="path-owner"?2:1]);
+        handler.put(8,pointers[name=="path-owner"?2:index]);
         button.put(kBtn_ClickHandler,handler.data);
         button.put(kBtn_Clip,name=="path-clip"?button.data:graphic.data);
         button.put(kComp_Enabled,uint8_t(1));
@@ -236,7 +247,6 @@ struct Route {
         button.put(kComp_Destroyed,uint8_t(name=="path-dead"));
         button.put(kBtn_State,name=="path-disabled"?4:0);
         button.put(89,uint8_t(name=="path-press"));
-        if (name=="path-move") marker.put(kMarker_NextNode,pointers[1]);
     }
 };
 Route route;
@@ -345,6 +355,9 @@ void apply_end(bool remote) {
 
 void poll_battle_fixture() {
     poll_level_fixture();
+#ifdef MGMP_LOCAL_HOME_PROBE
+    poll_event_fixture();
+#endif
     if (route.tick) {
 #ifdef MGMP_LOCAL_HOME_PROBE
         if (leave_scene_attached("Map")) follow_map_update(route.screen.data);
@@ -405,6 +418,24 @@ void poll_battle_fixture() {
 
 bool battle_scene(const std::string& name) {
     auto& f=board;
+#ifdef MGMP_LOCAL_HOME_PROBE
+    if (name.rfind("event-",0)==0) {
+        if (route.tick) map_updated(route.screen.data,route.pointers[2]);
+        route.tick=false;
+        event_scene(name.substr(6));
+        return true;
+    }
+    if (name=="after-event") {
+        event_scene("");
+        route.start();
+        route.marker.put(kMarker_AtNode,route.pointers[2]);
+        route.marker.put(kMarker_Selected,static_cast<void*>(nullptr));
+        route.nodes[2].put(kNode_Map,route.screen.data);
+        route.nodes[2].put(kNode_Complete,uint8_t(1));
+        scene("Map",false,false);
+        return true;
+    }
+#endif
     if (level_scene(name)) {f.poll=route.tick=false;return true;}
     if (name.rfind("layers-",0)==0) {
         adventure_layers(route.tick?"Map":"Battle",name.substr(7));
@@ -439,6 +470,15 @@ bool battle_scene(const std::string& name) {
         route.nodes[1].put(kNode_OutData,route.pointers+2);
         route.nodes[1].put(kNode_OutCount,1u);
         route.other(1);
+#ifdef MGMP_LOCAL_HOME_PROBE
+        route.bound=true;
+        route.bind_button(2,"event");
+        prep_click_in_fixture=[](void* b,bool press) {
+            if (route.clicked || b!=route.button.data || press) std::abort();
+            route.clicked=true;
+            battle_scene("event-guest");
+        };
+#endif
         scene("Map",false,false);
         return true;
     }

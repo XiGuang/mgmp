@@ -651,7 +651,11 @@ void __fastcall h_MapUpdate(void* self) {
 // made on a screen the host owns must not happen at all.
 
 void __fastcall h_EventChoice(void* cap) {
-    if (choice_on_event_commit(cap)) o_EventChoice(cap);
+    if (!choice_on_event_commit(cap)) return;
+    o_EventChoice(cap);
+#if defined(MGMP_LOCAL_HOME_PROBE) && defined(MGMP_LIVE_CONTROL)
+    control::event_accepted(cap);
+#endif
 }
 
 void __fastcall h_EventUpdate(void* self) {

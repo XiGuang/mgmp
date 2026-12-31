@@ -2,6 +2,12 @@
 #include <cstdint>
 
 namespace mgmp::inspect {
+inline bool selectable_node(uint32_t type) {
+#ifdef MGMP_LOCAL_HOME_PROBE
+    if (type==9) return true; // WorldEvent, private two-owner control only
+#endif
+    return type>=5 && type<=8;
+}
 // No native pointers in the published plan. The only borrowed object a
 // controller can act on is its current Button::update argument.
 struct MapChoice {
