@@ -293,6 +293,38 @@ def local_targets(poll, skill):
     return t
 
 
+def confirmed_options(poll, skill):
+    """Candidates which also fit the command grammar and have a ready button."""
+    data = local_targets(poll, skill)
+    if not data or not valid_skill(skill):
+        return []
+    buttons = poll['buttons']
+    seen = []
+    for b in buttons:
+        if (type(b) is not dict or set(b) != {'skill', 'ready', 'reason'}
+                or not valid_skill(b['skill']) or not slot_known(poll, b['skill']) or b['skill'] in seen
+                or b['ready'] is not (b['reason'] == 'available')):
+            return []
+        seen.append(b['skill'])
+    if dict(skill=skill, ready=True, reason='available') not in buttons:
+        return []
+    return [dict(mode=data['mode'], x=x, y=y) for x, y in data['values']
+            if data['mode'] or max(x, y) <= 255]
+
+
+def applied_point(data, goal, player):
+    """Check what the native game applied. A tile's facing comes from the controller."""
+    if (type(player) is not dict or player.get('kind') != 'ability' or not valid_skill(player.get('skill'))
+            or player['skill'] != data['skill'] or not vector(player.get('target'))
+            or not vector(player.get('direction'))):
+        return False
+    point = [goal['x'], goal['y']]
+    if data['mode'] != goal['mode'] or point not in data['values']:
+        return False
+    return ((player['target'] == data['origin'] and player['direction'] == point) if data['mode']
+            else player['target'] == point and all(-1 <= x <= 1 for x in player['direction']))
+
+
 def selection_request(states, skill):
     if not valid_skill(skill) or skill not in selection_options(states):
         return None

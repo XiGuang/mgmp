@@ -3,6 +3,7 @@
 // opaque equality keys inside the process, never part of a JSON response.
 #include <cstdint>
 #include "mgmp_ability.h"
+#include "mgmp_inspect_targets.h"
 
 namespace mgmp::inspect {
 constexpr unsigned roster_limit=254;
@@ -55,8 +56,18 @@ struct BattleInput {
     uint32_t player_sequence=0,player_turn=0,player_actor=0;
     uint64_t player_request=0;
     bool player_ended=false;
+    AbilitySlot player_skill{};
+    TargetPoint player_target{},player_direction{};
     Control player_owner=Control::Unknown;
     Link link{};
 };
+void begin_target_update(const void* brain) noexcept;
+struct Aim {
+    TargetPoint origin{},cursor{},target{},direction{};
+};
+// The observer returns copied values only. At the input edge require
+// both a live matching brain and this exact update's native range.
+bool battle_aim(uint64_t request,AbilitySlot skill,uint32_t mode,TargetPoint point,
+                Aim& out,const void* brain=nullptr,bool edge=false) noexcept;
 BattleInput battle_input(const EndButton* current=nullptr,AbilitySlot desired={}) noexcept;
 } // namespace mgmp::inspect

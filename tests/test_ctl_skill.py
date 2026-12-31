@@ -53,6 +53,63 @@ class Skills(unittest.TestCase):
                                               **retry)['reason'], 'battle_input_spent')
                 n += 2
 
+    def test_confirm_is_one_shot_after_acknowledged_preview_with_exact_receipt(self):
+        p = self.map_fixture()
+        for n, (case, kind, index, mode, pt) in enumerate((
+                ('commit', 'move', 0, 0, [3, 5]), ('commit', 'move', 0, 0, [0, 0]),
+                ('commit', 'attack', 0, 1, [-1, 0]), ('commit-inverted', 'attack', 0, 1, [1, 0]),
+                ('commit', 'spell', 1, 2, [1, -1])), 4):
+            with self.subTest(kind=kind, point=pt):
+                args = self.start(p, case, kind, index)
+                self.control(p, n*3, 'battle select', **args)
+                point = dict(args, mode=mode, x=pt[0], y=pt[1])
+                r = self.control(p, n*3+1, 'battle confirm', **point)
+                self.assertTrue(r['dispatched'])
+                self.assertEqual(r['reason'], 'ability_applied')
+                self.assertTrue(self.control(p, n*3+1, 'battle confirm', **point)['replayed'])
+                self.assertFalse(self.control(p, n*3+2, 'battle confirm', 'refused', **point)['dispatched'])
+                after = self.query(p, 'snapshot')['state']['battle']
+                self.assertEqual(after['native_applies'], 1)
+                self.assertEqual(after['last_player'], dict(kind='ability', skill=dict(kind=kind, index=index),
+                    request=args['request'], turn=0, actor=0, owner='solo', native_index=1,
+                    target=[3, 4] if mode else pt, direction=pt if mode else [0, 1]))
+
+    def test_confirm_refuses_unbound_and_changed_targets_and_never_reissues(self):
+        p = self.map_fixture()
+        args = self.start(p, 'list-dir')
+        r = self.control(p, 11, 'battle confirm', 'refused', **args, mode=1, x=1, y=0)
+        self.assertFalse(r['dispatched'])
+        self.assertEqual(r['reason'], 'battle_input_spent')
+        for i, (case, expected, why) in enumerate((
+                ('aim', 'refused', 'target_unavailable'), ('range', 'refused', 'target_unavailable'),
+                ('input', 'failed', 'concurrent_input'), ('ignore', 'timeout', 'deadline'),
+                ('tile', 'failed', 'battle_receipt_changed'), ('slot', 'failed', 'battle_receipt_changed'),
+                ('direction', 'failed', 'battle_receipt_changed')), 4):
+            with self.subTest(case=case):
+                args = self.start(p, 'commit-'+case)
+                self.control(p, 3*i, 'battle select', **args)
+                point = dict(args, mode=1, x=1, y=0)
+                r = self.control(p, 3*i+1, 'battle confirm', expected, timeout_ms=600, **point)
+                self.assertEqual(r['reason'], why)
+                self.assertIs(r['dispatched'], case not in ('input', 'aim', 'range'))
+                if r['dispatched']:
+                    self.assertFalse(self.control(p, 3*i+2, 'battle confirm', 'refused', **point)['dispatched'])
+
+    def test_confirm_rejects_malformed_and_wrong_input(self):
+        p = self.map_fixture()
+        args = self.start(p, 'commit')
+        self.control(p, 11, 'battle select', **args)
+        point = dict(args, mode=1, x=-1, y=0)
+        for n, diff in enumerate((dict(mode=True), dict(mode=3), dict(mode=-1), dict(mode=0),
+                                  dict(x=None), dict(point=[0]), dict(x=0, y=0), dict(x=2),
+                                  dict(y=False), dict(point=[-1, 0, 1]), dict(x=2**64-1),
+                                  dict(y=1), dict(x=1.0), dict(mode=0, x=256),
+                                  dict(target=[3, 4]), dict(direction=[1, 0]), dict(actor=1),
+                                  dict(request=args['request']+1), dict(turn=1), dict(skill='move')), 12):
+            r = self.control(p, n, 'battle confirm', 'refused', **dict(point, **diff))
+            self.assertFalse(r.get('dispatched', False), diff)
+        self.assertEqual(self.query(p, 'snapshot')['state']['battle']['native_applies'], 0)
+
     def test_fails_closed_on_unavailable_or_changed_bindings(self):
         p = self.map_fixture()
         for n, mode in enumerate(('disabled', 'instant', 'cooldown', 'existing', 'rebound', 'pending',
@@ -75,6 +132,28 @@ class Skills(unittest.TestCase):
             self.assertEqual(r['reason'], 'deadline' if mode == 'ignore' else 'skill_preview_changed')
             reply = self.control(p, 2*n+1, 'battle select', 'refused', **args)
             self.assertFalse(reply['dispatched'])
+
+    def test_loopback_confirm_requires_local_grant_and_pairs_exact_attacker_receipts(self):
+        h, g = self.connected_adventure()
+        for i, (side, owner, peer) in enumerate((('host', h, g), ('guest', g, h)), 4):
+            orders = {}
+            for game in (h, g):
+                self.drive(game, 'scene skills-commit-'+side)
+                b = self.query(game, 'battle status')['state']['battle']
+                orders[game] = dict(battle_id=b['battle_id'], request=b['input']['request'], actor=0, turn=0,
+                                    applied=0, skill='attack', index=0, mode=1, x=-1, y=0)
+            args = orders[owner]
+            self.control(owner, 3*i, 'battle select', **{k: v for k, v in args.items() if k not in ('mode', 'x', 'y')})
+            self.assertFalse(self.control(peer, 3*i, 'battle confirm', 'refused', **orders[peer])['dispatched'])
+            self.assertTrue(self.control(owner, 3*i+1, 'battle confirm', **args)['dispatched'])
+            self.drive(peer, 'scene played-attack')
+            for game in (h, g):
+                after = self.query(game, 'battle status')['state']['battle']
+                self.assertEqual(after['actions']['applied'], 1)
+                self.assertEqual(after['actions']['sent'], int(game == owner))
+                self.assertEqual(after['last_player'], dict(kind='ability', owner=side, applied=1, turn=0,
+                    request=orders[game]['request'], actor=0, target=[3, 4], direction=[-1, 0],
+                    skill=dict(kind='attack', index=0)))
 
     def test_loopback_selection_is_local_to_the_owner_and_does_not_send_an_action(self):
         h, g = self.connected_adventure()

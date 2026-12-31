@@ -1,0 +1,235 @@
+{
+  "scope": "real_single_native_target_confirmation",
+  "source": "Diagnostic working changes on the recorded base. First committed with this report.",
+  "runs": [
+    {
+      "started": "2026-12-31T05:23:49+00:00",
+      "ended": "2026-12-31T05:25:27+00:00",
+      "commit": "3282de0363bf3309a1da16e5ed64105ab9d456cf",
+      "mod": "P57-R1",
+      "game_build": "25143593",
+      "scenario": "confirm-move",
+      "mode": "real_single",
+      "status": "PASS",
+      "reason": null,
+      "battles": 1,
+      "player_actions": 13,
+      "solo_battle_actions": 1,
+      "host_actions": 0,
+      "guest_actions": 0,
+      "compared_turns": 0,
+      "first_divergence": null,
+      "skill_preview": {
+        "index": 0,
+        "kind": "move"
+      },
+      "target_check": {
+        "mode": 0,
+        "count": 21
+      },
+      "target_request": {
+        "mode": 0,
+        "x": 3,
+        "y": 0,
+        "skill": {
+          "index": 0,
+          "kind": "move"
+        },
+        "origin": [
+          4,
+          0
+        ]
+      },
+      "player_receipt": {
+        "actor": 20,
+        "owner": "solo",
+        "turn": 0,
+        "request": 1,
+        "native_index": 1,
+        "kind": "ability",
+        "skill": {
+          "index": 0,
+          "kind": "move"
+        },
+        "target": [
+          3,
+          0
+        ],
+        "direction": [
+          -1,
+          0
+        ]
+      },
+      "fix": null,
+      "verified_lab": true,
+      "closed": true,
+      "campaign_bytes_unchanged": true,
+      "lists_enabled": true,
+      "warnings": []
+    },
+    {
+      "started": "2026-12-31T05:25:32+00:00",
+      "ended": "2026-12-31T05:27:14+00:00",
+      "commit": "3282de0363bf3309a1da16e5ed64105ab9d456cf",
+      "mod": "P57-R1",
+      "game_build": "25143593",
+      "scenario": "confirm-attack",
+      "mode": "not_started",
+      "status": "BLOCKED",
+      "reason": "steam_launch_timeout",
+      "battles": 0,
+      "player_actions": 0,
+      "solo_battle_actions": null,
+      "host_actions": 0,
+      "guest_actions": 0,
+      "compared_turns": 0,
+      "first_divergence": null,
+      "skill_preview": null,
+      "target_check": null,
+      "target_request": null,
+      "player_receipt": null,
+      "fix": null,
+      "verified_lab": true,
+      "closed": true,
+      "campaign_bytes_unchanged": true
+    },
+    {
+      "started": "2026-12-31T05:27:17+00:00",
+      "ended": "2026-12-31T05:28:43+00:00",
+      "commit": "3282de0363bf3309a1da16e5ed64105ab9d456cf",
+      "mod": "P57-R1",
+      "game_build": "25143593",
+      "scenario": "confirm-attack",
+      "mode": "real_single",
+      "status": "PASS",
+      "reason": null,
+      "battles": 1,
+      "player_actions": 13,
+      "solo_battle_actions": 1,
+      "host_actions": 0,
+      "guest_actions": 0,
+      "compared_turns": 0,
+      "first_divergence": null,
+      "skill_preview": {
+        "index": 0,
+        "kind": "attack"
+      },
+      "target_check": {
+        "mode": 1,
+        "count": 4
+      },
+      "target_request": {
+        "mode": 1,
+        "x": 1,
+        "y": 0,
+        "skill": {
+          "index": 0,
+          "kind": "attack"
+        },
+        "origin": [
+          4,
+          0
+        ]
+      },
+      "player_receipt": {
+        "actor": 20,
+        "owner": "solo",
+        "turn": 0,
+        "request": 1,
+        "native_index": 1,
+        "kind": "ability",
+        "skill": {
+          "index": 0,
+          "kind": "attack"
+        },
+        "target": [
+          4,
+          0
+        ],
+        "direction": [
+          1,
+          0
+        ]
+      },
+      "fix": null,
+      "verified_lab": true,
+      "closed": true,
+      "campaign_bytes_unchanged": true,
+      "lists_enabled": true,
+      "warnings": []
+    },
+    {
+      "started": "2026-12-31T05:28:48+00:00",
+      "ended": "2026-12-31T05:30:03+00:00",
+      "commit": "3282de0363bf3309a1da16e5ed64105ab9d456cf",
+      "mod": "P57-R1",
+      "game_build": "25143593",
+      "scenario": "confirm-spell",
+      "mode": "real_single",
+      "status": "PASS",
+      "reason": null,
+      "battles": 1,
+      "player_actions": 13,
+      "solo_battle_actions": 1,
+      "host_actions": 0,
+      "guest_actions": 0,
+      "compared_turns": 0,
+      "first_divergence": null,
+      "skill_preview": {
+        "index": 0,
+        "kind": "spell"
+      },
+      "target_check": {
+        "mode": 1,
+        "count": 4
+      },
+      "target_request": {
+        "mode": 1,
+        "x": 1,
+        "y": 0,
+        "skill": {
+          "index": 0,
+          "kind": "spell"
+        },
+        "origin": [
+          4,
+          0
+        ]
+      },
+      "player_receipt": {
+        "actor": 20,
+        "owner": "solo",
+        "turn": 0,
+        "request": 1,
+        "native_index": 1,
+        "kind": "ability",
+        "skill": {
+          "index": 0,
+          "kind": "spell"
+        },
+        "target": [
+          4,
+          0
+        ],
+        "direction": [
+          1,
+          0
+        ]
+      },
+      "fix": null,
+      "verified_lab": true,
+      "closed": true,
+      "campaign_bytes_unchanged": true,
+      "lists_enabled": true,
+      "warnings": []
+    }
+  ],
+  "uncovered": [
+    "paired_target_confirmation",
+    "hit_effect",
+    "mode_2",
+    "battle_outcome",
+    "map_return",
+    "settlement"
+  ]
+}

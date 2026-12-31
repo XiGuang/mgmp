@@ -323,6 +323,40 @@ class LabTests(unittest.TestCase):
                     self.assertEqual(run.report["solo_battle_actions"], 0)
                     send.assert_called_once()
 
+    def test_solo_target_requires_readiness_and_matching_native_receipt(self):
+        run = object.__new__(lab.Lab)
+        fields = dict(actor=3, request=5, turn=0, ordinal=1, native_applies=2)
+        for kind, mode, pt in (("move", 0, [3, 4]), ("attack", 1, [1, 0]), ("spell", 2, [-1, 1])):
+            skill = dict(kind=kind, index=int(kind == "spell"))
+            data = dict(skill=skill, mode=mode, origin=[3, 5], values=[pt])
+            bar = dict(local_poll=True, slots=[skill], slots_read=True, preview_status="observed",
+                       preview=dict(skill=skill, target=[7, 5], direction=[1, 0]),
+                       can_select=True, button_status="observed", legal_targets=data)
+            def options(ready):
+                btn = dict(skill=skill, ready=ready, reason="available" if ready else "cooldown")
+                return lab.battle_sync.confirmed_options(dict(bar, buttons=[btn]), skill)
+            goal = dict(mode=mode, x=pt[0], y=pt[1])
+            self.assertEqual(options(False), [])
+            self.assertEqual(options(True), [goal])
+            receipt = dict(actor=3, request=5, turn=0, owner="solo", native_index=3, kind="ability",
+                           skill=skill, target=data["origin"] if mode else pt, direction=pt if mode else [0, -1])
+            for fault in ({}, dict(actor=4), dict(request=6), dict(target=[0, 0]), dict(direction=[2, 0]),
+                          dict(native_index=4), dict(skill=dict(kind="bonus", index=0))):
+                run.report = dict(checks=[], uncovered=["target_confirmation"])
+                b = dict(ordinal=1, lockstep=False, halted=False, diverged=False, last_player=dict(receipt, **fault))
+                with self.subTest(kind=kind, fault=fault), patch.object(
+                        run, "dispatch", return_value=dict(state=dict(battle=b))) as send:
+                    if fault:
+                        with self.assertRaisesRegex(lab.Stop, "wrong_solo_receipt"):
+                            run.confirm_target(fields, data, options(True))
+                        self.assertNotIn("player_receipt", run.report)
+                    else:
+                        run.confirm_target(fields, data, options(True))
+                        self.assertEqual(run.report["player_receipt"], receipt)
+                        self.assertEqual(run.report["solo_battle_actions"], 1)
+                    send.assert_called_once_with("solo", "battle confirm", selection=dict(
+                        fields, skill=kind, index=skill["index"], **goal))
+
     def test_map_and_turn_require_distinct_polls_and_confirmed_receipt(self):
         run = object.__new__(lab.Lab)
         base = dict(role="solo", scene_controllable=True, connected=False, switching=False)

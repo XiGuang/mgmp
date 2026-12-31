@@ -11,6 +11,7 @@
 #include "mgmp_inspect_targets.h"
 #include "mgmp_inspect.h"
 #include "mgmp_control.h"
+#include "mgmp_control_targets.h"
 #include "mgmp_net.h"
 
 namespace fixture {
@@ -33,7 +34,8 @@ struct Storage {
     }
 };
 struct Board {
-    Storage<0x100> tc,component,sub,list,tile,ability,definition,sword,spell;
+    Storage<0x100> tc,component,sub,list,tile,definition;
+    Storage<0x200> ability,sword,spell;
     Storage<kPBrain_SelectionPhase+sizeof(uint32_t)> brain;
     Storage<0x2000> holder,cat;
     Storage<0x500> actor,other;
@@ -112,6 +114,7 @@ struct Board {
             brain.put(kPBrain_Ability,sword.data);
             sword.put(kAbility_TargetMode,mode=="skills-list-tiles"?0u:mode=="skills-list-diag"?2u:1u);
         }
+        if (mode=="skills-commit-inverted") sword.put(kAbility_InvertDirection,uint8_t(1));
         if (mode=="skills-instant") sword.put(kAbility_TargetMode,3u);
         if (mode=="skills-caster") sword.put(kAbility_Character,other.data);
         if (mode=="skills-owner") handlers[0].put(8,other.data);
@@ -244,6 +247,49 @@ void play_ability(const std::string& name) {
     battle_apply(f.tc.data,&a);
 }
 
+// Model the original order of the tile query, cursor, directions and
+// confirmation edge. The fixture alone produces an action for the adapter.
+void target_update(Board& f) {
+    const auto& m=f.skill_mode;
+    if (m.rfind("skills-commit",0)!=0 || !f.skill_clicked || f.clicked) return;
+    void* ability=nullptr;
+    std::memcpy(&ability,f.brain.data+kPBrain_Ability,sizeof ability);
+    const unsigned mode=ability==f.sword.data?1:ability==f.spell.data?2:0;
+    TargetPoint tiles[]={{3,5},{0,0}},directions[]={{1,0},{-1,0},{1,-1}};
+    NativeTargets list{3,mode==2?3u:2u,mode?directions:tiles};
+    begin_target_update(f.brain.data);
+    if (!mode) battle_targets(ability,&list,0);
+    TargetPoint cursor{2,4};
+    const auto id=control::target_cursor(f.brain.data,mode,cursor);
+    TargetPoint target=mode?TargetPoint{3,4}:cursor;
+    TargetPoint dir=mode?TargetPoint{cursor.x-3,cursor.y-4}:TargetPoint{0,1};
+    if (m=="skills-commit-inverted") dir={-dir.x,-dir.y};
+    if (id && m=="skills-commit-aim") dir={0,-1};
+    f.brain.put(kPBrain_Target,target);
+    f.brain.put(kPBrain_Dir,dir);
+    if (id && m=="skills-commit-range") list.count=0;
+    if (mode) battle_targets(ability,&list,mode,{3,4});
+    if (!id || !control::target_edge(f.brain.data,id,m=="skills-commit-input")) return;
+    if (control::target_edge(f.brain.data,id,false)) std::abort();
+    f.clicked=true;
+    if (m=="skills-commit-ignore") return;
+    TurnAction a{};
+    a.type=TA_Ability;
+    a.actor=f.actor.data;
+    a.ability=m=="skills-commit-slot"?f.spell.data:ability;
+    a.target_x=target.x;
+    a.target_y=target.y;
+    a.dir_x=m=="skills-commit-direction"?-dir.x:dir.x;
+    a.dir_y=dir.y;
+    if (m=="skills-commit-tile") ++a.target_y;
+    if (f.link.active) {++f.link.sent;f.link.outstanding=true;}
+    battle_poll(f.brain.data,&a,false);
+    if (f.link.active) {++f.link.applied;f.link.outstanding=false;}
+    battle_apply(f.tc.data,&a);
+    f.brain.put(kPBrain_Ability,static_cast<void*>(nullptr));
+    f.brain.put(kPBrain_SelectionPhase,0u);
+}
+
 // Only the owner passes through Button::Click. The other simulated game's
 // receipt is explicitly driven by the test, not synthesized by the station.
 void apply_end(bool remote) {
@@ -286,6 +332,7 @@ void poll_battle_fixture() {
     }
     if (!board.poll) return;
     const uint32_t none=TA_None;
+    target_update(board);
     const auto& m=board.skill_mode;
     if (m.rfind("skills-list-",0)==0) {
         TargetPoint rows[]={{1,0},{0,1}};
@@ -459,8 +506,9 @@ bool battle_scene(const std::string& name) {
     } else if (name=="skills-invalidate") {
         f.handlers[1].put(8,f.other.data);
     } else if (name.rfind("skills-",0)==0) {
-        const bool shared=name=="skills-host" || name=="skills-guest";
-        battle_scene(shared?(name=="skills-host"?"owner-host":"owner-guest"):"battle");
+        const bool host=name=="skills-host" || name=="skills-commit-host";
+        const bool shared=host || name=="skills-guest" || name=="skills-commit-guest";
+        battle_scene(shared?(host?"owner-host":"owner-guest"):"battle");
         const bool remote=f.remote;
         f.configure_skills(name);
         if (shared) f.remote=remote;

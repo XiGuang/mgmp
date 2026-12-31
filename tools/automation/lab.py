@@ -33,7 +33,8 @@ BUILD = "P57-R1"
 STEAM_BUILD = "25143593"
 BOOT_NAMES = ("MainMenu", "SaveSelectionScreen", "House", "Map", "Battle", "Tutorial",
               "Cutscene", "PauseMenu", "YesNoPrompt", "ClassChooser", "StorageItems", "ActSelection")
-TARGET_SCENARIOS = {"targets": "attack", "targets-move": "move"}
+CONFIRM_SCENARIOS = {"confirm-attack": "attack", "confirm-move": "move", "confirm-spell": "spell"}
+TARGET_SCENARIOS = {"targets": "attack", "targets-move": "move", **CONFIRM_SCENARIOS}
 TURN_SCENARIOS = ("turn", "preview", *TARGET_SCENARIOS)
 CLASS_SCENARIOS = ("classes", "launch", *TURN_SCENARIOS)
 PREP_SCENARIOS = ("prep", "prep-view", *CLASS_SCENARIOS)
@@ -65,7 +66,8 @@ OUTCOMES = ("picker_observed", "lab_home_observed", "loopback_listener", "connec
             "node_entry_observed", "stale_battle_input", "wrong_battle_owner", "end_button_unavailable",
             "battle_input_spent", "battle_receipt_changed", "end_turn_observed",
             "skill_unavailable", "skill_already_selected", "skill_binding_changed",
-            "skill_preview_observed", "skill_preview_changed",
+            "skill_preview_observed", "skill_preview_changed", "target_unavailable",
+            "ability_applied", "concurrent_input", "target_adapter_unavailable",
             "invalid_request", "stale_or_conflicting_id", "busy", "control_unavailable",
             "pid_mismatch", "missing_lab_key", "reply_timeout", "reply_lost", "pipe_busy")
 
@@ -263,9 +265,15 @@ def control(folder, pid, key, request_id, command, timeout_ms=10000, *, cat=None
         keys = {"map select": {"fingerprint", "at", "node", "type"},
                 "battle end-turn": {"ordinal", "turn", "actor", "request", "native_applies"},
                 "battle select": {"ordinal", "turn", "actor", "request", "native_applies", "skill", "index"}}
+        keys["battle confirm"] = keys["battle select"] | {"mode", "x", "y"}
         check(type(selection) is dict and set(selection) == keys.get(command)
               and all(x is None for x in (cat, run, round, act, preference, job)), "invalid_selection")
-        if command == "battle select":
+        if command == "battle confirm":
+            m, x, y = (selection[k] for k in ("mode", "x", "y"))
+            check(battle_sync.number(m, 2) and battle_sync.vector([x, y]) and
+                  ((0 <= x < 256 and 0 <= y < 256) if not m else
+                   (max(abs(x), abs(y)) == 1)), "invalid_selection")
+        if command in ("battle select", "battle confirm"):
             check(battle_sync.valid_skill(dict(kind=selection["skill"], index=selection["index"])),
                   "invalid_selection")
         request.update(selection)
@@ -538,6 +546,9 @@ class Lab:
         if command == "battle select":
             check(record["reason"] == "skill_preview_observed" and not record["confirmation_dispatched"],
                   "invalid_preview_receipt", "FAIL")
+        if command == "battle confirm":
+            check(record["reason"] == "ability_applied" and not record["confirmation_dispatched"],
+                  "invalid_ability_receipt", "FAIL")
         if action:
             self.report["player_actions"] += 1 + int(record["confirmation_dispatched"])
             self.report[role + "_actions"] = self.report.get(role + "_actions", 0) + 1 + int(
@@ -730,16 +741,50 @@ class Lab:
         if self.scenario not in TARGET_SCENARIOS:
             return
         previous = None
-        for _ in range(10):
-            targets = battle_sync.local_targets(local_bar(p), skill)
-            if targets is not None and previous and targets == previous[0] and p["poll_ms"] > previous[1]:
+        confirm = self.scenario in CONFIRM_SCENARIOS
+        for i in range(11):
+            if i:
+                time.sleep(.1)
+                p = self.verify_preview(self.read("solo")["state"], skill, before)
+            bar = local_bar(p)
+            targets = battle_sync.local_targets(bar, skill)
+            choices = battle_sync.confirmed_options(bar, skill) if confirm else []
+            identity = (targets, choices)
+            if targets is not None and previous and identity == previous[0] and p["poll_ms"] > previous[1]:
                 self.report["target_check"] = dict(mode=targets["mode"], count=len(targets["values"]))
-                self.mark("native_target_list_observed")
-                return
-            previous = (targets, p["poll_ms"]) if targets is not None else None
-            time.sleep(.1)
-            p = self.verify_preview(self.read("solo")["state"], skill, before)
-        raise Stop("no_stable_target_list", "INCONCLUSIVE")
+                if not confirm or choices:
+                    self.mark("native_target_list_observed")
+                    if confirm:
+                        self.confirm_target(fields, targets, choices)
+                    return
+            previous = (identity, p["poll_ms"]) if targets is not None else None
+        raise Stop("no_usable_target" if "target_check" in self.report else "no_stable_target_list", "INCONCLUSIVE")
+
+    def confirm_target(self, fields, data, choices):
+        skill = data["skill"]
+        x, y = data["origin"]
+        if data["mode"]:
+            goal = choices[0]  # preserve native order, no assumption about enemy presence
+        else:
+            goal = min(choices, key=lambda t: (abs(t["x"]-x)+abs(t["y"]-y), t["y"], t["x"]))
+        self.report["target_request"] = dict(goal, skill=skill, origin=data["origin"])
+        params = dict(fields, skill=skill["kind"], index=skill["index"], **goal)
+        row = self.dispatch("solo", "battle confirm", selection=params)
+        b = row["state"]["battle"]
+        r = b.get("last_player")
+        expected = dict(actor=fields["actor"], owner="solo", turn=fields["turn"],
+                        request=fields["request"], native_index=fields["native_applies"]+1)
+        check(b.get("ordinal") == fields["ordinal"] and b.get("lockstep") is False and type(r) is dict
+              and b.get("halted") is False and b.get("diverged") is False,
+              "missing_solo_receipt", "INCONCLUSIVE")
+        check(all(r.get(k) == v and type(r[k]) is type(v) for k, v in expected.items())
+              and battle_sync.applied_point(data, goal, r), "wrong_solo_receipt", "FAIL")
+        self.report["player_receipt"] = dict(expected, kind="ability", skill=skill,
+                                             target=r["target"], direction=r["direction"])
+        self.report["solo_battle_actions"] = 1
+        self.report["uncovered"].remove("target_confirmation")
+        self.report["uncovered"].append("hit_effect")
+        self.mark("native_solo_ability")
 
     @staticmethod
     def verify_preview(state, skill, before):

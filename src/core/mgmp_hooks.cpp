@@ -55,6 +55,7 @@
 #endif
 #ifdef MGMP_LIVE_CONTROL
 #include "mgmp_control.h"
+#include "mgmp_control_targets.h"
 #endif
 #include "mgmp_expedition.h"
 #include "mgmp_ui.h"
@@ -1269,6 +1270,9 @@ int hooks_install() {
         if (install_one(b, /*announce_off=*/true)) ++installed;
 #ifdef MGMP_LIVE_INSPECT
     inspect::install_target_observer(g_base);
+#endif
+#ifdef MGMP_LIVE_CONTROL
+    control::install_target_adapter(g_base);
 #endif
     house_set_do_interstitials_orig((void*)o_DoInterstitials);
     house_set_go_on_adventure_orig((void*)o_GoOnAdventure);

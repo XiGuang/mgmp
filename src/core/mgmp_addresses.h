@@ -1633,6 +1633,7 @@ constexpr uintptr_t kAbility_Character       = 0x10;
 // PlayerBrain update branches at 0x7794E7/0x77986A/0x779A9F. Only
 // modes 0..2 wait for targeting. The fallback at 0x779CCF commits directly.
 constexpr uintptr_t kAbility_TargetMode      = 0xD0;
+constexpr uintptr_t kAbility_InvertDirection = 0x17C; // PlayerBrain direction modes, Steam 25143593
 
 constexpr uintptr_t kDamage_Source           = 0x00;
 constexpr uintptr_t kDamage_AbilityAndPassive = 0x20;

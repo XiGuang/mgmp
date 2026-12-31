@@ -10,6 +10,7 @@
 #include "mgmp_control_box.h"
 #include "mgmp_control_prep.h"
 #include "mgmp_control_battle.h"
+#include "mgmp_control_targets.h"
 #include "mgmp_inspect_prep.h"
 #include "mgmp_inspect_map.h"
 #include "mgmp_lab_pipe.h"
@@ -171,6 +172,15 @@ Result latest;
 // This process never reuses a player poll ID. A click whose result was
 // lost or timed out must not be submitted again under a new RPC number.
 uint32_t spent_request=0;
+// A successful preview can grant one separate confirmation. Bind it to
+// every original input field. No unacknowledged click grants a follow-up.
+Arguments preview_grant{};
+bool spent(Op op,const Arguments& a) {
+    if (!confirm_op(op)) return a.act<=spent_request;
+    auto selected=a;
+    selected.cat=lab::selected(a.cat);
+    return a.act!=spent_request || !(selected==preview_grant);
+}
 inspect::MapChoice spent_map;
 bool consumed(const inspect::MapChoice& m) {
     return spent_map.fingerprint==m.fingerprint && spent_map.at==m.at && spent_map.entry==m.entry;
@@ -188,11 +198,13 @@ void finish(const char* status,const char* reason) noexcept {
     if (!latest.id || latest.status) return;
     armed.store(Op{});
     pending_prompt.store(false);
+    if (select_op(latest.op) && latest.dispatched && !std::strcmp(status,"success"))
+        preview_grant=latest.args;
     latest.finish(status,reason);
 }
 
 // No remembered native object and no native call under the command lock.
-bool claim(Op op,uint64_t id=0,uint64_t other=0) noexcept {
+bool claim(Op op,uint64_t id=0,uint64_t other=0,const inspect::Aim* aim=nullptr) noexcept {
     if (armed.load()!=op) return false;
     bool valid=false;
     Departure d;
@@ -204,10 +216,14 @@ bool claim(Op op,uint64_t id=0,uint64_t other=0) noexcept {
     else if (!valid || (depart_op(op) && !(d==latest.departure)))
         latest.finish("refused","scene_or_profile_changed");
     else if (op==Op::MapSelect && consumed(latest.map)) latest.finish("refused","map_choice_spent");
-    else if (battle_op(op) && latest.args.act<=spent_request)
+    else if (battle_op(op) && spent(op,latest.args))
         latest.finish("refused","battle_input_spent");
     else {
-        if (battle_op(op)) spent_request=latest.args.act;
+        if (battle_op(op)) {
+            spent_request=latest.args.act;
+            preview_grant={};
+            if (aim) latest.battle.aim=*aim;
+        }
         if (op==Op::MapSelect) spent_map=latest.map;
         latest.dispatched=true;
         latest.other=other;
@@ -272,7 +288,8 @@ void start(Op op,const Arguments& args) {
         if (!inspect::map_choice(map)) return finish("refused","map_choice_unavailable");
     }
     if (battle_op(op)) {
-        if (auto why=plan_input(args,battle)) return finish("refused",why);
+        if (confirm_op(op) && !target_adapter_ready()) return finish("refused","target_adapter_unavailable");
+        if (auto why=plan_input(args,battle,nullptr,confirm_op(op))) return finish("refused",why);
     }
     if (depart_op(op)) {
         prepared={};
@@ -286,7 +303,7 @@ void start(Op op,const Arguments& args) {
     {
         Lock lock;
         if (GetTickCount64()>=latest.deadline) return latest.finish("timeout","deadline");
-        if (battle_op(op) && args.act<=spent_request) return latest.finish("refused","battle_input_spent");
+        if (battle_op(op) && spent(op,args)) return latest.finish("refused","battle_input_spent");
         if (op==Op::MapSelect && consumed(map)) return latest.finish("refused","map_choice_spent");
         if (op==Op::Play || op==Op::LoadLab || box_op(op) || depart_op(op) || prep_op(op) ||
             battle_op(op) || op==Op::MapSelect) {
@@ -346,8 +363,8 @@ void advance() {
         }
         if (battle_op(r.op)) {
             BattlePlan now;
-            if (auto why=plan_input(r.args,now)) return finish("refused",why);
-            if (select_op(r.op) && !r.battle.matches(now)) return finish("refused","stale_battle_input");
+            if (auto why=plan_input(r.args,now,nullptr,confirm_op(r.op))) return finish("refused",why);
+            if (!end_op(r.op) && !r.battle.matches(now)) return finish("refused","stale_battle_input");
         }
         return;
     }
@@ -367,12 +384,15 @@ void advance() {
             else if (result==BattleResult::Changed) finish("failed","skill_preview_changed");
             break;
         }
+        case Op::SoloConfirmTarget:
+        case Op::ConfirmTarget:
         case Op::SoloEndTurn:
         case Op::EndTurn: {
             if (!combat_session(prepared.run))
                 return finish("failed","roster_or_session_changed");
-            const auto verdict=observe_end(r.args,r.battle);
-            if (verdict==BattleResult::Observed) finish("success","end_turn_observed");
+            const auto verdict=observe_action(r.args,r.battle,confirm_op(r.op));
+            if (verdict==BattleResult::Observed)
+                finish("success",confirm_op(r.op)?"ability_applied":"end_turn_observed");
             else if (verdict==BattleResult::Changed) finish("failed","battle_receipt_changed");
             break;
         }
@@ -585,6 +605,49 @@ void tick() noexcept {
         finish("failed","control_error");
         server.close();
     }
+}
+
+bool targeting() noexcept {return confirm_op(armed.load());}
+
+namespace {
+bool target_plan(const void* brain,const Result& r,BattlePlan& now,bool edge) {
+    if (!permitted(r.op)) {finish("refused","scene_or_profile_changed");return false;}
+#ifdef MGMP_LAB_PAIR
+    if (config().pair_station) {finish("refused","safety_gate");return false;}
+#endif
+    if (auto why=plan_input(r.args,now,nullptr,true,brain,edge)) {finish("refused",why);return false;}
+    if (!r.battle.matches(now)) {finish("refused","stale_battle_input");return false;}
+    if (GetTickCount64()>=r.deadline) {finish("timeout","deadline");return false;}
+    return true;
+}
+} // namespace
+
+uint64_t target_cursor(const void* brain,uint32_t mode,inspect::TargetPoint& cursor) noexcept {
+    if (!targeting() || !brain) return 0;
+    try {
+        Result r;
+        {Lock lock;r=latest;}
+        if (!confirm_op(r.op) || r.dispatched || r.status || lab::goal_of(r.args.cat).mode!=mode) return 0;
+        BattlePlan now;
+        if (!target_plan(brain,r,now,false)) return 0;
+        cursor=now.aim.cursor;
+        return r.id;
+    } catch (...) {finish("failed","control_error");return 0;}
+}
+
+bool target_edge(const void* brain,uint64_t id,bool pressed) noexcept {
+    if (!targeting() || !id || !brain) return false;
+    try {
+        Result r;
+        {Lock lock;r=latest;}
+        if (r.id!=id || !confirm_op(r.op) || r.dispatched || r.status) return false;
+        // A physical press is always passed through by the input adapter.
+        // It cannot acknowledge a command.
+        if (pressed) {finish("failed","concurrent_input");return false;}
+        BattlePlan now;
+        if (!target_plan(brain,r,now,true)) return false;
+        return claim(r.op,r.id,0,&now.aim);
+    } catch (...) {finish("failed","control_error");return false;}
 }
 
 void button_updated(void* button) {

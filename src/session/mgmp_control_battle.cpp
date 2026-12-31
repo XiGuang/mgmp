@@ -86,8 +86,9 @@ bool combat_page(uint64_t run) {
     return adventure_page("Battle");
 }
 
-const char* plan_input(const Arguments& a,BattlePlan& plan,const inspect::EndButton* button) noexcept {
-    const auto skill=lab::skill_of(a.cat);
+const char* plan_input(const Arguments& a,BattlePlan& plan,const inspect::EndButton* button,
+                       bool confirm,const void* brain,bool edge) noexcept {
+    const auto skill=lab::skill_of(lab::selected(a.cat));
     const auto input=inspect::battle_input(button,skill);
     if (!input.valid || !input.id || input.id!=a.run || input.turn!=a.round ||
         input.actor!=lab::actor_of(a.cat) || input.request!=a.act) return "stale_battle_input";
@@ -96,11 +97,16 @@ const char* plan_input(const Arguments& a,BattlePlan& plan,const inspect::EndBut
             return "stale_battle_input";
     } else if (input.native_applies!=a.level) return "stale_battle_input";
     if (input.owner!=self()) return "wrong_battle_owner";
+    plan={input.owner,input.link.sent,input.native_applies,input.poll_sequence,input.preview};
     if (skill.kind) {
         if (!input.can_select || !input.skill_ready) return "skill_unavailable";
-        if (lab::same_slot(input.preview,skill)) return "skill_already_selected";
+        if (confirm) {
+            const auto goal=lab::goal_of(a.cat);
+            if (!lab::same_slot(input.preview,skill) ||
+                !inspect::battle_aim(a.act,skill,goal.mode,{goal.x,goal.y},plan.aim,brain,edge))
+                return "target_unavailable";
+        } else if (lab::same_slot(input.preview,skill)) return "skill_already_selected";
     } else if (!input.button_ready) return "end_button_unavailable";
-    plan={input.owner,input.link.sent,input.native_applies,input.poll_sequence,input.preview};
     return nullptr;
 }
 
@@ -117,8 +123,12 @@ BattleResult observe_selection(const Arguments& a,const BattlePlan& plan,uint64_
     return lab::same_slot(input.preview,plan.preview)?BattleResult::Waiting:BattleResult::Changed;
 }
 
-BattleResult observe_end(const Arguments& a,const BattlePlan& plan) noexcept {
+BattleResult observe_action(const Arguments& a,const BattlePlan& plan,bool confirm) noexcept {
     const auto input=inspect::battle_input();
+    const bool matches=input.player_actor==lab::actor_of(a.cat) &&
+        (confirm ? !input.player_ended && lab::same_slot(input.player_skill,lab::skill_of(lab::selected(a.cat))) &&
+                    input.player_target==plan.aim.target && input.player_direction==plan.aim.direction :
+                   input.player_ended);
     const auto& link=input.link;
     if (plan.owner==inspect::Control::Solo) {
         if (self()!=plan.owner || link.active || input.id!=a.run || input.native_applies<a.level)
@@ -126,7 +136,7 @@ BattleResult observe_end(const Arguments& a,const BattlePlan& plan) noexcept {
         if (input.native_applies==a.level) return BattleResult::Waiting;
         return input.player_sequence==a.level+1 && input.player_request==a.act &&
                input.player_owner==plan.owner && input.player_turn==a.round &&
-               input.player_actor==a.cat && input.player_ended?BattleResult::Observed:BattleResult::Changed;
+               matches?BattleResult::Observed:BattleResult::Changed;
     }
     if (!link.active || link.id!=a.run || link.halted || link.diverged || link.desyncs ||
         self()!=plan.owner || link.sent<plan.sent || link.sent>plan.sent+1 ||
@@ -135,8 +145,8 @@ BattleResult observe_end(const Arguments& a,const BattlePlan& plan) noexcept {
     // The original may already be polling another actor or running AI.
     // The last native application alone does not prove which player acted.
     if (input.id==a.run && input.player_sequence==a.level+1 && input.player_request==a.act &&
-        input.player_turn==a.round && input.player_actor==a.cat && input.player_owner==plan.owner &&
-        input.player_ended && link.sent==plan.sent+1 && !link.outstanding)
+        input.player_turn==a.round && matches && input.player_owner==plan.owner &&
+        link.sent==plan.sent+1 && !link.outstanding)
         return BattleResult::Observed;
     return BattleResult::Changed;
 }

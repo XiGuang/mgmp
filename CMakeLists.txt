@@ -158,7 +158,8 @@ if(MGMP_LIVE_INSPECT)
 endif()
 if(MGMP_LIVE_CONTROL)
     target_sources(mgmp PRIVATE src/session/mgmp_control.cpp src/session/mgmp_control_box.cpp
-        src/session/mgmp_control_prep.cpp src/session/mgmp_control_battle.cpp)
+        src/session/mgmp_control_prep.cpp src/session/mgmp_control_battle.cpp
+        src/session/mgmp_control_targets.cpp)
     target_compile_definitions(mgmp PRIVATE MGMP_LIVE_CONTROL)
 endif()
 

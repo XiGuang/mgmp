@@ -1,6 +1,7 @@
 // Local command client. The observer remains an entirely separate protocol.
 #include "mgmp_ctl.h"
 #include "mgmp_control_wire.h"
+#include "mgmp_lab_point.h"
 #include "mgmp_inspect_json.h"
 #include <charconv>
 #include <iostream>
@@ -19,6 +20,7 @@ constexpr const char* help=
     "prep focus (cat) | class select (cat, job) | class confirm | adventure launch\n"
     "map select (fingerprint, at, node, type)\n"
     "battle select (skill, index and the same input fields as end-turn)\n"
+    "battle confirm (mode, x, y plus the same fields as battle select)\n"
     "battle end-turn (turn, actor, request and either battle_id + applied or ordinal + native_applies)\n"
     "route propose | route accept   (requires run, round, act and preference)\n"
     "Requires an explicitly enabled local control build and MGMP_LAB_KEY from this lab run.\n";
@@ -34,6 +36,7 @@ Json error(const char* why,const char* result="refused") {
 Op parse(const std::string& name) {
     if (name=="map select") return Op::MapSelect;
     if (name=="battle select") return Op::SelectSkill;
+    if (name=="battle confirm") return Op::ConfirmTarget;
     if (name=="battle end-turn") return Op::EndTurn;
     if (name=="game play") return Op::Play;
     if (name=="game load-lab") return Op::LoadLab;
@@ -121,8 +124,10 @@ Json control_request(unsigned pid,const std::string& line,uint64_t deadline) {
     if (op==Op{}) return error("unknown_command");
     if (op==Op::EndTurn && r.contains("ordinal")) op=Op::SoloEndTurn;
     if (op==Op::SelectSkill && r.contains("ordinal")) op=Op::SoloSelectSkill;
+    if (op==Op::ConfirmTarget && r.contains("ordinal")) op=Op::SoloConfirmTarget;
     for (const auto& item:r.items()) {
-        if (select_op(op) && (item.key()=="skill" || item.key()=="index")) continue;
+        if (confirm_op(op) && (item.key()=="mode" || item.key()=="x" || item.key()=="y")) continue;
+        if ((select_op(op) || confirm_op(op)) && (item.key()=="skill" || item.key()=="index")) continue;
         if (op==Op::MapSelect && (item.key()=="fingerprint" || item.key()=="at" || item.key()=="node" ||
                                  item.key()=="type")) continue;
         if (battle_op(op) && (item.key()=="turn" || item.key()=="actor" || item.key()=="request")) continue;
@@ -163,11 +168,12 @@ Json control_request(unsigned pid,const std::string& line,uint64_t deadline) {
             args.run=r["ordinal"].get<uint64_t>();
         }
         args.cat=r["actor"].get<uint32_t>();
-        if (select_op(op)) {
+        if (select_op(op) || confirm_op(op)) {
             if (!r["skill"].is_string() || !r["index"].is_number_unsigned() ||
                 !(args.cat=mgmp::lab::selection(args.cat,r["skill"].get_ref<const std::string&>(),
                                                r["index"].get<uint64_t>()))) return error("invalid_skill");
         }
+        if (confirm_op(op) && !(args.cat=lab_rpc::read_point(r,args.cat))) return error("invalid_target");
         args.round=r["turn"].get<uint32_t>();
         args.act=r["request"].get<uint32_t>();
         args.level=r[counter].get<uint32_t>();

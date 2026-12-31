@@ -275,6 +275,9 @@ void copy_receipt(BattleInput& result,const Player& record) noexcept {
     result.player_turn=record.decision.turn;
     result.player_owner=record.owner;
     result.player_ended=record.decision.type==TA_EndTurn;
+    result.player_skill=record.skill;
+    result.player_target={record.decision.x,record.decision.y};
+    result.player_direction={record.decision.dx,record.decision.dy};
 }
 Json player_json(const Player& player,bool online) {
     auto r=application(player.decision);
@@ -557,6 +560,57 @@ void battle_apply(const void* tc,const void* action) noexcept {
         (got.type==TA_EndTurn || ability_from_slot(actor,pending.skill)==ta.ability))
         sample.player=pending;
     sample.pending={};
+}
+
+void begin_target_update(const void* brain) noexcept {
+    Access lock;
+    auto& p=sample.poll;
+    if (p.waiting && !p.intercepted && p.brain==brain) p.captured={};
+}
+
+bool battle_aim(uint64_t request_id,AbilitySlot skill,uint32_t mode,TargetPoint point,
+                Aim& out,const void* brain,bool edge) noexcept {
+    if (!enabled() || mode>2 || !skill.kind || (edge && !brain)) return false;
+    Access lock;
+    auto& p=sample.poll;
+    const auto now=GetTickCount64();
+    if (!p.waiting || !p.can_select || p.intercepted || p.slot<0 || p.request!=request_id ||
+        !lab::same_slot(skill,p.preview.slot) || sample.pending.sequence || now-p.tick>max_poll_age ||
+        (brain && brain!=p.brain)) return false;
+    const auto contains=[&](const TargetList& list) {
+        if (list.observed && list.mode==mode && list.origin==p.targets.origin)
+            for (unsigned i=0;i<list.count;++i) if (list.points[i]==point) return true;
+        return false;
+    };
+    if (!contains(p.targets)) return false;
+    out={};
+    out.origin=p.targets.origin;
+    if (!brain) return true; // command admission uses the published copy only
+    const void *actor=nullptr,*ability=nullptr;
+    uint32_t live_mode=0;
+    TargetPoint origin{};
+    if (!read(brain,kBrain_Character,actor) || match(sample.boundary,actor)!=p.slot ||
+        !origin_of(actor,origin) || !(origin==out.origin) || !read(brain,kPBrain_Ability,ability) ||
+        !bound_skill(p,skill,ability) || !read(ability,kAbility_TargetMode,live_mode) || live_mode!=mode ||
+        !selectable_preview(brain,p.preview) || !lab::same_slot(preview(p,brain,actor).slot,skill)) return false;
+    // Tile mode queries the list before querying the cursor. Both direction
+    // modes ask for it between the cursor and the native confirmation edge.
+    if ((edge || !mode) && (p.captured.key!=ability || now-p.captured.tick>max_poll_age ||
+                            !contains(p.captured.list))) return false;
+    out.cursor=point;
+    out.target=mode?origin:point;
+    if (mode) {
+        uint8_t invert=0;
+        if (!read(ability,kAbility_InvertDirection,invert) || invert>1) return false;
+        const int sign=invert?-1:1;
+        out.cursor={origin.x+sign*point.x,origin.y+sign*point.y};
+    }
+    if (!edge) return true;
+    TargetPoint target{};
+    if (!read(brain,kPBrain_Target,target) || !(target==out.target) ||
+        !read(brain,kPBrain_Dir,out.direction)) return false;
+    const auto [x,y]=out.direction;
+    return mode?out.direction==point:(x>=-1 && x<=1 && y>=-1 && y<=1);
 }
 
 BattleInput battle_input(const EndButton* current,AbilitySlot desired) noexcept {

@@ -239,6 +239,9 @@ python tools/automation/lab.py turn
 python tools/automation/lab.py preview
 python tools/automation/lab.py targets
 python tools/automation/lab.py targets-move
+python tools/automation/lab.py confirm-move
+python tools/automation/lab.py confirm-attack
+python tools/automation/lab.py confirm-spell
 ```
 
 - 每条实机命令独立运行，使用全新预检、独立配置、本轮随机密钥和一份已验证的测试副本。进入选档前检查主菜单自身的暂停和输入限制，启动时可能同时存在 Tutorial、Cutscene 和 PauseMenu。脚本通过原版 Play 按钮进入选档，只允许 1 号测试副本，经游戏已有的镜像重定向进入住宅。确认可读的测试住宅后返回猫咪数量。箱子尚未观察到时 `box_observed=false`，不能据此断言箱子为空。
@@ -249,6 +252,7 @@ python tools/automation/lab.py targets-move
 - `classes` 只选择两只可用的无职业猫，在原版职业栏依次选择战士 `Fighter` 和医师 `Medic`。需要切换时使用原版选择器，逐步核验实际职业分配。进入仓库并读到稳定的两猫名单、焦点和非空物品列表后停止。缺少合适的猫或职业时会报告阻塞。
 - `launch` 重复上述流程，在仓库不额外分配装备，点击一次原版继续按钮。按观察到的结果将 `launch_checkpoint` 记为 `ActSelection` 或 `Map`。后一种情况要求仅有一次新回调返回和两个不同时间的静止地图样本。仅验证单端，遇到选章页停在该页。
 - `turn` 复用 `launch`，在单端地图核实两个不同帧上相同的可点击相邻战斗节点。按类型和节点下标升序取第一项。观察到原版进入同一节点和两次新鲜的本地输入后，点击一次结束回合，核对玩家回执。本场序号和原生应用计数只在本端有效。场景未到、没有可用战斗节点或缺少玩家回执均不能通过。不会自动重复结束回合或进入第二场战斗。
+- `confirm-move`、`confirm-attack`、`confirm-spell` 各在一份新的单机隔离副本尝试一次对应操作。使用两个新鲜读数中一致的列表、可用按钮和同一技能。绝对格优先距离最近的候选，方向取原版顺序第一项。成功须有本次请求的 `last_player` 原生应用回执。只验证输入和应用，未测命中、伤害及联机同步。
 - `targets` 与 `targets-move` 分别选普通攻击和移动。沿用下述预览检查，在不推进当前请求的前提下要求两次不同时间的原版候选列表完全一致。`target_check` 只记录原版模式和候选数。未取得可靠列表则为 INCONCLUSIVE，真实空列表允许记录数量 0。两者都不提交行动。
 - `preview` 复用同一条入战路径。等到本地玩家两个不同时间的输入、技能槽和按钮绑定一致，按普通攻击、移动、法术、额外技能的顺序挑选一个可预览且尚未选中的技能。同类按槽号升序。只点一次。要求新一帧的预览与所选技能吻合，角色、请求、战斗检查点、队列、原生应用和玩家回执保持不变。报告将点击记入 `operations`，预览单独记为 `skill_preview`，不计入玩家行动。不会确认目标或结束回合。技能栏无法验证时不点击。
 - 仅对脚本自己创建且仍符合进程、生成时间和模块路径检查的客户端发命令。遇到拒绝或超时立即停止发命令，正常关闭本轮客户端，核对正式档，撤下临时控制配置。只记录白名单场景和结果。完整原始文件保存在忽略目录。详见[控制协议](../MGMP-CTL.zh-CN.md#独立测试操作)。

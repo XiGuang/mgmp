@@ -10,7 +10,7 @@ namespace mgmp::control {
 enum class Op : uint32_t {
     Play=1, LoadLab, Host, Join, Disconnect, BoxAdd, BoxRemove, Prepare, Ready, Propose, Accept,
     SteamHost,SteamJoin,SteamApprove,PrepFocus,ClassSelect,ClassConfirm,Launch,EndTurn,SoloEndTurn,MapSelect,
-    SelectSkill,SoloSelectSkill
+    SelectSkill,SoloSelectSkill,ConfirmTarget,SoloConfirmTarget
 };
 struct Arguments {
     uint64_t cat=0,run=0,round=0;
@@ -21,8 +21,9 @@ struct Arguments {
 };
 inline bool end_op(Op op) {return op==Op::EndTurn || op==Op::SoloEndTurn;}
 inline bool select_op(Op op) {return op==Op::SelectSkill || op==Op::SoloSelectSkill;}
-inline bool battle_op(Op op) {return end_op(op) || select_op(op);}
-inline bool solo_battle_op(Op op) {return op==Op::SoloEndTurn || op==Op::SoloSelectSkill;}
+inline bool confirm_op(Op op) {return op==Op::ConfirmTarget || op==Op::SoloConfirmTarget;}
+inline bool battle_op(Op op) {return end_op(op) || select_op(op) || confirm_op(op);}
+inline bool solo_battle_op(Op op) {return op==Op::SoloEndTurn || op==Op::SoloSelectSkill || op==Op::SoloConfirmTarget;}
 inline bool box_op(Op op) { return op==Op::BoxAdd || op==Op::BoxRemove; }
 inline bool depart_op(Op op) { return op==Op::Prepare || op==Op::Ready; }
 inline bool route_op(Op op) { return op==Op::Propose || op==Op::Accept; }
@@ -35,7 +36,7 @@ inline bool allowed(Op op,const Arguments& a) {
     // SoloEndTurn binds run/level to ordinal/native_applies instead and
     // has no paired RPC mapping.
     // SelectSkill packs the requested ability with the actor in cat.
-    if (battle_op(op)) return (end_op(op)?a.cat<254:lab::valid_selection(a.cat)) &&
+    if (battle_op(op)) return (end_op(op)?a.cat<254:confirm_op(op)?lab::valid_confirmation(a.cat):lab::valid_selection(a.cat)) &&
         a.run && a.round<UINT32_MAX &&
         a.act && a.act<UINT32_MAX && a.level<UINT32_MAX;
     // MapSelect: cat = node, run = fingerprint, round = current index, act = combat node type.
