@@ -2,6 +2,9 @@
 // one frame on an outbound-only, per-logon pipe and closes its handle.
 #include "mgmp_inspect.h"
 #include "mgmp_inspect_components.h"
+#ifdef MGMP_LOCAL_HOME_PROBE
+#include "mgmp_resolve.h"
+#endif
 #ifdef MGMP_GEAR_EVIDENCE
 #include "mgmp_inspect_gear.h"
 #endif
@@ -141,6 +144,28 @@ void placement_evidence(Json& cats,const Home& home) {
     }
 }
 
+#ifdef MGMP_LOCAL_HOME_PROBE
+// Read only the live fields the home probe is checking. Never call a
+// database method or enable the newer build's renderer and input paths.
+void legacy_layout(Json& out) {
+    using components::read;
+    const uint8_t *app=nullptr,*director=nullptr;
+    const void* db=nullptr;
+    uint8_t visible=2,backup=1;
+    int32_t depth=-1;
+    uint64_t capacity=0;
+    char cursor[32]{};
+    out["app_layout"]=read(reinterpret_cast<const void*>(addr_of_data(D_ApplicationBase)),0,app)
+        && app && read(app,kApp_CursorShown,visible) && visible<=1
+        && read(app,kApp_CursorState+24,capacity) && capacity>=15
+        && mem_read_std_string(app+kApp_CursorState,cursor,sizeof(cursor)) && cursor[0]!=0;
+    out["save_idle"]=read(reinterpret_cast<const void*>(addr_of_data(D_MewDirectorPtr)),0,director)
+        && director && read(director,kDir_SaveFile_Db,db) && db
+        && read(director,kDir_SaveFile_Db+kSQLSF_TransactionStack,depth) && depth==0
+        && read(director,kDir_SaveFile_Backup,backup) && backup==0;
+}
+#endif
+
 void residence(Json& out,bool solo) {
     // Only committed in-memory snapshots. Never force a save, WAL flush,
     // native selector update or slot selection to answer a query.
@@ -159,6 +184,17 @@ void residence(Json& out,bool solo) {
         if (cats.size()==128) {out["cats_truncated"]=true;break;}
         cats.push_back(cat_details(c.cat));
     }
+#ifdef MGMP_LOCAL_HOME_PROBE
+    if (!solo && trip().stage()==Stage::Local) {
+        // live_named checks the director's actual filename after redirection.
+        // Match the saved roster to the source component bucket independently.
+        const auto* image=inspect_solo_home();
+        out["lab_mirror_live"]=image && *image==trip().baseline();
+        legacy_layout(out);
+        placement_evidence(cats,*home);
+        out["empty_box_verified"]=untouched_empty_box();
+    }
+#endif
     if (!solo) return;
     if (out.contains("committed_home")) placement_evidence(cats,*home);
     uint64_t ids[4]{};

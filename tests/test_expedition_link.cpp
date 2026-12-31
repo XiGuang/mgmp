@@ -1149,12 +1149,55 @@ void log_line(const char*,const char* fmt,...) {
 }
 } // namespace mgmp
 
+static void remove_fixture_root() {
+    CHECK(std::filesystem::equivalent(root.parent_path(),std::filesystem::temp_directory_path()) &&
+          root.filename().string().rfind("mgmp-link-",0)==0);
+    std::filesystem::remove_all(root);
+}
+
 int main(int argc, char** argv) {
     WSADATA wsa{};
     CHECK(!WSAStartup(MAKEWORD(2,2),&wsa));
     const bool guest=argc==3;
     CHECK(guest || argc==2);
     std::string mode=argv[1];
+    if (mode=="configured_tcp") {
+        // Receive the same startup config as the menu probe. The game boundary
+        // (including its resource index) stays in the temporary fixture.
+        init_fixtures();
+        config_load(std::filesystem::current_path().c_str());
+        const auto& cfg=config();
+        CHECK(cfg.test_copy && cfg.net_loopback_only && cfg.net_native_box && cfg.net_own_cats);
+        CHECK(!strcmp(cfg.net_addr,"127.0.0.1") && !strcmp(cfg.net_role,guest?"client":"host"));
+        savefile_set_base(0);
+        leave_set_base(0);
+        CHECK(session_start());
+        bool connect_peer=guest;
+        if (!guest) {
+            until([] { return net_state()==NetState::Listening; });
+            std::puts("HOST_LISTENING");
+            std::fflush(stdout);
+            // The supervisor must verify our listener before launching the guest.
+            // Start the handshake deadline only after that independent OS query.
+            const int signal=std::getchar();
+            CHECK(signal=='g' || signal=='q');
+            connect_peer=signal=='g';
+        }
+        if (connect_peer) {
+            until([&] { return session_ready() && net_peer_count()==2 && net_link_active(guest?0:1); });
+            CHECK(session_native_box() && trip().stage()==Stage::Picking && trip().id());
+            CHECK(net_self()==(guest?1:0) && net_role()==(guest?NetRole::Client:NetRole::Host));
+            std::printf("TCP_READY %s %llu\n",cfg.net_role,(unsigned long long)trip().id());
+            std::fflush(stdout);
+            // Keep both connections alive until the supervisor compares the IDs.
+            CHECK(std::getchar()=='q');
+        }
+        session_shutdown();
+        CHECK(!session_ready() && !net_active());
+        remove_fixture_root();
+        WSACleanup();
+        return 0;
+    }
     if (mode=="cycle_tcp" || mode=="cycle_steam" || mode=="cycle_lab")
         return cycle_supervisor(mode!="cycle_tcp",mode=="cycle_lab");
     const bool cycle=mode.rfind("box_cycle",0)==0;
@@ -1275,11 +1318,7 @@ int main(int argc, char** argv) {
     session_shutdown();
     finish_steam();
     CHECK(!strcmp(config().net_role,"off") && !session_own_cats());
-    if (!cycle) {
-        CHECK(std::filesystem::equivalent(root.parent_path(),std::filesystem::temp_directory_path()) &&
-              root.filename().string().rfind("mgmp-link-",0)==0);
-        std::filesystem::remove_all(root);
-    }
+    if (!cycle) remove_fixture_root();
     WSACleanup();
     std::printf("Two-process expedition %s passed\n",mode.c_str());
 }

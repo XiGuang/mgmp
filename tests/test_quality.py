@@ -53,6 +53,8 @@ class QualityTests(unittest.TestCase):
                       {"compileGroups": [{"includes": [{"path": str(quality.ROOT / "lab")}]}]},
                       {"compileGroups": [{"defines": [{"define": "MGMP_RPC_FIXTURE"}]}]},
                       {"compileGroups": [{"defines": [{"define": "MGMP_LIVE_INSPECT=0"}]}]},
+                      {"compileGroups": [{"defines": [{"define": "MGMP_LOCAL_MENU_PROBE=1"}]}]},
+                      {"compileGroups": [{"compileCommandFragments": [{"fragment": "/DMGMP_LOCAL_HOME_PROBE"}]}]},
                       {"compileGroups": [{"compileCommandFragments": [{"fragment": "/DMGMP_LAB_PAIR"}]}]}):
             data["shared"] = entry
             with self.subTest(entry=entry), self.assertRaises(ValueError):

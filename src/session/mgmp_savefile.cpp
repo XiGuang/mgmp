@@ -57,6 +57,13 @@ struct Names {
     char     v[kMaxSlots][64] = {};
 };
 
+#ifdef MGMP_LOCAL_HOME_PROBE
+// One trip, one native Play, one previewed lab card. Never accept a filename
+// from a peer or let a later session inherit a queued request.
+uint64_t probe_play_run = 0;
+bool probe_requested = false;
+#endif
+
 struct SlotList {
     SaveSlotPanel panel;
     Names names;
@@ -787,12 +794,18 @@ void savefile_shutdown() {
         const bool failed = !session_own_cats() && g.announced &&
                             (g.is_client ? (!g.applied && !g.refused)
                                          : !g.published);
+        const char* summary =
+#ifdef MGMP_LOCAL_HOME_PROBE
+            // g.applied records scheduling, not a transfer from the host.
+            g.applied ? "local lab mirror scheduled" : "no local lab mirror scheduled";
+#else
+            g.is_client ? (g.applied ? "loaded the host's save" : "never received a save")
+                        : (g.published ? "published our save" : "published nothing");
+#endif
         log_line_lvl(failed ? LogLevel::Error : LogLevel::Trace, "SAVEFILE",
                  "done: %s, %u local pick(s) suppressed, %u save(s) "
                  "declined as already-in-run",
-                 g.is_client ? (g.applied ? "loaded the host's save" : "never received a save")
-                             : (g.published ? "published our save" : "published nothing"),
-                 g.suppressed, g.refused);
+                 summary, g.suppressed, g.refused);
     }
     g.on = false;
     if (g.blob) { free(g.blob); g.blob = nullptr; }
@@ -1594,11 +1607,27 @@ int savefile_autoselect(void* ss) {
 
     if (session_own_cats() && expedition::trip().stage() == expedition::Stage::Picking) {
         if (session_ready()) show_slots(ss);
+#ifdef MGMP_LOCAL_HOME_PROBE
+        if (!probe_requested && probe_play_run && probe_play_run == expedition::trip().id()) {
+            const auto* panel = savefile_slot_panel();
+            if (panel && panel->count == 1) {
+                probe_requested = true;
+                if (savefile_request_slot(0))
+                    log_line("HOME", "verified selector names and lab preview");
+                else
+                    log_line("HOME", "rejected preview: %s", panel->slots[0].issue ?
+                             panel->slots[0].issue : "slot unavailable");
+            }
+        }
+#endif
         return -1;
     }
     if (session_native_box()) {
         const auto& t=expedition::trip();
         const bool resume=!g.resume_image.empty() && t.stage()==expedition::Stage::Loading;
+#ifdef MGMP_LOCAL_HOME_PROBE
+        if (resume || !probe_requested || probe_play_run!=t.id() || t.slot()!=0) return -1;
+#endif
         if (!session_ready() || !g.enter_local || (!resume && t.stage()!=expedition::Stage::Local)) return -1;
         Names roster{};
         if (!read_slot_names(ss,roster)) return -1;
@@ -1740,6 +1769,36 @@ const void* savefile_redirect_load() {
 }
 
 void savefile_on_button_update(void* button) {
+#ifdef MGMP_LOCAL_HOME_PROBE
+    // The test runner publishes the lab directory only after verifying both
+    // processes, the same live run and the established loopback connection.
+    if (!probe_play_run && button && g.button_click && g.on && session_ready() && session_native_box() &&
+        config().test_copy && expedition::trip().stage()==expedition::Stage::Picking &&
+        hooks_is_live(T_SaveSelUpdate) && hooks_is_live(T_SaveSlotClick) && hooks_is_live(T_MewDirectorInit)) {
+        char label[64]{};
+        if (!mem_read_std_string((const uint8_t*)button+kBtn_Name,label,sizeof(label)) ||
+            strcmp(label,kBtnName_MainMenuPlay)) return;
+        const auto root = expedition::Path(config().test_root);
+        if (GetFileAttributesW(root.c_str())==INVALID_FILE_ATTRIBUTES) return;
+        ensure_dir();
+        const auto path = local_slot("",0);
+        if (path.empty() || GetFileAttributesW(path.c_str())==INVALID_FILE_ATTRIBUTES) return;
+        const auto marker = expedition::Path(g.dir).parent_path()/L".mgmp-local-pair";
+        char role[8]{};
+        DWORD n=0;
+        const auto file=CreateFileW(marker.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,
+                                    OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+        if (file==INVALID_HANDLE_VALUE) return;
+        const bool ok=ReadFile(file,role,sizeof(role),&n,nullptr)!=0;
+        CloseHandle(file);
+        const char* expected=g.is_client?"guest":"host";
+        if (!ok || n!=strlen(expected) || memcmp(role,expected,n)) return;
+        probe_play_run=expedition::trip().id();
+        log_line("HOME","verified private profile and Play button");
+        g.button_click(button,false);
+    }
+    return;
+#endif
     // THE CHEAP TESTS FIRST, AND THE ORDER IS THE POINT. This runs for every
     // button in the game on every frame, so everything above the name read is
     // a load and a branch, and g.pending is false for all of a normal session.

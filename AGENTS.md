@@ -25,11 +25,13 @@ Shared-run co-op multiplayer for Mewgenics (2–4 players, direct-IP TCP, inject
 
 ## Build, Verify & Debug Workflow
 
+- **P57 default:** Run focused offline tests first. For live tests prefer an isolated local host and guest on one PC, using the CLI before desktop automation. Reserve a separate guest machine for platform, cross-machine or release checks that need it.
+  - After the [local dual-client setup](docs/testing/local-dual-client-handoff.zh-CN.md), run `python -B tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --home` in PowerShell. Use `--mod` with the menu build for menu-only checks. Keep `MGMP_LOCAL_MENU_PROBE` and `MGMP_LOCAL_HOME_PROBE` off in regular builds.
 - **Build:** `cmake --build build --config Release` → outputs `build\Release\mgmp.dll` and `build\Release\mgmp_loader.exe`. Runtime trace logs are written to `build\Release\mgmp_trace_*.log`.
 - **Desync triage:** `python tools/diff_desync.py <host_trace.log> <client_trace.log>` — pinpoints the first diverging turn hash (`rng`/`state`/`queue`) or `HALT`/`CRASH` and dumps paired context.
 - **Verify signatures:** `python tools/verify_sigs.py "<path-to-Mewgenics.exe>"` — run whenever `mgmp_addresses.h` or `mgmp_sigs.generated.h` changes.
 - **Inspect game data:** `python tools/gpak.py "<path-to-resources.gpak>" <filter>` to inspect `.gon` files inside the ~5 GB archive.
-- **Local 2-instance test (`tools/net_test.ps1`):**
+- **Legacy shared-save diagnostic (`tools/net_test.ps1`, opt-in only):**
   - Derives `build_host/` and `build_client/` configs from `build\Release\mgmp.json` (not `build\mgmp.json`).
   - Both instances share `%APPDATA%` saves — run `save_snapshot.ps1 -Snapshot` first.
 

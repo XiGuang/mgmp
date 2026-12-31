@@ -123,12 +123,16 @@ def installed():
     return game, str(76561197960265728 + user)
 
 
-def profiles():
+def campaign_files():
     root = Path(os.environ["APPDATA"]) / "Glaiel Games/Mewgenics"
     # mx* files are working mirrors. Compare all real campaign files on disk
     # without opening a database or taking a checkpoint.
-    result = {p: sha(p) for p in root.glob("*/saves/*.sav")
-              if re.fullmatch(r"(?:steam)?campaign\d+\.sav", p.name, re.I)}
+    return {p: sha(p) for p in root.glob("*/saves/*.sav")
+            if re.fullmatch(r"(?:steam)?campaign\d+\.sav", p.name, re.I)}
+
+
+def profiles():
+    result = campaign_files()
     check(result, "no_campaign_files")
     return result
 
@@ -376,12 +380,14 @@ def combat_nodes(m):
 
 class Lab:
     run_prefix = "lab-"
+    menu_timeout = 45
 
     def __init__(self, scenario, build, guest_path=False):
         self.bin = build.resolve() / "Release"
         self.scenario = scenario
         self.guest_path = guest_path
         self.clients = {}
+        self.connected_run = None
         self.slots = {}
         self.key = secrets.token_hex(16) if scenario in CONTROL_SCENARIOS else None
         self.keys = {"solo": self.key} if self.key else {}
@@ -478,6 +484,10 @@ class Lab:
               and json.loads((folder / "mgmp.json").read_bytes()) == self.profile(role)
               and self.slots[role] == sha(folder / "mgmp-lab" / self.account / "campaign01.sav"),
               "deployment_changed")
+        self.launch_verified(role, explicit)
+
+    def launch_verified(self, role, explicit, on_startup=None):
+        folder = self.root / role
         # The documented explicit-path launch still runs the original Steam
         # initialization. A Steam relaunch must create a new process.
         mode = "path" if explicit else "default"
@@ -502,7 +512,7 @@ class Lab:
         check(processes_match(all_games, self.clients), "unexpected_process")
         self.mark(role + "_module_and_pid")
         history = self.report.setdefault("startup", {}).setdefault(role, [])
-        until = time.monotonic() + 45
+        until = time.monotonic() + self.menu_timeout
         while time.monotonic() < until:
             try:
                 s = snapshot(folder, client["pid"])["state"]
@@ -511,6 +521,8 @@ class Lab:
                     raise
                 time.sleep(.25)
                 continue
+            if on_startup:
+                on_startup(s)
             if startup(history, s) and s["role"] == ("solo" if role in self.keys else role):
                 check(len(list(folder.glob("mgmp_trace_*.log"))) == 1, "missing_trace")
                 self.mark(role + "_menu_and_trace")
@@ -974,6 +986,7 @@ class Lab:
                     check(host["role"] == "host" and guest["role"] == "guest"
                           and host.get("run") and host["run"] == guest.get("run"),
                           "wrong_session", "FAIL")
+                    self.connected_run = host["run"]
                     self.mark("same_loopback_session")
                     break
                 time.sleep(.25)
@@ -986,18 +999,18 @@ class Lab:
             self.mark(role + ("_background_frames" if background and focus(c["pid"]) is False
                               else "_frames"))
 
+    def verify_campaigns(self):
+        check(campaign_files() == self.before, "campaign_changed", "FAIL")
+        self.mark("campaign_bytes_unchanged")
+
     def cleanup(self):
         for client in reversed(list(self.clients.values())):
-            processes(close=client)
-            until = time.monotonic() + 15
-            while client in processes() and time.monotonic() < until:
-                time.sleep(.4)
+            close_client(client)
         check(not processes(), "game_still_running")
         if self.clients:
             self.mark("closed")
         if self.before is not None:
-            check(profiles() == self.before, "campaign_changed", "FAIL")
-            self.mark("campaign_bytes_unchanged")
+            self.verify_campaigns()
         for role in self.keys:
             cfg = self.root / role / "mgmp.json"
             if cfg.is_file() and cfg.resolve() == cfg and cfg.stat().st_nlink == 1:
@@ -1028,6 +1041,13 @@ class Lab:
 
 def processes_match(actual, expected):
     return len(actual) == len(expected) and all(c in actual for c in expected.values())
+
+
+def close_client(client):
+    processes(close=client)
+    until = time.monotonic() + 15
+    while client in processes() and time.monotonic() < until:
+        time.sleep(.4)
 
 
 def main():

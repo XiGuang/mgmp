@@ -1,5 +1,6 @@
 """Offline lab guards. No loader, desktop or user profile required."""
 import json
+import sqlite3
 from pathlib import Path
 import sys
 import tempfile
@@ -8,7 +9,308 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from automation import lab, steam_launch
+from automation import lab, local_menu, local_profiles, steam_launch
+
+
+class LocalMenuTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        # Match lab.ROOT even when the runner's TEMP uses an 8.3 alias.
+        self.root = Path(tmp.name).resolve()
+        source = self.root / "source"
+        self.game = source / "Mewgenics.exe"
+        for name in local_profiles.PAYLOAD:
+            (source / name).parent.mkdir(exist_ok=True, parents=True)
+            (source / name).write_bytes(b"fixture")
+        (source / local_profiles.INI).write_bytes(b"[Settings]\r\n#AccountId=0\r\nOther=yes\r\n")
+        self.enterContext(patch.object(lab, "ROOT", self.root))
+        self.enterContext(patch.object(lab, "RESULTS", self.root))
+        self.enterContext(patch.dict(lab.os.environ, APPDATA=str(self.root), SystemRoot=str(self.root)))
+        self.enterContext(patch.object(lab.subprocess, "check_output", return_value=b"fixture"))
+        self.processes = self.enterContext(patch.object(lab, "processes", return_value=[]))
+        self.run_script = self.enterContext(patch.object(lab, "run"))
+        self.probe = local_menu.NativePair(self.game, self.root)
+        self.probe.appdata = self.root / "Glaiel Games/Mewgenics"
+        self.enterContext(patch.object(local_profiles, "game_profiles", return_value=self.probe.appdata))
+
+    def simulate_windows(self, args, **kwargs):
+        for account in self.probe.accounts.values():
+            (account / "logs").mkdir(exist_ok=True)
+            (account / "logs/debug.log").write_bytes(b"boot")
+            (account / "saves").mkdir(exist_ok=True)
+            (account / "saves/test00.sav").write_bytes(b"SQLite format 3\0")
+        return lab.subprocess.CompletedProcess(args, 0, b"PAIR_OK", b"")
+
+    def test_wrong_build_or_running_client_never_launched(self):
+        with self.assertRaisesRegex(lab.Stop, "wrong_local_game_build"):
+            local_menu.verify_game(self.game)
+        self.processes.return_value = [{"pid": 42}]
+        with self.assertRaisesRegex(lab.Stop, "preexisting_game"):
+            self.probe.prepare()
+        self.run_script.assert_not_called()
+
+    def test_skip_binding_preserves_other_controls(self):
+        prior = (b"other 1\r\nzcontrolbinding_skip_0_type 5\r\n"
+                 b"zcontrolbinding_skip_numbindings 1\r\nvolume 5\r\n")
+        edited = local_menu.skip_binding(prior)
+        self.assertIn(b"zcontrolbinding_skip_1_buttonid 64", edited)
+        self.assertIn(b"zcontrolbinding_skip_numbindings 2", edited)
+        self.assertIn(b"zcontrolbinding_skip_0_type 5", edited)
+        self.assertTrue(edited.endswith(b"volume 5\r\n"))
+        self.assertIn(b"zcontrolbinding_skip_numbindings 1", local_menu.skip_binding(b"other 1"))
+        self.assertIsNone(local_menu.skip_binding(prior + b"zcontrolbinding_pause_0_buttonid 64\n"))
+        self.assertIsNone(local_menu.skip_binding(b"zcontrolbinding_skip_numbindings 3\n"))
+        with self.assertRaisesRegex(lab.Stop, "unexpected_skip_bindings"):
+            local_menu.skip_binding(prior + prior)
+
+    def test_skip_only_active_startup_cutscene_and_release_once(self):
+        film = dict(name="Cutscene", suspended=False, controllable=True)
+        intro = dict(pid=11, role="host", switching=False, scene="PauseMenu",
+                     scenes=[film, dict(name="PauseMenu", suspended=False)])
+        menu = dict(intro, scene="MainMenu", scene_controllable=True, scenes=[])
+        info = {}
+        with patch.object(local_menu, "game_window", return_value=42), \
+                patch.object(local_menu, "skip_key", return_value=True) as key:
+            hold = local_menu.IntroHold("host", info, True)
+            for state in (dict(intro, role="guest"), dict(intro, switching=True),
+                          dict(intro, scenes=[dict(film, suspended=True)]),
+                          dict(intro, scenes=[film, dict(name="House", suspended=False)])):
+                hold.observe(state)
+            local_menu.IntroHold("host", {}, False).observe(intro)
+            key.assert_not_called()
+            hold.observe(intro)
+            hold.observe(intro)
+            key.assert_called_once_with(42, 11, True)
+            hold.observe(menu)
+            hold.observe(intro)
+            hold.release()
+            self.assertEqual(key.call_count, 2)
+            key.assert_called_with(42, 11, False)
+        self.assertEqual(info["hold"], "released")
+        self.assertIn("menu_ms", info)
+
+    def test_skip_releases_after_deadline_even_if_film_continues(self):
+        state = dict(pid=12, role="guest", switching=False, scene="Cutscene",
+                     scenes=[dict(name="Cutscene", suspended=False, controllable=True)])
+        with patch.object(local_menu, "game_window", return_value=77), \
+                patch.object(local_menu, "skip_key", return_value=True) as key, \
+                patch.object(time, "monotonic", side_effect=[0, 1, 5, 5, 6]):
+            hold = local_menu.IntroHold("guest", {}, True)
+            for _ in range(3):
+                hold.observe(state)
+            self.assertEqual(key.call_count, 2)
+            key.assert_called_with(77, 12, False)
+
+    def test_private_settings_restored_after_probe_failure(self):
+        probe = local_menu.LocalHome(self.game, self.root)
+        path = self.root / "settings.txt"
+        path.write_bytes(b"temporary")
+        probe.settings[path] = b"before"
+        with patch.object(local_menu.LocalPair, "cleanup", side_effect=lab.Stop("failed_check")), \
+                self.assertRaisesRegex(lab.Stop, "failed_check"):
+            probe.cleanup()
+        self.assertEqual(path.read_bytes(), b"before")
+        self.assertIn("intro_settings_restored", probe.report["checks"])
+
+    def test_no_campaign_and_no_mod_are_distinct_from_handshake(self):
+        with patch.object(local_menu, "GAME_SHA", lab.sha(self.game).hex()):
+            self.run_script.side_effect = self.simulate_windows
+            report = self.probe.execute()
+        self.assertEqual(report["status"], "PASS")
+        self.assertIn("handshake", report["uncovered"])
+        self.assertNotIn("same_loopback_session", report["checks"])
+        self.assertIn("no_existing_campaigns", report["checks"])
+        self.assertIn("separate_profile_writes", report["checks"])
+        with self.assertRaisesRegex(lab.Stop, "no_campaign_files"):
+            lab.profiles()
+
+    def test_distinct_persistent_accounts_and_unchanged_source(self):
+        original = (self.game.parent / local_profiles.INI).read_bytes()
+        self.probe.before = {}
+        self.probe.prepare_profiles()
+        accounts = self.probe.accounts.copy()
+        self.assertNotEqual(accounts["host"], accounts["guest"])
+        for role, account in accounts.items():
+            expected = local_profiles.profile_ini(original, int(account.name) - local_profiles.BASE)
+            self.assertEqual((self.probe.pair / role / local_profiles.INI).read_bytes(), expected)
+        self.assertEqual((self.game.parent / local_profiles.INI).read_bytes(), original)
+        self.probe.prepare_profiles()
+        self.assertEqual(accounts, self.probe.accounts)
+        (accounts["guest"] / ".mgmp-local-pair").write_text("host")
+        with self.assertRaisesRegex(lab.Stop, "unowned_profile"):
+            self.probe.prepare_profiles()
+
+    def test_loopback_must_belong_to_both_games(self):
+        probe = local_menu.LocalMenu(self.game, self.root)
+        probe.clients = {"host": {"pid": 11}, "guest": {"pid": 12}}
+        probe.port = 25000
+        host = dict(OwningProcess=11, LocalAddress="127.0.0.1", RemoteAddress="127.0.0.1",
+                    LocalPort=25000, RemotePort=30000)
+        guest = dict(host, OwningProcess=12, LocalPort=30000, RemotePort=25000)
+        self.run_script.return_value.returncode = 0
+        self.run_script.return_value.stdout = json.dumps([guest, host])
+        self.assertEqual(probe.peer_port(), 30000)
+        for rows in ([], [host], [host, guest, host], [host, dict(guest, OwningProcess=13)],
+                     [host, dict(guest, LocalPort=30001)], [host, dict(guest, RemoteAddress="::1")]):
+            self.run_script.return_value.stdout = json.dumps(rows)
+            with self.assertRaisesRegex(lab.Stop, "wrong_loopback_endpoints"):
+                probe.peer_port()
+
+    def watch_menu(self, change=None, ports=(30000, 30000)):
+        probe = local_menu.LocalMenu(self.game, self.root)
+        probe.connected_run = "12345"
+        probe.clients = {"host": {"pid": 11}, "guest": {"pid": 12}}
+        self.processes.return_value = list(probe.clients.values())
+
+        def snapshots():
+            for tick in range(11):
+                for role in ("host", "guest"):
+                    state = dict(connected=True, role=role, run="12345", tick_ms=tick,
+                                 scene="MainMenu", scenes=[dict(name="MainMenu", suspended=False)],
+                                 switching=False, scene_controllable=True)
+                    if tick == 4 and role == "guest" and change:
+                        state.update(change)
+                    yield {"state": state}
+        with patch.object(lab.Lab, "probe"), patch.object(time, "sleep") as sleep, \
+                patch.object(lab, "focus", side_effect=lambda pid: pid == 11), \
+                patch.object(probe, "verify_disconnect") as disconnect, \
+                patch.object(probe, "peer_port", side_effect=ports), \
+                patch.object(probe, "read", side_effect=snapshots()):
+            probe.probe()
+        self.assertEqual(sleep.call_count, 10)
+        disconnect.assert_called_once_with(10)
+        return probe.report
+
+    def test_stable_menu_requires_repeated_observations(self):
+        report = self.watch_menu()
+        self.assertEqual(report["menu_watch"]["samples"], 11)
+        self.assertEqual(report["menu_watch"]["background_samples"], {"host": 0, "guest": 11})
+        self.assertIn("stable_menu_session", report["checks"])
+        with self.assertRaisesRegex(lab.Stop, "loopback_connection_changed"):
+            self.watch_menu(ports=(30000, 30001))
+
+    def test_transient_menu_failures_are_not_hidden_by_later_frames(self):
+        for change, reason in ((dict(run="54321"), "session_changed"),
+                               (dict(connected=False), "session_changed"),
+                               (dict(role="host"), "session_changed"),
+                               (dict(switching=True), "left_menu"),
+                               (dict(tick_ms=3), "stalled")):
+            with self.subTest(change=change), self.assertRaisesRegex(lab.Stop, "guest_" + reason):
+                self.watch_menu(change)
+
+    def test_guest_exit_requires_fresh_disconnected_host_frame(self):
+        probe = local_menu.LocalMenu(self.game, self.root)
+        host, guest = {"pid": 11}, {"pid": 12}
+        probe.clients = dict(host=host, guest=guest)
+        self.processes.return_value = [host]
+        state = dict(connected=False, tick_ms=14, scene="MainMenu", switching=False,
+                     scenes=[dict(name="MainMenu", suspended=False)], scene_controllable=True)
+        frames = [{"state": s} for s in (dict(state, tick_ms=10), dict(state, connected=True),
+                                         dict(state, switching=True), state)]
+        with patch.object(lab, "close_client") as close, patch.object(time, "sleep"), \
+                patch.object(probe, "read", side_effect=frames) as read:
+            probe.verify_disconnect(10)
+        close.assert_called_once_with(guest)
+        self.assertEqual(probe.clients, {"host": host})
+        self.assertEqual(read.call_count, 4)
+        self.assertIn("host_observed_disconnect", probe.report["checks"])
+
+    def test_two_windows_without_profile_writes_do_not_pass(self):
+        self.run_script.return_value = lab.subprocess.CompletedProcess([], 0, b"PAIR_OK", b"")
+        with patch.object(local_menu, "GAME_SHA", lab.sha(self.game).hex()):
+            self.assertEqual(self.probe.execute()["reason"], "shared_or_missing_profile_file")
+
+    def test_home_probe_stages_only_distinct_idle_backups(self):
+        probe = local_menu.LocalHome(self.game, self.root)
+        probe.accounts = {"host": self.root / "host", "guest": self.root / "guest"}
+        probe.before = {}
+        for name, away in (("host", 0), ("away", 1), ("one", 0), ("two", 0)):
+            path = self.root / name / "saves/campaign01.sav"
+            backup = probe.root / "campaign-backup" / name / path.name
+            backup.parent.mkdir(parents=True)
+            db = sqlite3.connect(backup)
+            with db:
+                db.execute("CREATE TABLE properties(key,data)")
+                db.execute("INSERT INTO properties VALUES ('on_adventure',?)", (away,))
+                db.execute("CREATE TABLE files(key,data)")
+                db.execute("INSERT INTO files VALUES ('house_state',?)", (name,))
+            db.close()
+            probe.before[path] = lab.sha(backup)
+            if name == "one":
+                with self.assertRaisesRegex(lab.Stop, "need_two_distinct_homes"):
+                    probe.stage_homes()
+        probe.stage_homes()
+        for role, name in (("host", "one"), ("guest", "two")):
+            folder = probe.root / role
+            self.assertFalse((folder / "mgmp-lab").exists())
+            slot = folder / "pending" / role / "campaign01.sav"
+            self.assertEqual(lab.sha(slot), probe.before[self.root / name / "saves/campaign01.sav"])
+            self.assertEqual(slot.stat().st_nlink, 1)
+
+    def test_home_requires_live_mirror_and_matching_actors(self):
+        probe = local_menu.LocalHome(self.game, self.root)
+        probe.connected_run = "456"
+        probe.report["homes"] = {}
+        state = dict(connected=True, role="host", run="456", scene="House", stage="home",
+                     scene_controllable=True, switching=False, tick_ms=13, home_source="session_home",
+                     lab_mirror_live=True, empty_box_verified=True, app_layout=True, save_idle=True)
+        data = {"cats": [{"live_location": "assigned"}]}
+        with patch.object(probe, "read", return_value=dict(state=state, data=data)):
+            self.assertEqual(probe.observe_home("host"), 13)
+            for field in ("lab_mirror_live", "empty_box_verified", "scene_controllable", "app_layout", "save_idle"):
+                with patch.dict(state, {field: False}):
+                    self.assertIsNone(probe.observe_home("host"))
+            with patch.dict(data, cats=[{"live_location": "assigned"}, {"live_location": "unobserved"}]):
+                self.assertIsNone(probe.observe_home("host"))
+            with patch.dict(state, run="789"), self.assertRaisesRegex(lab.Stop, "session_changed"):
+                probe.observe_home("host")
+
+    def test_duplicate_account_and_shared_save_rejected(self):
+        with self.assertRaisesRegex(lab.Stop, "unexpected_local_profile"):
+            local_profiles.profile_ini(b"AccountId=1\nAccountId=2", 123456789)
+        self.probe.before = {}
+        self.probe.prepare_profiles()
+        self.simulate_windows([])
+        saves = [account / "saves" for account in self.probe.accounts.values()]
+        first = saves[0] / "steamcampaign01.sav"
+        first.write_bytes(b"test")
+        (saves[1] / first.name).hardlink_to(first)
+        self.probe.before = lab.campaign_files()
+        with self.assertRaisesRegex(lab.Stop, "shared_or_missing_profile_file"):
+            self.probe.prepare_profiles()
+
+    def test_interactive_allows_only_its_two_profiles_to_change(self):
+        self.probe.interactive = True
+        self.probe.before = {}
+        self.probe.prepare_profiles()
+        self.simulate_windows([])
+        for account in self.probe.accounts.values():
+            (account / "saves/steamcampaign01.sav").write_bytes(b"test")
+        self.probe.verify_campaigns()
+        other = self.root / "Glaiel Games/Mewgenics/other/saves"
+        other.mkdir(parents=True)
+        (other / "steamcampaign01.sav").write_bytes(b"unexpected")
+        with self.assertRaisesRegex(lab.Stop, "campaign_changed"):
+            self.probe.verify_campaigns()
+
+    def test_pending_write_and_changed_campaign(self):
+        slot = self.root / "Glaiel Games/Mewgenics/123/saves/campaign01.sav"
+        slot.parent.mkdir(parents=True)
+        slot.write_bytes(b"initial")
+        sidecar = Path(str(slot) + "-wal")
+        sidecar.touch()
+        with patch.object(local_menu, "GAME_SHA", lab.sha(self.game).hex()):
+            self.assertEqual(self.probe.execute()["reason"], "pending_campaign_write")
+            self.run_script.assert_not_called()
+            sidecar.unlink()
+            probe = local_menu.NativePair(self.game, self.root)
+            probe.prepare()
+            slot.write_bytes(b"changed")
+            with self.assertRaisesRegex(lab.Stop, "campaign_changed"):
+                probe.cleanup()
+            self.assertEqual((probe.root / "campaign-backup/123/campaign01.sav").read_bytes(), b"initial")
+            self.assertEqual(slot.read_bytes(), b"changed")
 
 
 class LabTests(unittest.TestCase):
