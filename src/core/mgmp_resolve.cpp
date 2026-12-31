@@ -85,7 +85,15 @@ bool resolve_init(uintptr_t module_base) {
     for (int i = 0; i < T_COUNT; ++i) {
         // Anchors are chosen against the profile, which sig_parse could not see
         // when the table was a literal; sig_resolve re-parses, so this is free.
-        const SigResolution r = sig_resolve(module_base, text, kTargetSigs[i]);
+        auto target = kTargetSigs[i];
+#ifdef MGMP_LOCAL_MENU_PROBE
+        // The short return-success prologue also occurs at 0xB6A90 in
+        // c3a41e. Include the XMM save and director member access.
+        if (i == T_ReturnHouseSuccess)
+            target.pattern = "48 89 5C 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 D9 48 81 EC B0 00 00 00 "
+                             "0F 29 B4 24 A0 00 00 00 48 8B F1 48 81 C1 A8 04 00 00";
+#endif
+        const SigResolution r = sig_resolve(module_base, text, target);
         note("target", kTargetSigs[i].name, r);
         if (r.ok) {
             g_target[i] = r.addr;
@@ -102,7 +110,19 @@ bool resolve_init(uintptr_t module_base) {
     }
 
     for (int i = 0; i < C_COUNT; ++i) {
-        const SigResolution r = sig_resolve(module_base, text, kCallSigs[i]);
+        auto call = kCallSigs[i];
+#ifdef MGMP_LOCAL_MENU_PROBE
+        // c3a41e: the pool reference distinguishes two identical initializers.
+        // The constructor installs the ActSelectionScreen RTTI vtable at +0xbc.
+        if (i == C_CreateActSelection)
+            call = {0x003C3910, call.name,
+                    "48 89 6C 24 20 57 48 83 EC 20 80 B9 B0 04 00 00 00 48 8B EA 48 8B F9 74 0D "
+                    "33 C0 48 8B 6C 24 48 48 83 C4 20 5F C3 48 89 5C 24 38 48 8D 0D 2E 60 01 01"};
+#endif
+        const SigResolution r = sig_resolve(module_base, text, call);
+#ifdef MGMP_LOCAL_MENU_PROBE
+        if (i == C_CreateActSelection && (!r.ok || r.drift)) return false;
+#endif
         note("call  ", kCallSigs[i].name, r);
         if (r.ok) {
             g_call[i] = r.addr;
@@ -114,7 +134,18 @@ bool resolve_init(uintptr_t module_base) {
     }
 
     for (int i = 0; i < D_COUNT; ++i) {
-        const SigResolution r = sig_resolve_data(module_base, text, kSigData[i]);
+        auto data = kSigData[i];
+#ifdef MGMP_LOCAL_MENU_PROBE
+        // 16cc79c: Application allocates 0xf38 bytes here, not 0xf50.
+        if (i == D_ApplicationBase)
+            data = {0x013BB790, data.name,
+                    "48 83 EC 28 B9 38 0F 00 00 E8 ? ? ? ? 48 89 44 24 30 48 8B C8 E8 ? ? ? ? 90 48 89 05 ? ? ? ? 48 83 C4 28",
+                    31, 35};
+#endif
+        const SigResolution r = sig_resolve_data(module_base, text, data);
+#ifdef MGMP_LOCAL_MENU_PROBE
+        if (i == D_ApplicationBase && (!r.ok || r.drift)) return false;
+#endif
         note("data  ", kSigData[i].name, r);
         if (r.ok) {
             g_data[i] = r.addr;
@@ -140,6 +171,9 @@ bool resolve_init(uintptr_t module_base) {
                     "re-pin the hints and shrink startup back to zero scanning.");
     }
 
+#ifdef MGMP_LOCAL_MENU_PROBE
+    if (g_failed) return false;
+#endif
     return !critical_lost;
 }
 

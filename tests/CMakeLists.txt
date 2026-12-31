@@ -297,6 +297,16 @@ target_include_directories(test_resolve_live PRIVATE ${CMAKE_SOURCE_DIR}/src/cor
 add_test(NAME test_resolve_live COMMAND test_resolve_live)
 set_tests_properties(test_resolve_live PROPERTIES SKIP_RETURN_CODE 77)
 
+if(MGMP_LOCAL_MENU_PROBE)
+    add_executable(test_resolve_legacy test_resolve_legacy.cpp
+        ${CMAKE_SOURCE_DIR}/src/core/mgmp_sigscan.cpp
+        ${CMAKE_SOURCE_DIR}/src/core/mgmp_resolve.cpp)
+    target_include_directories(test_resolve_legacy PRIVATE ${CMAKE_SOURCE_DIR}/src/core)
+    target_compile_definitions(test_resolve_legacy PRIVATE MGMP_LOCAL_MENU_PROBE)
+    add_test(NAME test_resolve_legacy COMMAND test_resolve_legacy)
+    set_tests_properties(test_resolve_legacy PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 add_executable(test_battleid test_battleid.cpp)
 target_include_directories(test_battleid PRIVATE ${CMAKE_SOURCE_DIR}/src/session)
 add_test(NAME test_battleid COMMAND test_battleid)
@@ -351,6 +361,9 @@ if(MGMP_TEST_PYTHON)
         "${CMAKE_CURRENT_SOURCE_DIR}/test_strict_trace.py")
     add_test(NAME test_automation_lab COMMAND "${MGMP_TEST_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test_automation_lab.py")
+    add_test(NAME test_configured_pair COMMAND "${MGMP_TEST_PYTHON}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/test_configured_pair.py" "$<TARGET_FILE:test_expedition_link>")
+    set_tests_properties(test_configured_pair PROPERTIES TIMEOUT 40 LABELS tcp)
     add_test(NAME test_battle_sync COMMAND "${MGMP_TEST_PYTHON}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/test_battle_sync.py")
     add_test(NAME test_paired_driver COMMAND "${MGMP_TEST_PYTHON}" -B

@@ -549,6 +549,13 @@ int follow_game(const wchar_t* game, const wchar_t* dll, const wchar_t* dir,
 
 int wmain(int argc, wchar_t** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);   // progress must survive a hard exit
+#ifdef MGMP_LOCAL_MENU_PROBE
+    if (argc != 2 || !std::filesystem::path(argv[1]).is_absolute() ||
+        _wcsicmp(std::filesystem::path(argv[1]).filename().c_str(), L"Mewgenics.exe")) {
+        fwprintf(stderr, L"Menu probe only. Use tools/automation/local_menu.py.\n");
+        return 1;
+    }
+#endif
 
     wchar_t dir[MAX_PATH];
     loader_dir(dir);
@@ -660,7 +667,12 @@ int wmain(int argc, wchar_t** argv) {
         if (!entry_point_of(pi.hProcess, image_base, &entry))
             return abort_launch(L"could not read the target's PE entry point");
 
+#ifdef MGMP_LOCAL_MENU_PROBE
+        // ebc525a: FrameBegin moved, its guarded 16-byte prologue did not.
+        uintptr_t park_at = image_base + 0x009A9D80;
+#else
         uintptr_t park_at = image_base + mgmp::kParkRva;
+#endif
         wprintf(L"[*] image base %p, entry %p, park %p (FrameBegin)\n",
                 (void*)image_base, (void*)entry, (void*)park_at);
 

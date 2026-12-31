@@ -1,5 +1,64 @@
 # 本机诊断测试
 
+### 旧客户端双开实验
+
+仅用于 `experiment/local-dual-client` 分支，支持历史提交 `ebc525a` 记录的可执行文件。指定游戏目录或可执行文件路径。已有游戏在运行时会拒绝启动。在仓库根目录用 Python 3.13 运行以下命令。
+
+```powershell
+python -B tools/automation/local_menu.py $env:MEWGENICS_EXE
+python -B tools/automation/local_menu.py $env:MEWGENICS_EXE --interactive
+```
+
+第一条是冒烟测试，检查三次窗口响应后自动请求关闭。第二条保留两个原生窗口，允许分别使用测试槽，手动退出两个窗口后再核对结果。两条都不加载模组。仅适用于本次验证的旧版离线目录及其已有配置，登记版 Steam 安装请用下一节。
+
+**自动跳过开场**　下文的 `--mod` 和 `--home` 测试默认自动跳过。需要完整播放时追加 `--no-skip-intro`。两个原生窗口模式无法确认开场场景，保留原有行为。
+
+脚本只在对应的隔离测试档临时添加 F7 跳过绑定。若已有 F7 绑定或三个跳过绑定，会等待正常播放。脚本按两端各自的进程号找到游戏窗口，在可操作的开场 `Cutscene` 上长按一次，场景切换或达到四秒时松开。不移动鼠标或切换前台。报告的 `intro.host`、`intro.guest` 记录按键状态、长按时长和从启动加载器到菜单的毫秒数。
+
+游戏关闭后恢复两端原始设置并记录 `intro_settings_restored`。如果脚本被外部终止，原始文件保存在本轮各角色目录的 `settings-before.txt`。脚本能自动运行双开、握手、选档进家和退出流程。可按进程用 `mgmp_ctl --live --json --pid <PID> snapshot` 读取状态，旧版测试构建没有启用通用 `--control` 命令。
+
+首次运行在 `build_local_profiles/{host,guest}` 建立两份完整测试副本，约需 10.2 GB 可用空间。仅在副本中分别设置本地档案编号，原安装不改动。两组战役、日志和设置位于各自的 AppData 子目录。后续固定复用这对编号，启动前核对源文件、配置、档案标记和文件链接，拒绝接管已有的其他档案。两边都能使用一号槽。开场对话期间退出可能仍显示空槽。
+
+每轮先备份战役，结束后检查两个档案是否都更新了日志并有独立的测试数据库。冒烟模式核对所有战役不变，交互模式允许两份专用测试档变化。备份和报告保存在 `build/test-results/local-menu-*/`。若关闭失败，检查窗口并手动退出。脚本不会强杀进程或恢复存档。不要提交副本、编号、日志或存档。
+
+**实机菜单测试**　将 `MEWGENICS_EXE` 指向上述旧客户端。使用独立的只读诊断构建，禁用选档和游戏叠层。原版目录和模组副本分别校验，若安全软件阻止加载，应保留诊断信息并停止这轮测试。
+
+```powershell
+cmake -S . -B build_local_menu -A x64 -DMGMP_BUILD_TESTS=ON -DMGMP_LIVE_INSPECT=ON -DMGMP_LIVE_CONTROL=OFF -DMGMP_LOCAL_MENU_PROBE=ON
+cmake --build build_local_menu --config Release --target mgmp mgmp_ctl mgmp_loader
+python -B tools/automation/local_menu.py $env:MEWGENICS_EXE --mod
+```
+
+两端到达可操作的主菜单后，查看本轮 `report.json` 中的 `checks` 和 `menu_watch`。
+
+- `same_loopback_session` 表示两端角色正确，均已连接且会话编号相同。脚本还会检查房主仅监听 127.0.0.1。
+- `stable_menu_session` 要求 11 轮采样期间会话编号不变、两端均在主菜单且帧时间戳递增。首尾两次 TCP 表快照必须显示同一对游戏进程使用相同的回环端口互连。`background_samples` 只统计读取前后均确认处于后台的次数。
+- `guest_exited` 和 `host_observed_disconnect` 分别表示客机已退出，房主在后续主菜单帧报告离线。最后关闭房主，核对所有战役和两份档案的写入位置。仅当整轮 `status` 为 `PASS` 才算通过。此流程不覆盖进家、战斗或结算。
+
+**双端选档进家**　使用第三个独立构建目录。将 `MGMP_LEGACY_EXE` 设为旧版可执行文件的完整路径。正式构建保持两个 `MGMP_LOCAL_*` 实验开关关闭。两个实验构建均不启用通用实时控制或新版显示叠层。
+
+```powershell
+cmake -S . -B build_local_home -A x64 -DMGMP_BUILD_TESTS=ON -DMGMP_LIVE_INSPECT=ON -DMGMP_LIVE_CONTROL=OFF -DMGMP_LOCAL_MENU_PROBE=ON -DMGMP_LOCAL_HOME_PROBE=ON
+cmake --build build_local_home --config Release --target mgmp mgmp_ctl mgmp_loader test_resolve_legacy
+ctest --test-dir build_local_home -C Release -R '^test_resolve_legacy$' -V --no-tests=error
+python -B tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --home
+```
+
+离线地址测试只映射游戏文件，不启动游戏。未设置路径时会跳过。实机测试先备份所有战役，从两份专用档案之外的备份中查找 `on_adventure=0` 且有 `house_state` 的存档。要求恰好两份且内容不同，按备份路径排序，分别给房主和客机。脚本只读备份，核对 SQLite 完整性，给双方各复制一份到本轮目录。若返回 `need_two_distinct_homes`，不会启动游戏。
+
+两端握手并通过菜单持续采样后，脚本才把准备好的目录改名为 `mgmp-lab`。实验版核对档案角色、Play 按钮和本地选档列表，预览一号测试槽，再由原有测试存档流程创建各自的 `mx*.sav` 工作副本。原生选档点击仍受限。此模式自动退出，不提供手动游玩。
+
+查看 `build/test-results/local-home-*/report.json`。通过要求同一会话和端口上的两个小屋连续三轮可操作，帧时间戳递增，实时文件名与工作副本一致，数据库空闲，应用对象字段可读，符合条件的猫全部匹配场景实体，冒险箱四个位置均为空。退出后再次核对原战役和两份测试槽的字节。报告不包含存档内容、账号或猫咪编号。工作副本、备份和本机日志只留在本地。
+
+单独验证启动配置与 TCP 握手可运行下列回归。它创建两个独立的测试进程，用同一个配置生成函数指定两端角色。只接受回环监听、双方 Ready、相同非零会话编号及正常关闭。游戏场景、资源索引及存档使用测试数据。
+
+```powershell
+cmake --build build --config Release --target test_expedition_link
+ctest --test-dir build -C Release -R '^test_configured_pair$' --no-tests=error -V
+```
+
+### 登记的 Steam 客户端
+
 从仓库根目录使用 Python 3.13。按 [命令行指南](../MGMP-CTL.zh-CN.md) 构建 `build_inspect`，确保 Steam 登录、没有游戏进程且已获准进行实机测试。使用登记的 Steam Build 25143593，无需传账号、存档或安装路径。
 
 ```powershell
