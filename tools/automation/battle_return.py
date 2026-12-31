@@ -323,12 +323,20 @@ def replay_map(summary):
         import paired
     packet = summary['last_return_evidence']
     binding = packet['binding']
+    local = binding['mode'] == 'real_pair'
+    if local:
+        measured(summary.get('scenario') == 'encounter' and summary.get('game_build') == 'legacy-c3a41e'
+                 and summary.get('commit') == binding['kit_commit'] and binding['generation'] == 1
+                 and all(k in summary['checks'] for k in ('loopback_endpoints_verified',
+                         'both_live_homes', 'four_paired_identities', 'joint_map_verified', 'closed',
+                         'campaign_bytes_unchanged', 'fixture_bytes_unchanged', 'separate_profile_writes'))
+                 and summary['checks'].count('control_config_retired') == 2, 'invalid_local_round')
     measured(sync.number(binding['generation']) and binding['generation']
              and sync.digest(binding['kit_commit'], 40) and type(binding['started']) is str
-             and binding['started'] and binding['mode'] in ('fixture', 'two_real_steam')
+             and binding['started'] and binding['mode'] in ('fixture', 'two_real_steam', 'real_pair')
              and all(same(binding[k], summary[k]) for k in ('generation', 'kit_commit', 'started', 'mode')),
              'invalid_round_evidence')
-    if sync.number(summary.get('station_serial')) and summary['station_serial'] >= 12:
+    if local or (sync.number(summary.get('station_serial')) and summary['station_serial'] >= 12):
         measured(all('direct_count' in pair[side]['map'] and 'direct_other' in pair[side]['map']
                      for pair in packet['entry_maps'] + packet['readings'] for side in sync.SIDES),
                  'missing_map_edges')

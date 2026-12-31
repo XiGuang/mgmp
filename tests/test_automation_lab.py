@@ -71,7 +71,7 @@ class LocalMenuTests(unittest.TestCase):
         menu = dict(intro, scene="MainMenu", scene_controllable=True, scenes=[])
         info = {}
         with patch.object(local_menu, "game_window", return_value=42), \
-                patch.object(local_menu, "skip_key", return_value=True) as key:
+                patch.object(local_menu, "window_key", return_value=True) as key:
             hold = local_menu.IntroHold("host", info, True)
             for state in (dict(intro, role="guest"), dict(intro, switching=True),
                           dict(intro, scenes=[dict(film, suspended=True)]),
@@ -94,13 +94,80 @@ class LocalMenuTests(unittest.TestCase):
         state = dict(pid=12, role="guest", switching=False, scene="Cutscene",
                      scenes=[dict(name="Cutscene", suspended=False, controllable=True)])
         with patch.object(local_menu, "game_window", return_value=77), \
-                patch.object(local_menu, "skip_key", return_value=True) as key, \
+                patch.object(local_menu, "window_key", return_value=True) as key, \
                 patch.object(time, "monotonic", side_effect=[0, 1, 5, 5, 6]):
             hold = local_menu.IntroHold("guest", {}, True)
             for _ in range(3):
                 hold.observe(state)
             self.assertEqual(key.call_count, 2)
             key.assert_called_with(77, 12, False)
+
+    def test_pause_key_is_checked_in_each_private_profile(self):
+        valid = (b"zcontrolbinding_pause_numbindings 1\r\nzcontrolbinding_pause_0_buttonid 41\r\n"
+                 b"zcontrolbinding_pause_0_type 1\r\nzcontrolbinding_pause_0_direction 0\r\n")
+        check = local_menu.local_adventure.pause_binding
+        self.assertTrue(check(valid))
+        self.assertTrue(check(b"screen_mode windowed\n"))
+        for bad in (valid*2, valid.replace(b"41", b"42"), valid.replace(b"type 1", b"type 3"),
+                    valid.replace(b"direction 0", b"direction 1"), valid.replace(b"bindings 1", b"bindings 0")):
+            self.assertFalse(check(bad))
+
+    def test_pause_requires_the_requested_map_boundary(self):
+        for goal, mark in (("box", None), ("map", "joint_map_verified"), ("encounter", "joint_map_return")):
+            probe = local_menu.LocalBox(self.game, self.root, goal)
+            with patch.object(probe, "controller", return_value=(self.root, 5)):
+                for boundary in ("both_live_homes", "joint_map_verified", "joint_map_return"):
+                    probe.report["checks"] = [boundary]
+                    if mark == boundary:
+                        self.assertEqual(probe.check_control("host", "session suspend"), (self.root, 5))
+                    else:
+                        with self.assertRaisesRegex(lab.Stop, "control_process_changed"):
+                            probe.check_control("host", "session suspend")
+
+    def test_pause_needs_fresh_owner_and_open_request_and_releases_on_error(self):
+        probe = local_menu.LocalBox(self.game, self.root, "encounter")
+        probe.connected_run = "7"
+        state = dict(pid=12, role="guest", connected=True, run="7", switching=False, pair={"open_pause": True})
+        with patch.object(probe, "controller", return_value=(self.root, 12)), \
+                patch.object(probe, "read", return_value={"state": state}), \
+                patch.object(local_menu, "game_window", return_value=77), \
+                patch.object(local_menu, "window_key", return_value=True) as key:
+            for changed in (dict(run="8"), dict(role="host"), dict(pid=13), dict(connected=False),
+                            dict(switching=True)):
+                with patch.dict(state, changed), self.assertRaisesRegex(lab.Stop, "pause_session_changed"):
+                    probe.open_pause("guest")
+            for pair in ({}, {"open_pause": 1}, {"open_pause": False}):
+                with patch.dict(state, pair=pair):
+                    self.assertFalse(probe.open_pause("guest"))
+            key.assert_not_called()
+            with patch.object(time, "sleep", side_effect=OSError), self.assertRaises(OSError):
+                probe.open_pause("guest")
+            self.assertEqual(key.call_count, 2)
+            key.assert_called_with(77, 12, False, pause=True)
+
+    def test_pause_never_takes_focus_from_another_app_or_an_unfinished_peer(self):
+        probe = local_menu.LocalBox(self.game, self.root, "encounter")
+        host = dict(pid=12, scene="Map", switching=False, scenes=[], pair={"open_pause": True})
+        page = dict(name="MainMenu", suspended=False)
+        guest = dict(pid=13, scene="MainMenu", switching=False, scenes=[page])
+        states = dict(host=host, guest=guest)
+        probe.read = lambda side: {"state": states[side]}
+        with patch.object(lab, "focus", side_effect=lambda pid: pid == 13) as focus, \
+                patch.object(lab, "foreground_window", return_value=999), \
+                patch.object(probe, "open_pause") as key, patch.object(time, "sleep"):
+            for changed in (dict(switching=True), dict(scenes=[]),
+                            dict(scenes=[dict(page, suspended=True)])):
+                with patch.dict(guest, changed), patch.object(time, "monotonic", side_effect=[0, 1, 16]), \
+                        self.assertRaisesRegex(lab.Stop, "native_quit_unconfirmed"):
+                    local_menu.local_adventure.wait_menus(probe, {})
+                self.assertNotIn("guest_native_menu", probe.report["checks"])
+            with patch.object(time, "monotonic", side_effect=[0, 1, 16]), \
+                    self.assertRaisesRegex(lab.Stop, "pause_focus_denied"):
+                local_menu.local_adventure.wait_menus(probe, {})
+            focus.side_effect = lambda _: False
+            with self.assertRaisesRegex(lab.Stop, "pause_foreground_unavailable"):
+                local_menu.local_adventure.wait_menus(probe, {})
+            key.assert_not_called()
 
     def test_private_settings_restored_after_probe_failure(self):
         probe = local_menu.LocalHome(self.game, self.root)
@@ -247,6 +314,32 @@ class LocalMenuTests(unittest.TestCase):
             slot = folder / "pending" / role / "campaign01.sav"
             self.assertEqual(lab.sha(slot), probe.before[self.root / name / "saves/campaign01.sav"])
             self.assertEqual(slot.stat().st_nlink, 1)
+
+    def test_local_encounter_collects_static_blockers_before_launch(self):
+        probe = local_menu.LocalBox(self.game, self.root, "encounter")
+        probe.keys["guest"] = probe.keys["host"]
+        for side in probe.keys:
+            folder = probe.root / side
+            folder.mkdir()
+            (folder / "mgmp_ctl.exe").write_bytes(b"old")
+            (folder / "mgmp_trace_old.log").write_bytes(b"old")
+        probe.bin.mkdir()
+        (probe.bin / "mgmp_ctl.exe").write_bytes(b"old")
+        self.run_script.return_value = lab.subprocess.CompletedProcess([], 1, b"", b"")
+        with patch.object(probe, "launch") as launch:
+            result = probe.execute()
+            launch.assert_not_called()
+        self.assertEqual((result["status"], result["reason"]), ("BLOCKED", "encounter_preflight"))
+        issues = result["preflight_issues"]
+        for reason in ("wrong_local_game_build", "legacy_addresses", "legacy_upgrade_sites",
+                       "shared_control_key", "distinct_homes_required"):
+            self.assertIn(reason, issues)
+        for side in probe.keys:
+            for reason in ("mgmp.dll", "mgmp_loader.exe", "level select", "session suspend",
+                           "battle confirm", "configuration", "unavailable_output"):
+                self.assertIn(side + "." + reason, issues)
+            self.assertEqual((probe.root / side / "mgmp_trace_old.log").read_bytes(), b"old")
+        self.assertNotIn(str(self.root), json.dumps(result))
 
     def test_home_requires_live_mirror_and_matching_actors(self):
         probe = local_menu.LocalHome(self.game, self.root)

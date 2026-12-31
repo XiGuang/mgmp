@@ -491,6 +491,14 @@ uintptr_t addr_of_call(Call c) {
     return uintptr_t(&unexpected_native_call);
 }
 uintptr_t addr_of_data(DataSym d) {
+    if (d==D_ApplicationBase) {
+        static uint8_t app[kApp_CursorShown+1]{};
+        static auto* ptr=app;
+        fixture::NativeString state{};
+        state.set("default");
+        std::memcpy(app+kApp_CursorState,&state,sizeof state);
+        return uintptr_t(&ptr);
+    }
     CHECK(d==D_MewDirectorPtr);
     return uintptr_t(&fixture::director_ptr);
 }

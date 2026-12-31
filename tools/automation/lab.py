@@ -45,6 +45,7 @@ PREP_ERRORS = ("outside_prep", "prep_blocked", "prep_detached", "prep_controller
 PREP_BUTTONS = ("class_tag", "item_box", "selector_1", "selector_2", "selector_3",
                 "chooser_1", "storage_1", "storage_2", "storage_3", "storage_4", "storage_5")
 OUTCOMES = ("picker_observed", "lab_home_observed", "loopback_listener", "connected",
+            "suspend_proposed", "suspend_committed", "stale_run", "suspend_changed",
             "box_add_observed", "box_remove_observed", "box_mismatch", "native_placement_rejected",
             "drag_in_progress", "home_unavailable", "ineligible_cat", "placement_unavailable",
             "unreadable_actor", "ambiguous_actor", "actor_unavailable", "box_unavailable",
@@ -238,15 +239,20 @@ def snapshot(folder, pid, *, source="game"):
     return r
 
 
-def focus(pid):
+def foreground_window():
     import ctypes
     u = ctypes.windll.user32
     u.GetForegroundWindow.restype = ctypes.c_void_p
-    window = u.GetForegroundWindow()
+    return u.GetForegroundWindow()
+
+
+def focus(pid):
+    import ctypes
+    window = foreground_window()
     if not window:
         return None
     owner = ctypes.c_ulong()
-    u.GetWindowThreadProcessId(ctypes.c_void_p(window), ctypes.byref(owner))
+    ctypes.windll.user32.GetWindowThreadProcessId(ctypes.c_void_p(window), ctypes.byref(owner))
     return owner.value == pid if owner.value else None
 
 
@@ -267,6 +273,7 @@ def control(folder, pid, key, request_id, command, timeout_ms=10000, *, cat=None
     request = dict(id=request_id, command=command, timeout_ms=timeout_ms)
     if selection is not None:
         keys = {"map select": {"fingerprint", "at", "node", "type"},
+                "session suspend": {"run"},
                 "battle end-turn": {"ordinal", "turn", "actor", "request", "native_applies"},
                 "battle select": {"ordinal", "turn", "actor", "request", "native_applies", "skill", "index"}}
         keys["battle confirm"] = keys["battle select"] | {"mode", "x", "y"}

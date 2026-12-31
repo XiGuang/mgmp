@@ -13,6 +13,8 @@
 #include "mgmp_control.h"
 #include "mgmp_control_targets.h"
 #include "mgmp_net.h"
+#include "mgmp_follow.h"
+#include "mgmp_leave.h"
 
 namespace fixture {
 using namespace mgmp;
@@ -310,7 +312,11 @@ void apply_end(bool remote) {
     if (f.ignore_click) return;
     TurnAction a{};
     a.type=remote?TA_EndTurn:4;
+#ifdef MGMP_LOCAL_HOME_PROBE
+    a.actor=f.boundary.turn%2?f.other.data:f.actor.data;
+#else
     a.actor=f.actor.data;
+#endif
     if (remote) ++f.link.applied;
     else {++f.link.sent;f.link.outstanding=true;}
     battle_poll(f.brain.data,&a,remote);
@@ -321,9 +327,17 @@ void apply_end(bool remote) {
     ++f.link.next_turn;
     ++f.link.agreements;
     ++f.boundary.turn;
+    f.configure_bar(remote?"end-active":"end-remote");
+#ifdef MGMP_LOCAL_HOME_PROBE
+    // A full local trace keeps the same two owners for the entire battle.
+    auto* subject=f.boundary.turn%2?f.other.data:f.actor.data;
+    f.brain.put(kBrain_Character,subject);
+    f.tile.put(kTObj_Owner,subject);
+    f.menu.put(kCM_Subject,subject);
+#else
     auto& owner=f.boundary.actors[0].owner;
     owner=owner==Control::Host?Control::Guest:Control::Host;
-    f.configure_bar(remote?"end-active":"end-remote");
+#endif
     f.clicked=false;
     battle_boundary(f.tc.data,true);
 }
@@ -332,6 +346,9 @@ void apply_end(bool remote) {
 void poll_battle_fixture() {
     poll_level_fixture();
     if (route.tick) {
+#ifdef MGMP_LOCAL_HOME_PROBE
+        if (leave_scene_attached("Map")) follow_map_update(route.screen.data);
+#endif
         map_updated(route.screen.data);
         if (route.bound) {
             if (route.mode=="path-stale") route.button.put(kBtn_State,4);
@@ -498,6 +515,14 @@ bool battle_scene(const std::string& name) {
         f.link.agreements=f.link.next_turn=1;
         f.boundary.turn=0;
         f.boundary.actors[0].owner=host?Control::Host:Control::Guest;
+#ifdef MGMP_LOCAL_HOME_PROBE
+        f.other=f.actor;
+        auto& guest=f.boundary.actors[1];
+        guest=f.boundary.actors[0];
+        guest.key=f.other.data;
+        guest.owner=Control::Guest;
+        guest.x=3;
+#endif
         f.ignore_click=name=="owner-ignored";
         f.configure_bar((net_role()==NetRole::Host)==host?"end-active":"end-remote");
         prep_click_in_fixture=[](void* button,bool press) {

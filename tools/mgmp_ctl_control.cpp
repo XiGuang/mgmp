@@ -19,6 +19,10 @@ constexpr const char* help=
     "adventure prepare (solo) | box ready (connected)\n"
     "prep focus (cat) | class select (cat, job) | class confirm | adventure launch\n"
     "map select (fingerprint, at, node, type)\n"
+#ifdef MGMP_LOCAL_HOME_PROBE
+    "session suspend (run) [local encounter only, host proposes then guest accepts]\n"
+#endif
+    "level select (battle_id, index, sequence, request, frame)\n"
     "battle select (skill, index and the same input fields as end-turn)\n"
     "battle confirm (mode, x, y plus the same fields as battle select)\n"
     "battle end-turn (turn, actor, request and either battle_id + applied or ordinal + native_applies)\n"
@@ -34,6 +38,9 @@ Json error(const char* why,const char* result="refused") {
     return {{"ok",false},{"result",result},{"reason",why}};
 }
 Op parse(const std::string& name) {
+#ifdef MGMP_LOCAL_HOME_PROBE
+    if (name=="session suspend") return Op::Suspend;
+#endif
     if (name=="level select") return Op::LevelSelect;
     if (name=="map select") return Op::MapSelect;
     if (name=="battle select") return Op::SelectSkill;
@@ -127,6 +134,9 @@ Json control_request(unsigned pid,const std::string& line,uint64_t deadline) {
     if (op==Op::SelectSkill && r.contains("ordinal")) op=Op::SoloSelectSkill;
     if (op==Op::ConfirmTarget && r.contains("ordinal")) op=Op::SoloConfirmTarget;
     for (const auto& item:r.items()) {
+#ifdef MGMP_LOCAL_HOME_PROBE
+        if (op==Op::Suspend && item.key()=="run") continue;
+#endif
         if (confirm_op(op) && (item.key()=="mode" || item.key()=="x" || item.key()=="y")) continue;
         if ((select_op(op) || confirm_op(op)) && (item.key()=="skill" || item.key()=="index")) continue;
         if (op==Op::LevelSelect && (item.key()=="battle_id" || item.key()=="index" ||
@@ -150,6 +160,9 @@ Json control_request(unsigned pid,const std::string& line,uint64_t deadline) {
         return v.size()==16 && v.find_first_not_of("0123456789abcdef")==v.npos &&
             std::from_chars(v.data(),v.data()+16,args.run,16).ec==std::errc{};
     };
+#ifdef MGMP_LOCAL_HOME_PROBE
+    if (op==Op::Suspend && (!parse_hex("run") || !allowed(op,args))) return error("invalid_run");
+#endif
     if (op==Op::LevelSelect) {
         if (!parse_hex("battle_id")) return error("invalid_level_choice");
         for (auto key:{"index","sequence","request","frame"})

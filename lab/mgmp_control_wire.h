@@ -11,7 +11,10 @@ namespace mgmp::control {
 enum class Op : uint32_t {
     Play=1, LoadLab, Host, Join, Disconnect, BoxAdd, BoxRemove, Prepare, Ready, Propose, Accept,
     SteamHost,SteamJoin,SteamApprove,PrepFocus,ClassSelect,ClassConfirm,Launch,EndTurn,SoloEndTurn,MapSelect,
-    SelectSkill,SoloSelectSkill,ConfirmTarget,SoloConfirmTarget,LevelSelect
+    SelectSkill,SoloSelectSkill,ConfirmTarget,SoloConfirmTarget,LevelSelect,
+#ifdef MGMP_LOCAL_HOME_PROBE
+    Suspend
+#endif
 };
 struct Arguments {
     uint64_t cat=0,run=0,round=0;
@@ -32,6 +35,9 @@ inline bool steam_op(Op op) { return op==Op::SteamHost || op==Op::SteamJoin || o
 inline bool prep_op(Op op) {return op==Op::PrepFocus || op==Op::ClassSelect || op==Op::ClassConfirm || op==Op::Launch;}
 inline bool has_cat(Op op) {return box_op(op) || op==Op::PrepFocus || op==Op::ClassSelect;}
 inline bool allowed(Op op,const Arguments& a) {
+#ifdef MGMP_LOCAL_HOME_PROBE
+    if (op==Op::Suspend) return a.run && !a.cat && !a.round && !a.act && !a.level;
+#endif
     // EndTurn: cat = actor slot (zero based), run = battle id, round = turn,
     // act = local poll request, level = cumulative applied action count.
     // SoloEndTurn binds run/level to ordinal/native_applies instead and

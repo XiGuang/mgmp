@@ -658,11 +658,7 @@ class Return(ReturnBase):
 
 
 class UpgradeJourney(ReturnBase):
-    def test_automatic_upgrades_and_full_policy_return(self):
-        driver, logs = self.prepare_end(at_map=False)
-        endpoint = driver.endpoint.request
-        driver.kit = dict(serial=11)
-
+    def upgrade_chain(self, logs, endpoint):
         def transition(upgrade):
             for role, game in zip(paired.SIDES, (self.h, self.g), strict=True):
                 self.drive(game, 'scene '+('level-'+upgrade if upgrade else 'return-map'))
@@ -688,7 +684,12 @@ class UpgradeJourney(ReturnBase):
                 transition('guest' if side == 'host' else None)
             return result
 
-        driver.endpoint.request = request
+        return request
+
+    def test_automatic_upgrades_and_full_policy_return(self):
+        driver, logs = self.prepare_end(at_map=False)
+        driver.kit = dict(serial=11)
+        driver.endpoint.request = self.upgrade_chain(logs, driver.endpoint.request)
         with self.assertRaisesRegex(lab.Stop, 'stable_level_point_required'):
             driver.call('host', 'level select', frame=4, request=1, index=0, sequence=0)
         run = object.__new__(paired.Run)

@@ -22,6 +22,8 @@ SPAWN = re.compile(r"spawned actor (\d{1,10}) (?:inherits control from cat (\d{1
                    r"|has no player-owned source; host controls it)$")
 CHECKPOINT = re.compile(r"checkpoint confirmed gen=(\d{1,20}) id=([0-9a-f]{1,16}) target=([01])$")
 DONE = re.compile(r"done: (\d{1,10}) sent, (\d{1,10}) applied, (\d{1,10}) still pending, (\d{1,10}) desync\(s\)")
+AGREED_TOTAL = re.compile(r"(\d{1,10}) turn hash\(es\) compared and agreed")
+SUSPEND = re.compile(r"joint suspend ticket=(\d{1,20}) gen=(\d{1,20})")
 SLOTS = {0: "endturn", 1: "move", 2: "attack", 3: "bonus", 4: "spell"}
 EXIT = {"PASS": 0, "FAIL": 1, "BLOCKED": 2, "INCONCLUSIVE": 3, "NOT_RUN": 4}
 
@@ -84,11 +86,16 @@ class Trace:
         self.battles = []
         self.issues = []
         self.done = []
+        self.footer = None
+        self.suspend = None
+        self.at_menu = False
         self.armed = 0
         self.total_actions = 0
         self.sent = Counter()
         self.current = None
+        self.unbound = False
         self.last_checkpoint = 0
+        self.checkpoint_id = None
         self.pending_entry = None
         self.roster = None
         self.actors = {}
@@ -123,6 +130,16 @@ class Trace:
         if tag == "RESUME":
             if msg.startswith(("joint retry ", "suspended stage=")):
                 self.note("interrupted", False)
+            if m := SUSPEND.fullmatch(msg):
+                ticket, gen = map(int, m.groups())
+                if (self.suspend or self.done or not 0 < ticket < 2**64 or gen != self.last_checkpoint
+                        or not b or not b.returned or self.pending_entry):
+                    self.note("invalid_suspend", False)
+                self.suspend = ticket, gen, self.checkpoint_id
+            elif msg == "returned to menu via native quit":
+                if self.at_menu or not self.suspend:
+                    self.note("unexpected_menu", False)
+                self.at_menu = True
             if m := CHECKPOINT.fullmatch(msg):
                 # Both peers commit only on a fresh stable native map tick.
                 # A socket shutdown alone cannot prove the battle finished.
@@ -130,12 +147,13 @@ class Trace:
                 if not self.last_checkpoint < gen < 2**64 or not int(m[2], 16):
                     self.note("invalid_checkpoint", False)
                 else:
+                    self.checkpoint_id = m[2]
                     if b and not b.returned:
                         b.returned = m.groups()
                     self.pending_entry = m.groups() if m[3] == "1" else None
                 self.last_checkpoint = max(self.last_checkpoint, gen)
             return
-        if tag == "APPLY" and b and not b.returned:
+        if tag == "APPLY" and b and not b.returned and not self.unbound:
             if m := APPLY.fullmatch(msg):
                 # Manual end turn reuses the direction fields for facing on
                 # the wire. Only an ability's direction has common meaning.
@@ -147,6 +165,14 @@ class Trace:
                 self.note("unreadable_apply", False)
             return
         if tag != "LOCKSTEP":
+            return
+        # The native shutdown prints the count immediately after 'done'.
+        # Never accept other lockstep rows, retries or duplicate totals here.
+        if m := AGREED_TOTAL.fullmatch(msg):
+            if not self.done or self.footer is not None:
+                self.note("unexpected_agreement_total", False)
+                return
+            self.footer = int(m[1])
             return
         if self.done or (not self.armed and not msg.startswith("armed (")):
             self.note("outside_session", False)
@@ -180,6 +206,7 @@ class Trace:
             if b:
                 b.barrier = True
         elif m := HASH.fullmatch(msg):
+            self.unbound = False
             number, key = int(m[1]), m[9]
             if not b or b.key != key or b.returned:
                 b = self.current = Battle(key, self.roster, self.actors,
@@ -202,6 +229,10 @@ class Trace:
             number = int(m[1])
             if not b or number >= len(b.turns) or b.turns[number].number != number:
                 self.note("unpaired_agreement", False, number)
+                # A later confirmation with its hash missing delimits the old
+                # turn. Do not attribute subsequent inputs to its predecessor.
+                if b and number > b.turns[-1].number:
+                    self.unbound = True
             elif m[2] != ("1" if self.role == "host" else "0") or m[3] != "rng+queue+state":
                 self.note("partial_agreement", False, number)
             else:
@@ -229,6 +260,8 @@ class Trace:
             if m[1] == "->":
                 self.sent[SLOTS.get(slot, "unknown")] += 1
             self.total_actions += 1
+            if self.unbound:
+                return
             b.turns[-1].apply_floor.append(len(b.turns[-1].applied))
             b.turns[-1].actions.append((owner, actor, slot, index, int(m[6]), int(m[7]), m[8]))
         elif m := DONE.match(msg):
@@ -281,6 +314,8 @@ def compare(host_lines, guest_lines, minimum=1, *, expected_encounter=None):
         issues.append(issue("different_builds"))
     for trace in (host, guest):
         side = trace.role
+        if trace.footer is not None and trace.footer != counts[side]["agreements"]:
+            issues.append(issue("agreement_total", side=side))
         if trace.armed != 1 or len(trace.done) != 1:
             issues.append(issue("need_one_complete_session", side=side, failure=False))
         elif (trace.done[0][0] != trace.sent.total() or
@@ -294,6 +329,11 @@ def compare(host_lines, guest_lines, minimum=1, *, expected_encounter=None):
             issues.append(issue("direction_not_exercised", side=side, failure=False))
     if not host.battles and not guest.battles:
         issues.append(issue("no_battles", failure=False))
+    suspended = host.suspend is not None and host.suspend == guest.suspend and host.at_menu and guest.at_menu
+    if (host.suspend or guest.suspend) and not suspended:
+        issues.append(issue("unconfirmed_suspend", failure=False))
+    if (suspended or host.footer is not None or guest.footer is not None) and None in (host.footer, guest.footer):
+        issues.append(issue("missing_agreement_total", failure=False))
     for n, (a, b) in enumerate(zip_longest(host.battles, guest.battles), 1):
         if a is None or b is None:
             issues.append(issue("missing_battle", n, side="host" if a is None else "guest"))
@@ -406,6 +446,6 @@ def compare(host_lines, guest_lines, minimum=1, *, expected_encounter=None):
     last_action = next((e for e in reversed(actions) if not first or position(e) < position(first)), None)
     return dict(status=status, scope="paired_traces", versions=[host.version, guest.version],
                 battles={"host": len(host.battles), "guest": len(guest.battles)},
-                completed_battles=finished, compared_turns=compared, sides=counts,
+                completed_battles=finished, compared_turns=compared, sides=counts, joint_suspend=suspended,
                 first_divergence=first, last_agreed=last_good, preceding_action=last_action,
                 issue_count=len(issues), issues=issues[:40])

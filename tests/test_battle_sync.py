@@ -241,6 +241,15 @@ class Policy(unittest.TestCase):
                 battle_player.run(driver, 1, levelups=value)
         with self.assertRaisesRegex(lab.Stop, 'level_kit_required'):
             battle_player.run(driver, 1, levelups=True)
+        driver.latest = {side: dict(pair=dict(local_levels=True)) for side in sync.SIDES}
+        with self.assertRaisesRegex(lab.Stop, 'level_kit_required'):
+            battle_player.run(driver, 1, levelups=True)
+        driver.kit = None
+        for side in sync.SIDES:
+            for missing in (False, None, 1):
+                with patch.dict(driver.latest[side]['pair'], local_levels=missing), \
+                        self.assertRaisesRegex(lab.Stop, 'local_level_controls_required'):
+                    battle_player.run(driver, 1, levelups=True)
         driver.call.assert_not_called()
 
     def test_move_attack_end_distinguishes_boundary_from_native_origin(self):
@@ -1243,6 +1252,30 @@ class ReturnChecks(unittest.TestCase):
         run.report = rows[-1]
         (run.out/'summary.json').write_text(run.snapshot(), encoding='ascii')
         return encounter_report.review(run.out)
+
+    def test_local_encounter_rechecks_pair_closure_version_and_complete_map_edges(self):
+        row = self.final_packet()
+        row.update(mode='real_pair', game_build='legacy-c3a41e', commit=row['kit_commit'],
+                   checks=['loopback_endpoints_verified', 'both_live_homes', 'four_paired_identities',
+                           'joint_map_verified', 'closed', 'campaign_bytes_unchanged', 'fixture_bytes_unchanged',
+                           'separate_profile_writes', 'control_config_retired', 'control_config_retired'])
+        packet = row['last_return_evidence']
+        packet['binding']['mode'] = row['mode']
+        self.assertEqual(policy_replay.audit(row)['reason'], 'missing_map_edges')
+        for pair in packet['entry_maps'] + packet['readings']:
+            for reply in pair.values():
+                m = reply['map']
+                m.update(direct_count=len(m['direct_combat']), direct_other=[])
+        packet['event']['direct_exits'] = row['battle_returns'][-1]['direct_exits'] = []
+        proof = policy_replay.audit(row)
+        self.assertEqual((proof['status'], proof['verified_actions']), ('PASS', 2), proof)
+        for i in range(len(row['checks'])):
+            change = dict(row, checks=row['checks'][:i] + row['checks'][i+1:])
+            self.assertEqual(policy_replay.audit(change)['reason'], 'invalid_local_round')
+        for change in (dict(game_build=lab.STEAM_BUILD), dict(commit='b'*40), dict(scenario='map')):
+            self.assertNotEqual(policy_replay.audit(dict(row, **change))['status'], 'PASS')
+        del row['commands'][1]
+        self.assertNotEqual(policy_replay.audit(row)['status'], 'PASS')
 
     def test_closed_report_is_recomputed_and_allowlisted(self):
         row = self.final_packet()

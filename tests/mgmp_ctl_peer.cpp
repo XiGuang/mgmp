@@ -12,6 +12,7 @@
 #include "mgmp_addresses.h"
 #endif
 #include "mgmp_savefile.h"
+#include "mgmp_continuity.h"
 #include "mgmp_leave.h"
 #include "cat_profile_fixture.h"
 #include "../tools/mgmp_ctl.h"
@@ -29,6 +30,7 @@ uintptr_t setup_steam(bool,bool,uintptr_t);
 uint64_t local_account();
 void live_open();
 void live_close();
+void enter_menu();
 void scene(const char*,bool,bool);
 #ifdef MGMP_OBSERVER_FIXTURE
 bool battle_scene(const std::string&);
@@ -222,7 +224,9 @@ struct Sim {
             if (profile=="control-resources") std::ofstream(root/"resources.gpak")<<"different test index";
             init_box_fixture(profile);
             launch_mode=profile;
+#ifndef MGMP_LOCAL_HOME_PROBE
             page=UI::Menu;
+#endif
             port=port?port:available_port();
             cfg["net"]["port"]=port;
             char key[64]{};
@@ -287,7 +291,10 @@ struct Sim {
 #endif
         if (guest) session_request_join("127.0.0.1",uint16_t(port));
         else {
-            port=available_port();
+            if (!port) port=available_port();
+#ifdef MGMP_LOCAL_HOME_PROBE
+            CHECK(config().net_port==port);
+#endif
             session_request_host(uint16_t(port));
         }
         tick();
@@ -298,14 +305,50 @@ struct Sim {
         if (session_ready() && trip().stage()==Stage::Picking) {
             native_slot(0,config().test_copy);
             scene("House",false,false);
+#if defined(MGMP_LOCAL_HOME_PROBE) && defined(MGMP_OBSERVER_FIXTURE)
+            page=UI::House;
+            mount_box_fixture();
+#endif
         }
         if (in_classes && route_view().phase==RoutePhase::Agreed) agreed=route_view();
 #ifdef MGMP_OBSERVER_FIXTURE
 #ifdef MGMP_LAB_PAIR
         if (config().pair_station) lab_callbacks();
+#endif
+#if defined(MGMP_LAB_PAIR) || defined(MGMP_LOCAL_HOME_PROBE)
         if (storage_clicked && started && trip().stage()==Stage::Adventure && !map_sample) {
             CHECK(battle_scene("stationary"));
             map_sample=true;
+        }
+#endif
+#ifdef MGMP_LOCAL_HOME_PROBE
+        // Local clients have no foreground UI pump. Do not synthesize a pause
+        // button until a complete targeted Escape arrives at this peer.
+        static HWND window=CreateWindowW(L"STATIC",L"Mewgenics!",WS_POPUP,0,0,1,1,
+                                         nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        CHECK(window);
+        static bool checked_partner=false;
+        if (!checked_partner && trip().stage()==Stage::Local && session_ready()) {
+            CHECK(!control::local_pause_partner(config().net_port,!guest,false));
+            CHECK(!control::local_pause_partner(0,guest,false));
+            HWND duplicate=CreateWindowW(L"STATIC",L"Mewgenics!",WS_POPUP,0,0,1,1,
+                                         nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+            CHECK(duplicate && !control::local_pause_partner(config().net_port,guest,false));
+            CHECK(DestroyWindow(duplicate));
+            checked_partner=true;
+        }
+        static bool held=false,film=false;
+        MSG msg{};
+        while (PeekMessageW(&msg,window,WM_KEYDOWN,WM_KEYUP,PM_REMOVE)) {
+            CHECK(msg.wParam==(film?VK_F7:VK_ESCAPE) && held==(msg.message==WM_KEYUP));
+            if (!film) CHECK(continuity::should_open_pause() && !continuity::manual_exit());
+            held=!held;
+            if (film && held) enter_menu();
+            if (!film && !held) {
+                // The legacy Quit To Menu callback plays the title film again.
+                film=true;
+                show_scene("PauseMenu",false,false,"Cutscene",false);
+            }
         }
 #endif
         poll_battle_fixture();
