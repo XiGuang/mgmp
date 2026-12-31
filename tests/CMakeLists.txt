@@ -400,7 +400,10 @@ if(MGMP_TEST_PYTHON)
         add_test(NAME test_pair_return COMMAND "${MGMP_TEST_PYTHON}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/test_pair_station.py" "$<TARGET_FILE:mgmp_ctl>"
             "$<TARGET_FILE:test_ctl_observer>" "$<TARGET_FILE:test_station_rpc>" Return)
-        set_tests_properties(test_pair_return PROPERTIES TIMEOUT 60)
+        add_test(NAME test_pair_upgrade_return COMMAND "${MGMP_TEST_PYTHON}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_pair_station.py" "$<TARGET_FILE:mgmp_ctl>"
+            "$<TARGET_FILE:test_ctl_observer>" "$<TARGET_FILE:test_station_rpc>" UpgradeJourney)
+        set_tests_properties(test_pair_return test_pair_upgrade_return PROPERTIES TIMEOUT 60)
         add_test(NAME test_pair_level COMMAND "${MGMP_TEST_PYTHON}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/test_pair_station.py" "$<TARGET_FILE:mgmp_ctl>"
             "$<TARGET_FILE:test_ctl_observer>" "$<TARGET_FILE:test_station_rpc>" LevelChoice)

@@ -124,6 +124,9 @@ def replay(summary, report):
         if c.get('returned') is True:
             require(n+1 == len(plan), 'early_return')
             end = check(battle_return.audit(summary))
+            if end.get('level_choices'):
+                require(row.get('levelups') is True, 'unexpected_level_choice')
+                report['level_choices'] = end['level_choices']
             require(end['battle_id'] == battle and same(end['last_player'], c['receipt']),
                     'terminal_action_changed')
         else:

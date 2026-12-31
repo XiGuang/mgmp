@@ -777,8 +777,12 @@ def target_audit(summary, command=None, *, terminal=None):
                                                  goal, expected):
         raise ValueError
     if command.get('returned') is True:
+        following = commands[i+1:]
         if (terminal is None or 'after' in packet or terminal['expected'] != expected
-                or packet['before'] != terminal['before'] or command != commands[-1]):
+                or packet['before'] != terminal['before'] or not number(terminal.get('level_count', 0), 4)
+                or len(following) != terminal.get('level_count', 0)
+                or any(e['command'] != 'level select' or e['battle_id'] != command['battle_id']
+                       or e['level_confirmed'] is not True for e in following)):
             raise ValueError
         return dict(scope='battle_target', status='PASS', reason='terminal_target_bound', compared_turns=0)
     after = packet['after']

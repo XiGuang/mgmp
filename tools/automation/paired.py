@@ -20,13 +20,14 @@ import time
 import zipfile
 
 if __package__:
-    from . import battle_player, battle_return, battle_sync, duo, lab
+    from . import battle_player, battle_return, battle_sync, duo, lab, level_choice
 else:
     import battle_player
     import battle_return
     import battle_sync
     import duo
     import lab
+    import level_choice
 
 check = lab.check
 SIDES = duo.SIDES
@@ -35,7 +36,7 @@ READS = frozenset(('game status', 'diagnostic summary', 'party inspect', 'cats l
 WRITES = frozenset(('game play', 'game load-lab', 'box add', 'box remove', 'box ready',
                     'route propose', 'route accept', 'session steam-host', 'session steam-join',
                     'session steam-approve', 'prep focus', 'class select', 'class confirm', 'adventure launch',
-                    'map select', 'battle end-turn', 'battle select', 'battle confirm'))
+                    'map select', 'battle end-turn', 'battle select', 'battle confirm', 'level select'))
 GOALS = ('menu', 'home', 'boxed', 'room', 'prep', 'classes', 'map', 'battle', 'turn')
 JOBS = ('Fighter', 'Medic', 'Hunter', 'Mage', 'Tank', 'Thief', 'Necromancer', 'Psychic',
         'Tinkerer', 'Druid', 'Butcher', 'Monk', 'Jester')
@@ -195,7 +196,7 @@ class Driver:
         self.last_return_evidence = None
         self.entry_maps = []
         self.kit = None
-        self._battle = None
+        self._battle = self._level = self.pending_level = None
         self.spent = set()
         self.policy = []
         self.preview_grant = None
@@ -210,6 +211,10 @@ class Driver:
         check(side in SIDES and command in READS | WRITES, 'unsupported_command')
         write = command in WRITES
         check(not write or not self.frozen, 'writes_frozen', 'FAIL')
+        if command == 'level select':
+            grant, self._level = self._level, None
+            check(grant and grant[0] == side and battle_return.same(grant[1], params)
+                  and grant[2] is self.pending_level, 'stable_level_point_required')
         if command == 'map select':
             grant, self._map = self._map, None
             check(side == 'host' and grant == params, 'stable_map_point_required')
@@ -226,6 +231,10 @@ class Driver:
                 event.update(parameters=dict(params), selection='first_direct_combat', joint_entry=False)
             if command == 'class select' and params.get('job') in JOBS:
                 event['job'] = params['job']
+            if command == 'level select':
+                event.update(parameters=dict(params), selection='first_ready_upgrade',
+                             battle_id=self.last_agreed['event']['battle_id'], level_confirmed=False,
+                             level_evidence=grant[2])
             if command == 'battle select':
                 event.update(parameters=dict(params), selection='explicit_skill_preview',
                              battle_id=self.last_agreed['event']['battle_id'], preview_confirmed=False)
@@ -461,7 +470,10 @@ class Driver:
                     if all(a < b for a, b in zip(previous[1], frames, strict=True)):
                         packet['diagnostics'] = self.diagnostics()
                         try:
-                            result = battle_return.confirm(packet)
+                            steps = level_choice.steps_for(self.events, packet['before']['event']['battle_id'])
+                            if steps:
+                                packet['level_count'] = len(steps)
+                            result = battle_return.confirm(packet, steps)
                             check(not self.frozen, 'station_frozen', 'INCONCLUSIVE')
                             check(not self.battle_returns or result['generation'] >
                                   self.battle_returns[-1]['generation'], 'stale_return_checkpoint', 'FAIL')
@@ -524,7 +536,7 @@ class Driver:
         finally:
             self._battle = None
 
-    def confirm_target(self, point, goal):
+    def confirm_target(self, point, goal, *, upgrades=None):
         """Confirm a single listed goal for the last acknowledged owner preview."""
         seen, before = self._battle_point(point, 'confirm_point')
         skill = seen['confirm_skill']
@@ -541,13 +553,13 @@ class Driver:
                   and battle_sync.applied_point(before[owner]['battle']['input']['legal_targets'], goal, expected),
                   'unconfirmed_ability', 'FAIL')
             event.update(expected=expected, confirm_from=seen['confirm_from'])
-            return self._settle(seen, self.last_agreed, event, expected)
+            return self._settle(seen, self.last_agreed, event, expected, upgrades)
         except (KeyError, TypeError, ValueError, AttributeError, lab.Stop) as exc:
             self._action_failure(exc)
         finally:
             self._battle = None
 
-    def end_turn(self, point):
+    def end_turn(self, point, *, upgrades=None):
         """One explicit action for a verified point. No implicit retry after dispatch."""
         seen, before = self._battle_point(point, 'end_point')
         params = battle_sync.end_request(before)
@@ -557,13 +569,13 @@ class Driver:
         try:
             result = self.call(owner, 'battle end-turn', **params)
             check(result['reason'] == 'end_turn_observed' and not self.frozen, 'unconfirmed_end_turn', 'FAIL')
-            return self._settle(seen, self.last_agreed, self.events[-1], dict(kind='endturn'))
+            return self._settle(seen, self.last_agreed, self.events[-1], dict(kind='endturn'), upgrades)
         except (KeyError, TypeError, ValueError, AttributeError, lab.Stop) as exc:
             self._action_failure(exc)
         finally:
             self._battle = None
 
-    def _settle(self, seen, prior, event, expected):
+    def _settle(self, seen, prior, event, expected, upgrades=None):
         """End turns and native abilities share action counts, deadline and return checks."""
         end = expected['kind'] == 'endturn'
         owner = seen['owner']
@@ -587,10 +599,13 @@ class Driver:
                     check(seen['applied'] <= a['applied'] <= seen['applied']+1 and
                           seen[side+'_sent'] <= a['sent'] <= seen[side+'_sent']+int(side == owner),
                           'unexpected_action_count', 'FAIL')
+            on_map = all(s.get('scene') == 'Map' for s in current.values())
             if all(s.get('scene') == 'LevelUp' and s.get('controllable') is True
                    and s.get('switching') is False for s in current.values()):
-                raise lab.Stop('level_choice_required', 'INCONCLUSIVE')
-            if all(s.get('scene') == 'Map' for s in current.values()):
+                check(upgrades is not None, 'level_choice_required', 'INCONCLUSIVE')
+                until = level_choice.advance(self, prior, expected, boundary, until, upgrades)
+                on_map = True
+            if on_map:
                 proof = self.return_check(expected=expected, until=until)
                 check(proof['turn'] >= boundary, 'turn_counter_rewind', 'FAIL')
                 event.update(synchronized=True, returned=True, receipt=proof['last_player'])
@@ -1153,12 +1168,12 @@ def interactive(driver, station, on_goal, on_cycle=None):
                     require_goal_version('battle', driver.kit or {})
                     result = driver.select_skill(item['point'], item['skill'])
                 elif item.get('battle') == 'auto':
-                    check(set(item) <= {'battle', 'limit', 'seed', 'spells'} and 'limit' in item,
+                    check(set(item) <= {'battle', 'limit', 'seed', 'spells', 'levelups'} and 'limit' in item,
                           'invalid_battle_request')
                     serial = (driver.kit or {}).get('serial')
                     check(type(serial) is int and serial >= 10, 'target_kit_required')
                     result = battle_player.run(driver, item['limit'], item.get('seed', 57),
-                                               item.get('spells', False),
+                                               item.get('spells', False), levelups=item.get('levelups', False),
                                                interrupted=lambda: not lines.empty() or station.poll() is not None)
                 elif item.get('battle') == 'confirm':
                     check(set(item) == {'battle', 'point', 'target'}, 'invalid_battle_request')
@@ -1271,6 +1286,13 @@ class Run:
                                joint_map=driver.map_summary, requested_entry=driver.entry)
             if driver.policy:
                 self.report['battle_policy'] = driver.policy
+            self.report['confirmed_upgrades'] = {
+                s: sum(e['side'] == s and e.get('level_confirmed') is True for e in driver.events)
+                for s in SIDES}
+            if driver.pending_level:
+                self.report['pending_level'] = driver.pending_level
+            else:
+                self.report.pop('pending_level', None)
             if driver.battle_checks:
                 points = {(e['battle_id'], e['turn']) for e in driver.battle_checks if e['status'] == 'PASS'}
                 for command in driver.events:

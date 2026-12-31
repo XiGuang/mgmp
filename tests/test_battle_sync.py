@@ -234,6 +234,15 @@ class Policy(unittest.TestCase):
         self.assertIsNone(battle_player.choose(self.point, self.rows)['skill'])
         self.assertEqual(battle_player.choose(self.point, self.rows)['reason'], 'no_mobile_ai')
 
+    def test_upgrades_are_opt_in_and_require_a_paired_capable_kit(self):
+        driver = Mock(kit=dict(serial=10))
+        for value in (1, 'yes', None):
+            with self.assertRaisesRegex(lab.Stop, 'invalid_policy'):
+                battle_player.run(driver, 1, levelups=value)
+        with self.assertRaisesRegex(lab.Stop, 'level_kit_required'):
+            battle_player.run(driver, 1, levelups=True)
+        driver.call.assert_not_called()
+
     def test_move_attack_end_distinguishes_boundary_from_native_origin(self):
         self.point['last_player'] = dict(ability(), target=[0, 2], turn=7, actor=0)
         attack = battle_player.choose(self.point, self.rows)
@@ -964,7 +973,7 @@ class ReturnChecks(unittest.TestCase):
         with self.assertRaisesRegex(lab.Stop, 'joint_battle_required'):
             d.return_check()
 
-    def replay_packet(self, preview=False, confirm=False):
+    def replay_packet(self, preview=False, confirm=False, upgrades=None):
         d = self.driver
         self.out.report.update(started='case', mode='fixture', kit_commit='c'*40, generation=3)
         for f in (1, 2):
@@ -1011,12 +1020,127 @@ class ReturnChecks(unittest.TestCase):
             verified = d.select_skill(marker, skill)
             self.marker = verified['action_point']
         if confirm:
-            d.confirm_target(verified['confirm_point'], dict(mode=0, x=5, y=2))
+            d.confirm_target(verified['confirm_point'], dict(mode=0, x=5, y=2), upgrades=upgrades)
         else:
             d.return_check(point=self.marker, expected=self.expected)
         return json.loads((self.out.out/'summary.json').read_bytes())
 
-    def policy_packet(self):
+    def upgrade(self, fault=None):
+        d = self.driver
+        original = d.endpoint.request.side_effect
+        last = {s: None for s in sync.SIDES}
+        sent = False
+        frames = dict(host=14, guest=23)
+        self.upgrades = []
+        for t in self.diagnostics.values():
+            t['trace']['combat']['action_receipt'] = '3'*32
+
+        def view(s):
+            dest = self.dest[s]
+            offer = dict(request=4 if s == 'host' else 5, owner='host', subject=d.selected['host'][0]['tag'],
+                         offer_tag='7'*32, choices=[dict(ready=False, reason='disabled', type=1),
+                                                    dict(ready=True, reason='available', type=2)])
+            level = dict(observed=True, battle_id='1'*16, frame=frames[s], offer=offer,
+                         reason='observed', last=None)
+            frames[s] += 1
+            state = dict(dest['state'], scene='LevelUp', entry=d.entry, previous=dest['map']['previous'], level=level)
+            if fault:
+                fault(s, state)
+            return state
+
+        def request(side, item):
+            nonlocal sent
+            if item['command'] == 'level select':
+                self.assertEqual((side, item['index'], item['sequence']), ('host', 1, 0))
+                self.upgrades.append(item)
+                self.assertFalse(sent)
+                sent = True
+                for s in sync.SIDES:
+                    offer = view(s)['level']['offer']
+                    last[s] = {k: v for k, v in offer.items() if k != 'choices'}
+                    last[s].update(index=1, sequence=1)
+                    self.dest[s]['state']['level'] = dict(observed=False, battle_id='1'*16, last=last[s])
+                return dict(ok=True, result='success', reason='level_choice_observed', dispatched=True)
+            if not sent and item['command'] == 'game status':
+                return dict(ok=True, result='success', reason='observed', dispatched=False, state=view(side))
+            result = original(side, item)
+            if not sent and item['command'] == 'diagnostic summary':
+                diag = result['diagnostics'] = json.loads(json.dumps(result['diagnostics']))
+                diag['latest'] = view(side)
+                c = diag['trace']['combat']
+                c.update(complete=False, returned=False)
+                del c['receipt']
+            return result
+
+        d.endpoint.request.side_effect = request
+
+    def test_upgrade_controller_and_terminal_target_replay(self):
+        self.upgrade()
+        report = self.policy_packet(upgrades=lambda: False)
+        self.assertEqual(len(self.upgrades), 1)
+        self.assertEqual(self.upgrades[0]['request'], 4)
+        self.assertEqual(report['confirmed_upgrades'], dict(host=1, guest=0))
+        self.assertEqual(report['synchronized_battle_actions'], dict(host=0, guest=1))
+        self.assertEqual(report['battle_returns'][-1]['level_choices'], 1)
+        proof = policy_replay.audit(report)
+        self.assertEqual((proof['status'], proof['level_choices'], proof['verified_actions']), ('PASS', 1, 2))
+        for field, invalid in [
+                ('battle_policy.1.levelups', False), ('commands.4.parameters.index', 0),
+                ('commands.4.side', 'guest'), ('commands.4.level_receipts.host.index', True),
+                ('commands.4.level_confirmed', 1), ('commands.4.level_receipts.guest.request', 4),
+                ('commands.4.level_evidence.readings.1.host.level.frame', 2),
+                ('commands.4.level_evidence.readings.0.guest.level.offer.choices.1.ready', False),
+                ('commands.4.level_evidence.readings.1.guest.level.offer.subject', '4'*32),
+                ('commands.4.level_evidence.diagnostics.guest.trace.combat.action_receipt', 'f'*32),
+                ('commands.4.level_evidence.diagnostics.host.trace.combat.agreed', 7),
+                ('commands.4.level_evidence.checkpoint.last_player.actor', 21),
+                ('commands.4.level_evidence.readings.0.guest.previous.actions.pending', 1),
+                ('commands.4.level_evidence.diagnostics.host.latest.level.offer.request', 7),
+                ('last_return_evidence.readings.1.guest.state.level.last', None),
+                ('last_return_evidence.diagnostics.guest.trace.combat.action_receipt', '4'*32),
+                ('last_return_evidence.level_count', 0)]:
+            copy = json.loads(json.dumps(report))
+            obj = copy
+            *keys, name = field.split('.')
+            for key in keys:
+                obj = obj[int(key) if key.isdigit() else key]
+            obj[name] = invalid
+            self.assertNotEqual(policy_replay.audit(copy)['status'], 'PASS', field)
+        report['commands'].pop()
+        self.assertNotEqual(policy_replay.audit(report)['status'], 'PASS')
+
+    def test_upgrade_owner_conflict_stops_before_dispatch(self):
+        self.upgrade(lambda s, v: v['level']['offer'].update(owner='guest') if s == 'guest' else None)
+        with self.assertRaisesRegex(lab.Stop, 'level_offer_mismatch'):
+            self.policy_packet(upgrades=lambda: False)
+        self.assertTrue(self.driver.frozen)
+        self.assertFalse(self.upgrades)
+        self.assertEqual(len(self.out.report['pending_level']['readings']), 2)
+
+    def test_upgrade_unavailable_choices_stop_before_dispatch(self):
+        def conflict(s, v):
+            for item in v['level']['offer']['choices']:
+                item.update(ready=False, reason='disabled')
+        self.upgrade(conflict)
+        with self.assertRaisesRegex(lab.Stop, 'no_ready_level_choice'):
+            self.policy_packet(upgrades=lambda: False)
+        self.assertTrue(self.driver.frozen)
+        self.assertFalse(self.upgrades)
+
+    def test_upgrade_rejects_a_member_of_the_other_party(self):
+        self.upgrade(lambda s, v: v['level']['offer'].update(subject=self.driver.selected['guest'][1]['tag']))
+        with self.assertRaisesRegex(lab.Stop, 'wrong_level_subject'):
+            self.policy_packet(upgrades=lambda: False)
+        self.assertFalse(self.upgrades)
+
+    def test_upgrade_interrupt_cancels_before_dispatch(self):
+        self.upgrade()
+        with self.assertRaisesRegex(lab.Stop, 'policy_interrupted'):
+            self.policy_packet(upgrades=lambda: True)
+        self.assertTrue(self.driver.frozen)
+        self.assertFalse(self.upgrades)
+
+    def policy_packet(self, upgrades=None):
         # Start at a known player base. A host end turn, AI, then a guest
         # target which returns directly to a verified joint map.
         d = self.driver
@@ -1032,7 +1156,7 @@ class ReturnChecks(unittest.TestCase):
         d.endpoint.request.side_effect = host_ended
         self.poll = 10
         d.battle_checks.clear()
-        report = self.replay_packet(preview=True, confirm=True)
+        report = self.replay_packet(preview=True, confirm=True, upgrades=upgrades)
         checks = report['battle_checks']
         first = report['commands'][1]['preview_evidence']['before']['readings'][-1]
         before = [ready(1), ready(2)]
@@ -1065,7 +1189,7 @@ class ReturnChecks(unittest.TestCase):
             dict(step=1, seed=57, battle_id=battle, actor=22, owner='guest', applied=8, turn=5,
                  skill=self.expected['skill'], reason='scenario_spell', origin=[3, 4], goal=dict(mode=0, x=5, y=2), candidates=1,
                  allies=[], opponents=[dict(slot=6, hp=5, tile=[5, 2])], synchronized=True,
-                 result='common_map_return', receipt=report['commands'][-1]['receipt'])]
+                 result='common_map_return', receipt=report['commands'][3]['receipt'], levelups=upgrades is not None)]
         return json.loads(json.dumps(report))
 
     def test_policy_does_not_accept_an_invented_position_or_move(self):

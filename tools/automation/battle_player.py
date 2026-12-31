@@ -122,10 +122,14 @@ def target(plan, data, options, seed):
     return random.Random(seed).choice(ties)
 
 
-def run(driver, limit, seed=57, spells=False, interrupted=lambda: False):
+def run(driver, limit, seed=57, spells=False, interrupted=lambda: False, *, levelups=False):
     """Play at most limit decisions in one encounter, only from fresh paired evidence."""
-    check(type(limit) is int and 1 <= limit <= 64 and sync.number(seed) and type(spells) is bool,
-          'invalid_policy')
+    check(type(limit) is int and 1 <= limit <= 64 and sync.number(seed) and type(spells) is bool
+          and type(levelups) is bool, 'invalid_policy')
+    if levelups:
+        serial = (driver.kit or {}).get('serial')
+        check(type(serial) is int and serial >= 11, 'level_kit_required')
+    upgrades = interrupted if levelups else None
     check(not driver.frozen and driver.entry and 'joint_battle_input' in driver.marks
           and driver.last_agreed, 'joint_battle_required', 'INCONCLUSIVE')
     battle = driver.last_agreed['event']['battle_id']
@@ -146,7 +150,8 @@ def run(driver, limit, seed=57, spells=False, interrupted=lambda: False):
         if interrupted():
             return dict(status='INCONCLUSIVE', reason='policy_interrupted', actions=len(history))
         record = dict(plan, battle_id=battle, turn=point['turn'], actor=point['actor'], owner=side,
-                      applied=point['applied'], seed=seed, step=len(history), synchronized=False)
+                      applied=point['applied'], seed=seed, step=len(history), synchronized=False,
+                      levelups=levelups)
         history.append(record)
         driver.save(driver)
         try:
@@ -163,12 +168,16 @@ def run(driver, limit, seed=57, spells=False, interrupted=lambda: False):
                 record.update(goal=goal, origin=data['origin'], candidates=len(selected['targets']))
                 driver.save(driver)
                 check(not interrupted(), 'policy_interrupted', 'INCONCLUSIVE')
-                result = driver.confirm_target(selected['confirm_point'], goal)
+            # The terminal command may be followed by separate upgrade clicks.
+            command = len(driver.events)
+            if skill:
+                result = driver.confirm_target(selected['confirm_point'], goal, upgrades=upgrades)
                 if skill['kind'] == 'spell':
                     used.add(side)
             else:
-                result = driver.end_turn(point['end_point'])
-            check(result['status'] == 'PASS' and driver.events[-1].get('synchronized') is True,
+                result = driver.end_turn(point['end_point'], upgrades=upgrades)
+            check(result['status'] == 'PASS' and len(driver.events) > command and
+                  driver.events[command].get('synchronized') is True,
                   'unconfirmed_action', 'INCONCLUSIVE')
             record.update(synchronized=True, result=result['reason'], receipt=result['last_player'])
             driver.save(driver)

@@ -139,7 +139,7 @@ def map_boundary(origin, entry, key, views):
         require(s.get('halted') is False and s.get('diverged') is False, 'battle_fault')
 
 
-def confirm(packet):
+def confirm(packet, steps=()):
     prior = packet['before']
     agreed = sync.stable(*prior['readings'])
     lab.check(agreed['status'] == 'PASS', agreed['reason'], agreed['status'])
@@ -157,7 +157,15 @@ def confirm(packet):
         old = readings[0][side]['map'].get('previous')
         measured(old is not None and states[side] is not None, 'missing_final_boundary')
         require(old == states[side], 'final_receipt_changed')
-    return verify(prior['readings'][-1], packet['entry'], states, packet['diagnostics'], packet['expected'])
+    result = verify(prior['readings'][-1], packet['entry'], states, packet['diagnostics'], packet['expected'])
+    if __package__:
+        from . import level_choice
+    else:
+        import level_choice
+    level_choice.replay(packet, steps)
+    if steps:
+        result['level_choices'] = len(steps)
+    return result
 
 
 def same(left, right):
@@ -250,6 +258,11 @@ def replay(summary, checkpoint, direct):
     measured(not any(e.get('battle_id') == battle and e.get('status') == 'PASS' for e in points[i+1:]),
              'superseded_input')
     commands = [e for e in summary['commands'] if e.get('battle_id') == battle]
+    split = next((i for i, c in enumerate(commands) if c['command'] == 'level select'), len(commands))
+    commands, steps = commands[:split], commands[split:]
+    if steps:
+        require(all(e['command'] == 'level select' for e in steps) and
+                same(summary['commands'][-len(steps)-1:], commands[-1:]+steps), 'level_command_order')
     measured(commands and commands[0]['command'] == 'map select' and commands[0]['side'] == 'host'
              and commands[0]['joint_entry'] is True and same(commands[0]['parameters'], params)
              and all(e['result'] == 'success' and e['dispatched'] is True for e in commands)
@@ -268,7 +281,7 @@ def replay(summary, checkpoint, direct):
         if command['command'] == 'battle confirm':
             action = sync.target_audit(summary, command, terminal=packet)
             lab.check(action['status'] == 'PASS', action['reason'], action['status'])
-    result = confirm(packet)
+    result = confirm(packet, steps)
     for command in commands[1:]:
         if command['command'] in ('battle confirm', 'battle end-turn'):
             replay_resolutions(command, result if command.get('returned') is True else None)

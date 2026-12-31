@@ -521,7 +521,7 @@ class SelectSkill(PairFixture):
             self.assertEqual(invoke(side, **params)['reason'], 'stale_battle_input')
 
 
-class Return(PairFixture):
+class ReturnBase(PairFixture):
     @staticmethod
     def history(host):
         # Independent fixture traces. They are deliberately never requested
@@ -543,7 +543,7 @@ class Return(PairFixture):
         lines.append('RESUME checkpoint confirmed gen=2 id=2222333344445555 target=0')
         return ''.join(f'{n:06} 0000 {line}\n' for n, line in enumerate(lines, 1)).encode('ascii')
 
-    def test_terminal_end_turn(self):
+    def prepare_end(self):
         self.station_dirs = {}
         logs = {}
         for side in paired.SIDES:
@@ -557,9 +557,15 @@ class Return(PairFixture):
         driver = paired.Driver(paired.Endpoint(live.CLI, self.h.pid, self.hostkey),
                                dict(act='alley', preference='normal'))
         driver.probe('map')
-        origin = driver.joint_key
         self.drive(self.h, 'scene path-paired')
         self.drive(self.g, 'scene path-disabled')
+        return driver, logs
+
+
+class Return(ReturnBase):
+    def test_terminal_end_turn(self):
+        driver, logs = self.prepare_end()
+        origin = driver.joint_key
         endpoint = driver.endpoint.request
         snapshots = []
 
@@ -633,6 +639,69 @@ class Return(PairFixture):
         with self.assertRaisesRegex(lab.Stop, 'joint_battle_required'):
             driver.return_check()
         self.assertFalse(driver.frozen)
+
+
+class UpgradeJourney(ReturnBase):
+    def test_automatic_upgrades_and_full_policy_return(self):
+        driver, logs = self.prepare_end()
+        endpoint = driver.endpoint.request
+        driver.kit = dict(serial=11)
+
+        def transition(upgrade):
+            for role, game in zip(paired.SIDES, (self.h, self.g), strict=True):
+                self.drive(game, 'scene '+('level-'+upgrade if upgrade else 'return-map'))
+                lines = self.history(role == 'host').splitlines(keepends=True)
+                if upgrade != 'guest':
+                    with logs[role].open('ab') as out:
+                        out.write(b''.join(lines[:-1]) if upgrade else lines[-1])
+
+        def request(side, packet):
+            result = endpoint(side, packet)
+            if not result['ok']:
+                return result
+            if packet['command'] == 'map select':
+                self.drive(self.g, 'scene entry')
+                self.drive(self.g, 'scene owner-host')
+            if packet['command'] == 'battle end-turn':
+                self.drive(self.g if side == 'host' else self.h, 'scene receive-end')
+                if side == 'guest':
+                    transition('host')
+            if packet['command'] == 'level select':
+                self.assertEqual((packet['sequence'], packet['index']), (int(side == 'guest'), 0))
+                self.drive(self.g if side == 'host' else self.h, 'scene level-first')
+                transition('guest' if side == 'host' else None)
+            return result
+
+        driver.endpoint.request = request
+        driver.enter_battle()
+        with self.assertRaisesRegex(lab.Stop, 'stable_level_point_required'):
+            driver.call('host', 'level select', frame=4, request=1, index=0, sequence=0)
+        proof = paired.battle_player.run(driver, 2, levelups=True)
+        self.assertEqual((proof['status'], proof['reason'], proof['level_choices']),
+                         ('PASS', 'common_map_return', 2))
+        self.assertEqual([(e['command'], e['side']) for e in driver.events[-4:]],
+                         [('battle end-turn', 'host'), ('battle end-turn', 'guest'),
+                          ('level select', 'host'), ('level select', 'guest')])
+        run = object.__new__(paired.Run)
+        run.out = self.root
+        run.report = dict(status='PASS', uncovered=['battle'], mode='fixture', generation=1,
+                          started='fixture', kit_commit='c'*40)
+        run.save(driver)
+        summary = self.root / 'summary.json'
+        self.addCleanup(summary.unlink)
+        report = json.loads(summary.read_bytes())
+        for key in ('synchronized_battle_actions', 'confirmed_upgrades', 'traced_player_actions'):
+            self.assertEqual(report[key], dict(host=1, guest=1))
+        self.assertNotIn('private_option', json.dumps(report))
+        self.assertNotIn('private_test', json.dumps(report))
+        for option in ('--last-policy', '--last-return'):
+            replay = subprocess.run([sys.executable, '-B', paired.battle_sync.__file__, summary, option],
+                                    text=True, capture_output=True)
+            self.assertEqual((replay.returncode, replay.stderr), (0, ''), replay.stdout)
+            result = json.loads(replay.stdout)
+            self.assertEqual((result['level_choices'], result['mode']), (2, 'fixture'))
+        report['commands'][-1]['parameters']['sequence'] = 0
+        self.assertEqual(paired.battle_return.audit(report)['reason'], 'wrong_level_command')
 
 
 class LevelBase(PairFixture):

@@ -439,6 +439,15 @@ python -B tools/automation/battle_sync.py before.json after.json --expect expect
 
 两端 `game status` 的 `scene=LevelUp`、`controllable=true` 表示当前需要处理原版升级选项。当前战斗已经离开且锁步证据仍有效时，`state.previous` 保留最后一场的回执摘要。此时没有可操作地图，不能把它当作 `map.previous` 的回图证明。未启用升级操作时执行器以 `level_choice_required` 停下，旧版本的 `PauseMenu` 不能作为升级依据。
 
+第 11 版及以后，在本轮已进入的战斗中用下列交互命令明确启用升级。
+
+```json
+{"battle":"auto","limit":58,"seed":57,"spells":true,"levelups":true}
+```
+
+- 默认 `levelups=false`。显式启用后只处理本场战后原版升级。要求两端同一份已确认的战斗记录、原版最终应用、四猫成员与归属、同一升级对象、相同有序选项及两次独立更新。选择双方都可用的第一个按钮，仅向所属端发一次，不重掷。单场最多四次，每只猫一次。
+- 每次选择后等双方原版回执，再比较下一次升级或共同地图。拒绝、超时、页面冲突或外部中断后停止。无法核验的额外选择窗口不自动操作。`confirmed_upgrades` 与战斗操作分开统计。运行 `--last-return`、`--last-policy` 会重算每个升级决定和战斗日志标签。
+
 ### 在本机重算已保存的回图结果
 
 ```powershell

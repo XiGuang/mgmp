@@ -77,6 +77,7 @@ Level upgrade;
 
 bool level_scene(const std::string& name) {
     if (name=="level-applied") {upgrade.confirm(1);return true;}
+    if (name=="level-first") {upgrade.confirm(0);return true;}
     upgrade={};
     if (name.rfind("level-",0)!=0) return false;
     upgrade.start(name.substr(6));
