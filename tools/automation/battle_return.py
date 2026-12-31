@@ -1,11 +1,12 @@
 """Validate one map return against the paired station's trace and the last observed player input."""
-import json
 
 if __package__:
     from . import battle_sync as sync, lab
+    from .pair_summary import same, unique_requests
 else:
     import battle_sync as sync
     import lab
+    from pair_summary import same, unique_requests
 
 
 def measured(ok, reason):
@@ -202,11 +203,6 @@ def confirm(packet, steps=()):
     return result
 
 
-def same(left, right):
-    """JSON exact equality, including scalar types (True is not 1)."""
-    return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(right, sort_keys=True, allow_nan=False)
-
-
 def replay_maps(packet, checkpoint, direct):
     selected, choice, entry = packet['selected'], packet['choice'], packet['entry']
     measured(set(selected) == set(sync.SIDES) and all(
@@ -265,23 +261,6 @@ def replay_resolutions(command, terminal=None):
         last = v['turn']
     turn = terminal['turn'] if terminal else packet['after']['readings'][0]['host']['turn']
     require(sync.number(turn) and turn >= last, 'turn_counter_rewind')
-
-
-def unique_requests(events):
-    """Count identical JSON records once, excluding all versions of a conflicting request."""
-    rows = {}
-    invalid = False
-    for event in events:
-        side, request = event.get('side'), event.get('id')
-        if side not in sync.SIDES or not sync.number(request, 2**64-1) or not request:
-            invalid = True
-            continue
-        key = side, request
-        prior = rows.setdefault(key, event)
-        if prior is not event and prior is not None and not same(prior, event):
-            rows[key] = None
-    error = 'conflicting_request' if None in rows.values() else 'invalid_request_id' if invalid else None
-    return [row for row in rows.values() if row is not None], error
 
 
 def check_round(summary):

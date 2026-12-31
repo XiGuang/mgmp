@@ -20,7 +20,7 @@ import time
 import zipfile
 
 if __package__:
-    from . import battle_player, battle_return, battle_sync, duo, lab, level_choice, policy_replay
+    from . import battle_player, battle_return, battle_sync, duo, lab, level_choice, pair_summary, policy_replay
 else:
     import battle_player
     import battle_return
@@ -28,6 +28,7 @@ else:
     import duo
     import lab
     import level_choice
+    import pair_summary
     import policy_replay
 
 check = lab.check
@@ -212,7 +213,7 @@ class Driver:
         check(not write or not self.frozen, 'writes_frozen', 'FAIL')
         if command == 'level select':
             grant, self._level = self._level, None
-            check(grant and grant[0] == side and battle_return.same(grant[1], params)
+            check(grant and grant[0] == side and pair_summary.same(grant[1], params)
                   and grant[2] is self.pending_level, 'stable_level_point_required')
         if command == 'map select':
             grant, self._map = self._map, None
@@ -1278,7 +1279,7 @@ class Run:
 
     def aggregate(self):
         statuses = {r['status'] for r in self.completed} | {self.report['status']}
-        return next(s for s in ('FAIL', 'BLOCKED', 'INCONCLUSIVE', 'NOT_RUN', 'PASS') if s in statuses)
+        return pair_summary.session_status(statuses)
 
     def verify_encounter(self):
         if self.report.get('scenario') != 'encounter':
@@ -1316,14 +1317,12 @@ class Run:
             if driver.policy:
                 self.report['battle_policy'] = driver.policy
             # Keep every original row for replay. Count a dispatch once per side/request.
-            commands, error = battle_return.unique_requests(driver.events)
+            commands, error = pair_summary.unique_requests(driver.events)
             if error:
                 driver.frozen = self.report['writes_frozen'] = True
                 if self.report.get('reason') != error:
                     self.record_failure('FAIL', error)
-            self.report['confirmed_upgrades'] = {
-                s: sum(e['side'] == s and e.get('level_confirmed') is True for e in commands)
-                for s in SIDES}
+            self.report.update(pair_summary.command_totals(commands))
             if driver.pending_level:
                 self.report['pending_level'] = driver.pending_level
             else:
@@ -1364,27 +1363,6 @@ class Run:
                 fault = self.report['action_error'] = driver.action_error
                 if not driver.first_combat_error:
                     self.record_failure(fault['status'], fault['reason'])
-            self.report['synchronized_battle_actions'] = {
-                side: len({(e['battle_id'], e['receipt']['applied']) for e in commands
-                           if e['side'] == side and e.get('synchronized') is True})
-                for side in SIDES}
-            self.report['confirmed_commands'] = {
-                side: sum(e['side'] == side and e.get('dispatched') is True and e['result'] == 'success'
-                          for e in commands) for side in SIDES}
-            # Keep RPC receipts, native confirmations and gameplay counts
-            # distinct. A failed click may have been dispatched exactly once.
-            self.report['confirmed_previews'] = {
-                side: sum(e['side'] == side and e.get('preview_confirmed') is True for e in commands)
-                for side in SIDES}
-            actions = [e for e in commands if not e['command'].startswith('session ')
-                       and e['command'] != 'battle select']
-            for side in SIDES:
-                self.report[side+'_actions'] = sum(
-                    1+int(e.get('confirmation_dispatched') is True) for e in actions
-                    if e['side'] == side and e.get('dispatched') is True and e['result'] == 'success')
-            self.report['player_actions'] = sum(self.report[s+'_actions'] for s in SIDES)
-            self.report['dispatched_actions'] = sum(
-                1+int(e.get('confirmation_dispatched') is True) for e in actions if e.get('dispatched') is True)
             if driver.map_summary and 'map' in self.report['uncovered']:
                 self.report['uncovered'].remove('map')
         if audit:
