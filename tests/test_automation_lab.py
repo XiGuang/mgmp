@@ -132,6 +132,27 @@ class LabTests(unittest.TestCase):
             for hidden in ("92845", "63274", run.key):
                 self.assertNotIn(hidden, json.dumps(run.report))
 
+    def test_outdoor_member_does_not_get_an_invented_return_room(self):
+        def frame(*ids):
+            return dict(state=dict(scene="House", role="solo", connected=False, switching=False,
+                                   home_source="last_lab_save", local=dict(ids=list(ids))),
+                        data=dict(party=[dict(id=i, owner="solo") for i in ids]))
+
+        for both in (False, True):
+            with tempfile.TemporaryDirectory() as temp, patch.object(lab, "RESULTS", Path(temp)), \
+                    patch.object(lab.subprocess, "check_output", return_value=b"fixture"):
+                run = lab.Lab("box", Path(temp))
+                home = dict(state=dict(local=dict(ids=[])),
+                            data=dict(cats=[dict(id=2, saved_outdoor=True), dict(id=1, saved_outdoor=both)]))
+                samples = [frame(2), frame(2, 1)]
+                if not both:
+                    samples.extend([frame(2), frame(2, 1)])
+                with patch.object(run, "act", side_effect=samples) as send:
+                    self.assertEqual(run.box(home, order=[2, 1]), (2, 1))
+                self.assertEqual([c.kwargs["cat"] for c in send.call_args_list], [2, 1] if both else [2, 1, 1, 1])
+                self.assertEqual(run.report["box_roundtrip"], "NOT_RUN" if both else "PASS")
+                self.assertEqual("box_removal" in run.report["uncovered"], both)
+
     def test_prep_stops_on_missing_or_blocked_page(self):
         run = object.__new__(lab.Lab)
         run.scenario = "prep"

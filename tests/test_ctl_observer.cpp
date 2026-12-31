@@ -215,7 +215,8 @@ void init_box_fixture(const std::string& profile) {
         put(cats[i],kHCat_Exists,uint8_t(1));
         put(cats[i],kHCat_CurrentLocation,rooms[0]);
     }
-    if (profile=="control-fresh-outdoor" || profile=="control-fresh-missing-location")
+    if (profile=="control-fresh-outdoor" || profile=="control-fresh-missing-location" ||
+        profile=="control-fresh-outdoor-inactive")
         put(cats[1],kHCat_CurrentLocation,static_cast<void*>(nullptr));
     if (profile=="control-drag") put(manager,kHCatClick_HeldCat,cats[0]);
     if (profile=="control-departed") put(cats[0],kHCat_Departed,uint8_t(1));
@@ -238,6 +239,7 @@ void mount_box_fixture() {
         put(actor,kComp_Enabled,uint8_t(1));
         put(actor,kComp_Scene,scene);
     }
+    if (fresh_profile=="control-fresh-outdoor-inactive") put(cats[1],kComp_Active,uint8_t(0));
     put(box_data,kComp_Active,uint8_t(1));
     put(box_data,kComp_Enabled,uint8_t(1));
     put(box_data,kComp_Scene,scene);

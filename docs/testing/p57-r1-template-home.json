@@ -92,5 +92,34 @@
     "settlement",
     "paired_templates"
   ],
-  "fix": "Pending verification of saved and current placement before the second add"
+  "fix": "Require the saved outdoor flag and the active unassigned actor for native admission. Removal still requires a known origin. Retest pending.",
+  "diagnosis": {
+    "issue": "LAB-022",
+    "template": "food",
+    "scenario": "template_run.py --load-only",
+    "commit": "e09cae98e29bae132b3a4d6c28eca9a9c4a43262",
+    "started": "2026-12-31T08:02:18+00:00",
+    "ended": "2026-12-31T08:03:11+00:00",
+    "status": "PASS",
+    "native_load": "PASS",
+    "native_box": "NOT_RUN",
+    "initial_placements": [
+      {
+        "saved_outdoor": false,
+        "live_location": "assigned"
+      },
+      {
+        "saved_outdoor": true,
+        "live_location": "unassigned"
+      }
+    ],
+    "player_actions": 2,
+    "solo_actions": 2,
+    "host_actions": 0,
+    "guest_actions": 0,
+    "battles": 0,
+    "compared_turns": 0,
+    "first_divergence": null,
+    "reason": null
+  }
 }

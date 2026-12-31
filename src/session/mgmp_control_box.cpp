@@ -4,6 +4,7 @@
 #include "mgmp_control_box.h"
 #include "mgmp_house_internal.h"
 #include "mgmp_inspect.h"
+#include "mgmp_inspect_components.h"
 #include "mgmp_leave.h"
 #include "mgmp_mem.h"
 #include "mgmp_resolve.h"
@@ -68,8 +69,12 @@ const char* plan_placement(void* manager,Op op,uint64_t cat,Placement& p) {
     if (!image || expedition::read_home(*image,home,true) ||
         !leave_find_scene(kScene_House,&scene,&suspended) || !scene || suspended)
         return "home_unavailable";
-    if (std::count_if(home.cats.begin(),home.cats.end(),[&](const auto& c){return c.cat.key==cat;})!=1)
-        return "ineligible_cat";
+    const expedition::Candidate* resident=nullptr;
+    for (const auto& c:home.cats) if (c.cat.key==cat) {
+        if (resident) return "ineligible_cat";
+        resident=&c;
+    }
+    if (!resident) return "ineligible_cat";
     p.scene=const_cast<void*>(scene);
     p.cat=cat;
     p.adding=op==Op::BoxAdd;
@@ -114,7 +119,17 @@ const char* plan_placement(void* manager,Op op,uint64_t cat,Placement& p) {
     if (p.adding) {
         if (present) return "already_boxed";
         if (!house_box_can_place(p.box)) return "box_limit";
-        if (!regular_room(p.scene,location,p.room)) return "room_unavailable";
+        if (location) {
+            if (!regular_room(p.scene,location,p.room)) return "room_unavailable";
+        } else {
+            // Adult strays have no return area. A missing location alone
+            // is never enough. Recheck the current active scene component
+            // against both the committed placement and the click-time actor.
+            std::vector<const void*> active;
+            if (!resident->saved_outdoor ||
+                !inspect::components::active(scene,kCompId_HouseCat,active) ||
+                std::count(active.begin(),active.end(),p.actor)!=1) return "room_unavailable";
+        }
     } else {
         if (!present) return "not_boxed";
         for (const auto& o:origins)
@@ -132,7 +147,7 @@ const char* perform_placement(const Placement& p) {
     if (!read(p.actor,kHCat_CurrentLocation,actual) || actual!=target) return "native_placement_rejected";
     for (auto& o:origins)
         if (o.key==p.cat || o.scene!=p.scene || o.key!=p.other) o={};
-    if (p.adding) {
+    if (p.adding && p.room) {
         for (auto& o:origins) if (!o.key) {
             o={p.cat,p.scene,p.actor,p.room};
             break;

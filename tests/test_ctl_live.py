@@ -239,6 +239,28 @@ class LiveReader(unittest.TestCase):
                 self.assertEqual(self.query(p, 'cats list')['data'], residents)
                 self.assertEqual(self.query(p, 'snapshot')['state']['local']['ids'], [])
 
+    def test_adult_outdoor_add_requires_a_matching_unassigned_actor(self):
+        p, _ = self.server('control-fresh-outdoor')
+        self.control(p, 1, 'game play')
+        self.control(p, 2, 'game load-lab')
+        self.control(p, 3, 'box add', cat=1)
+        self.assertTrue(self.control(p, 4, 'box add', cat=2)['dispatched'])
+        self.assertTrue(self.control(p, 4, 'box add', cat=2)['replayed'])
+        self.assertEqual(self.query(p, 'snapshot')['state']['local']['ids'], [1, 2])
+        refused = self.control(p, 5, 'box remove', 'refused', cat=2)
+        self.assertEqual((refused['reason'], refused['dispatched']), ('unknown_origin', False))
+        self.control(p, 6, 'box remove', cat=1)
+        self.control(p, 7, 'box add', cat=1)
+        self.assertEqual(set(self.query(p, 'snapshot')['state']['local']['ids']), {1, 2})
+        for profile in ('fresh-missing-location', 'fresh-outdoor-pipe', 'fresh-outdoor-inactive'):
+            with self.subTest(profile=profile):
+                p, _ = self.server('control-' + profile)
+                self.control(p, 1, 'game play')
+                self.control(p, 2, 'game load-lab')
+                refused = self.control(p, 3, 'box add', 'refused', cat=2)
+                self.assertEqual((refused['reason'], refused['dispatched']), ('room_unavailable', False))
+                self.assertEqual(self.query(p, 'snapshot')['state']['local']['ids'], [])
+
     def test_control_box_roundtrip_and_arguments(self):
         p, _ = self.server('control')
         for bad in (None, True, '1', -1, 0, 1.5, 2**63):

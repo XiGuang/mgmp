@@ -137,7 +137,7 @@ python tools/live_check.py pair build/host.json build/guest.json
 | --- | --- | --- |
 | `game play` | 未连接的主菜单、原版 Play 可用 | 原版选档页可操作 |
 | `game load-lab` | 原版选档页，镜像重定向钩子有效 | 住宅已加载，实际打开了对应测试镜像 |
-| `box add` | 联机前的测试住宅，`cat` 为本地可出发且处于普通放置区的猫，箱中不足两只，没有拖拽 | 原版接受放置，下一帧箱内精确包含请求的猫和原有成员 |
+| `box add` | 联机前的测试住宅，`cat` 为本地可出发的猫，在普通区域或已确认是未分配区域的成年室外猫，箱中不足两只，没有拖拽 | 原版接受放置，下一帧箱内精确包含请求的猫和原有成员 |
 | `box remove` | 同一住宅中通过此接口装入的猫，原放置区仍在 | 原版接受回原区域，下一帧箱中其余猫不变 |
 | `adventure prepare` | 测试住宅尚未联机，箱中两只已核实的猫 | 原版职业、物品或选章页已可操作 |
 | `box ready` | 两端已联机，双方名单组成有效四猫指纹，当前一侧还未准备 | 同一会话、同一名单的本端准备标志生效 |
@@ -150,6 +150,8 @@ python tools/live_check.py pair build/host.json build/guest.json
 | `session host` | 允许联机的独立测试住宅 | 回环房主已启动，脚本另查系统监听表 |
 | `session join` | 同上，使用本端预配置端口 | 回环握手完成，会话就绪 |
 | `session disconnect` | 仅有房主的空闲监听 | 本端网络关闭 |
+
+室外猫入箱要求已提交住宅中该猫的房间为空、当前活动实体未分配区域，而且来源组件与点击时的对象一致。无法证明原放置区时，`box remove` 拒绝并返回 `unknown_origin`。室内猫位置不明、管道与失效组件均不能作为室外猫入箱。
 
 使用本机 `--live --json --pid N cats list` 返回的 `id` 作为正整数参数，例如 `{"id":3,"command":"box add","cat":1}`。猫编号只在本端有效。操作在原版住宅点击管理器更新后执行，使用原生 `CatPlacementArea::place_cat`，不直接写位置或名单。执行后可用 `snapshot` 核对 `state.local.ids` 和 `data.party`。出发或准备时通过 `Depart_Sign` 请求原版操作。游戏可能提示队伍不足四只。只处理本次点击后出现的原生 `YesNoPrompt`，并核对按钮所属场景、出发回调类型和捕获的两只猫。没有通用确认命令。回执的 `confirmation_dispatched` 表明是否实际尝试过额外确认，最终成功仍需原版场景或会话状态证明。
 

@@ -581,8 +581,15 @@ class Lab:
               and order[0] != order[1], "invalid_resident_pair")
         first, second = order
         moves = [("add", first, [first]), ("add", second, [first, second])]
+        roundtrip = False
         if self.scenario == "box":
-            moves.extend([("remove", first, [second]), ("add", first, [first, second])])
+            outside = {c["id"] for c in home["data"]["cats"] if c.get("saved_outdoor") is True}
+            # Never guess where an outdoor cat should go. Keep template
+            # insertion order, then exercise removal on an indoor member.
+            if first not in outside or second not in outside:
+                move, stay = (second, first) if first in outside else (first, second)
+                moves.extend([("remove", move, [stay]), ("add", move, [first, second])])
+                roundtrip = True
         for action, key, expected in moves:
             view = self.act("box " + action, cat=key)
             state = view["state"]
@@ -598,7 +605,11 @@ class Lab:
                        not c.get("unavailable")} == set(expected), "box_roster_mismatch", "FAIL")
             self.report.setdefault("box_counts", []).append(len(observed))
         self.report["box_observed"] = True
-        self.mark("native_box_roundtrip" if self.scenario == "box" else "native_box_pair")
+        if self.scenario == "box":
+            self.report["box_roundtrip"] = "PASS" if roundtrip else "NOT_RUN"
+            if not roundtrip:
+                self.report["uncovered"].append("box_removal")
+        self.mark("native_box_roundtrip" if roundtrip else "native_box_pair")
         return first, second
 
     def inspect_prep(self, cats, page="ClassChooser"):
