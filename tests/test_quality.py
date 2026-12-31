@@ -18,6 +18,8 @@ class QualityTests(unittest.TestCase):
 
         passed = '<testcase name="core" status="run"/>'
         quality.verify(report(passed + '<testcase name="optional" status="notrun"/>'))
+        with self.assertRaisesRegex(ValueError, "test_pair_battle"):
+            quality.verify(report(passed), lab=True)
         for cases in ("", passed * 2, '<testcase name="core" status="notrun"/>',
                       '<testcase name="core" status="disabled"/>'):
             with self.subTest(cases=cases), self.assertRaises(ValueError):
@@ -46,7 +48,9 @@ class QualityTests(unittest.TestCase):
             quality.check_targets(targets, lambda k: {"name": k, "sources": [], **data[k]})
 
         check()
-        for entry in ({"sources": [{"path": "src/session/mgmp_control_box.cpp"}]},
+        for entry in ({"sources": [{"path": "lab/sample.cpp"}]},
+                      {"sources": [{"path": "src/session/mgmp_control_box.cpp"}]},
+                      {"compileGroups": [{"includes": [{"path": str(quality.ROOT / "lab")}]}]},
                       {"compileGroups": [{"defines": [{"define": "MGMP_RPC_FIXTURE"}]}]},
                       {"compileGroups": [{"defines": [{"define": "MGMP_LIVE_INSPECT=0"}]}]},
                       {"compileGroups": [{"compileCommandFragments": [{"fragment": "/DMGMP_LAB_PAIR"}]}]}):
@@ -55,6 +59,7 @@ class QualityTests(unittest.TestCase):
                 check()
 
     def test_direct_includes(self):
+        self.assertTrue(list(quality.layer_errors([Path("src/session/mgmp_inspect_new.h")])))
         source = Path("src/determinism/sample.cpp")
         headers = [Path("src/net/net.h"), Path("src/session/game.h"), Path("src/ui/ui.h")]
         with tempfile.TemporaryDirectory() as tmp, patch.object(quality, "ROOT", Path(tmp)):

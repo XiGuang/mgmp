@@ -31,3 +31,6 @@ jobs:
           if (!$base -or $base -match '^0+$') { $base = 'HEAD^' }
           $mode = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { '--full' } else { '--release' }
           python -B -u tools/quality.py --base $base $mode
+      - name: Build paired diagnostics and run offline fixtures
+        if: github.event_name != 'push'
+        run: python -B -u tools/quality.py --lab

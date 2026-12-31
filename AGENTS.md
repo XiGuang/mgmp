@@ -37,6 +37,7 @@ Shared-run co-op multiplayer for Mewgenics (2–4 players, direct-IP TCP, inject
 
 - Run `python -B tools/quality.py` for working changes. Add `--base <ref>` to include commits since the merge base. Checks cover tracked and non-ignored untracked files.
 - Run `python -B tools/quality.py --release` before integration. It builds x64 in `build_quality/`, checks DLL and loader dependencies for lab sources and flags, and requires every named core test to run and pass. Use `--full` for all registered Release tests. Report skips and live coverage separately.
+- Run `python -B tools/quality.py --lab` for paired diagnostics and station changes. It builds separately in `build_quality_lab/` and runs the offline fixtures. Never distribute that DLL as a regular release.
 - Keep direct dependencies on networking, session, UI and lab code out of `src/determinism/`. Keep saves, private configuration, logs, game assets and build outputs out of Git.
 - Treat growth, repeated blocks and frequently edited files as review prompts. Reassess responsibilities above roughly 800 code lines and explain growth above 1200. Avoid mechanical splits and keep file moves separate from behavior changes.
 - Before adding a command, RPC or test helper, check existing consumers and alternatives. Record the user, purpose and retirement condition in the change description. When replacing a path, check released stations, historical evidence and manual diagnostics before removal. Preserve save protection, authorization and sync checks.

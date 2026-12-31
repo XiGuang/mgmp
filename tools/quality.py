@@ -17,6 +17,12 @@ test_proto test_hashring test_timedelay test_barrier test_split test_spawn_contr
 test_draft test_sigscan test_battleid test_config test_nodehash test_expedition_wire
 test_journal test_coop_trace test_strict_trace test_battle_sync test_paired_driver test_quality
 """.split())
+LAB_REQUIRED = set("""
+test_station_guard test_station_update test_station_rpc test_journal_gear_diagnostics
+test_pair_link test_pair_transport test_pair_station test_pair_cycles test_pair_prep test_pair_map
+test_pair_battle test_pair_select test_pair_confirm test_pair_return test_pair_upgrade_return
+test_pair_level test_pair_level_control test_pair_receipts_host test_pair_receipts_guest
+""".split())
 LAB_FLAGS = set("""
 MGMP_LIVE_INSPECT MGMP_LIVE_CONTROL MGMP_LAB_PAIR MGMP_GEAR_EVIDENCE MGMP_LAB_STATION
 MGMP_SESSION_TEST MGMP_STEAM_TEST MGMP_RECOVERY_TEST MGMP_OBSERVER_FIXTURE MGMP_RPC_FIXTURE
@@ -48,6 +54,8 @@ def layer_errors(files):
     forbidden = {p.name.lower() for p in files
                  if p.parts[:2] in layers or p.parts[0] in {"tests", "lab", "tools"}}
     for p in files:
+        if p.parts[0] == "src" and LAB_FILE.match(p.name.lower()):
+            yield f"{p} belongs in lab/."
         if p.parts[:2] != ("src", "determinism") or (ROOT / p).is_symlink():
             continue
         for header in INCLUDE.findall((ROOT / p).read_text(encoding="utf-8-sig", errors="replace")):
@@ -59,7 +67,7 @@ def category(name):
     path = Path(name)
     if path.suffix.lower() in {".md", ".rst"} or path.parts[0] == "docs":
         return "docs"
-    if path.parts[0] == "lab" or (path.parts[0] == "src" and LAB_FILE.match(path.name)):
+    if path.parts[0] == "lab":
         return "lab"
     if path.parts[0] in {"src", "loader", "res"}:
         return "runtime"
@@ -68,9 +76,14 @@ def category(name):
 
 def review(base, files, untracked):
     changes = {}
-    for row in git("diff", "--no-renames", "--numstat", "-z", base, "--").split("\0"):
+    previous = {}
+    rows = iter(git("diff", "--find-renames", "--numstat", "-z", base, "--").split("\0"))
+    for row in rows:
         if row:
             added, removed, name = row.split("\t", 2)
+            if not name:  # -z encodes a rename as two separate path records.
+                old, name = next(rows), next(rows)
+                previous[name] = old
             changes[name] = (int(added), int(removed)) if added != "-" else (0, 0)
     for name in untracked:
         p = ROOT / name
@@ -107,7 +120,8 @@ def review(base, files, untracked):
         lines = (ROOT / p).read_text(encoding="utf-8-sig", errors="replace").splitlines()
         added = set()
         if name in changed:
-            old = git("show", f"{base}:{name}").splitlines() if name in tracked else []
+            before = previous.get(name, name)
+            old = git("show", f"{base}:{before}").splitlines() if before in tracked else []
             for tag, _, _, i, j in SequenceMatcher(None, old, lines).get_opcodes():
                 if tag != "equal":
                     added.update(range(i, j))
@@ -161,6 +175,9 @@ def check_targets(targets, read):
             raise ValueError(f"Unexpected target type for {key}")
         pending.extend(dep["id"] for dep in target.get("dependencies", []))
         for group in target.get("compileGroups", []):
+            for item in group.get("includes", []):
+                if (ROOT / item["path"]).resolve().is_relative_to(ROOT / "lab"):
+                    raise ValueError(f"{key} exposes lab headers to a shipping target")
             flags = {item["define"].split("=")[0] for item in group.get("defines", [])}
             for item in group.get("compileCommandFragments", []):
                 flags.update(re.findall(r'MGMP_[A-Z_0-9]+', item["fragment"]))
@@ -174,12 +191,13 @@ def check_targets(targets, read):
     print("PASS Release DLL and loader source and definition checks")
 
 
-def verify(report):
+def verify(report, lab=False):
+    required = REQUIRED | LAB_REQUIRED if lab else REQUIRED
     passed = set()
     cases = ET.parse(report).findall(".//testcase")
     for case in cases:
         name = case.get("name")
-        if name not in REQUIRED:
+        if name not in required:
             continue
         if name in passed or case.get("status") != "run" or any(
                 case.find(tag) is not None for tag in ("skipped", "failure", "error")):
@@ -187,28 +205,31 @@ def verify(report):
         if re.search(r"(?m)^\s*(SKIP:|Ran 0 tests|OK \(.*skipped=)", case.findtext("system-out", "")):
             raise ValueError(f"{name} reported an internal skip")
         passed.add(name)
-    if missing := REQUIRED - passed:
+    if missing := required - passed:
         raise ValueError(f"Missing required tests: {sorted(missing)}")
-    print(f"PASS {len(REQUIRED)} required tests ran. CTest statuses: {dict(Counter(c.get('status') for c in cases))}")
+    print(f"PASS {len(required)} required tests ran. CTest statuses: {dict(Counter(c.get('status') for c in cases))}")
 
 
-def release(full):
+def release(full, lab):
     def run(*args):
         subprocess.run(args, cwd=ROOT, check=True)
 
-    query = BUILD / ".cmake/api/v1/query/codemodel-v2"
+    build = ROOT / "build_quality_lab" if lab else BUILD
+    options = ["-DMGMP_LIVE_INSPECT=ON", "-DMGMP_LIVE_CONTROL=ON", "-DMGMP_LAB_PAIR=ON"] if lab else []
+    query = build / ".cmake/api/v1/query/codemodel-v2"
     query.parent.mkdir(parents=True, exist_ok=True)
     query.touch()
-    run("cmake", "-S", ".", "-B", BUILD, "-A", "x64", "-DMGMP_BUILD_TESTS=ON",
-        f"-DMGMP_TEST_PYTHON:FILEPATH={sys.executable}")
-    check_release(BUILD)
-    run("cmake", "--build", BUILD, "--config", "Release", "--parallel", "4")
+    run("cmake", "-S", ".", "-B", build, "-A", "x64", "-DMGMP_BUILD_TESTS=ON",
+        f"-DMGMP_TEST_PYTHON:FILEPATH={sys.executable}", *options)
+    if not lab:
+        check_release(build)
+    run("cmake", "--build", build, "--config", "Release", "--parallel", "4")
     with tempfile.TemporaryDirectory() as tmp:
         report = Path(tmp) / "results.xml"
-        selection = ["-j", "4"] if full else ["-R", "^(" + "|".join(sorted(REQUIRED)) + ")$"]
-        run("ctest", "--test-dir", BUILD, "-C", "Release", "--no-tests=error",
+        selection = ["-j", "4"] if full or lab else ["-R", "^(" + "|".join(sorted(REQUIRED)) + ")$"]
+        run("ctest", "--test-dir", build, "-C", "Release", "--no-tests=error",
             "--output-on-failure", "--output-junit", report, *selection)
-        verify(report)
+        verify(report, lab)
 
 
 def main():
@@ -217,6 +238,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--release", action="store_true", help="build Release and run required tests")
     modes.add_argument("--full", action="store_true", help="build Release and run all registered tests")
+    modes.add_argument("--lab", action="store_true", help="build the paired diagnostic variant and run all offline tests")
     args = parser.parse_args()
     base = git("rev-parse", "--verify", "--end-of-options", args.base + "^{commit}").strip()
     base = git("merge-base", "HEAD", base).strip()
@@ -229,8 +251,8 @@ def main():
         raise ValueError("\n".join(issues))
     print("PASS repository file and determinism include checks")
     review(base, files, untracked)
-    if args.release or args.full:
-        release(args.full)
+    if args.release or args.full or args.lab:
+        release(args.full, args.lab)
 
 
 if __name__ == "__main__":
