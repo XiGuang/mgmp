@@ -588,6 +588,15 @@ def agreed(summary):
     return result, pair
 
 
+def bound(checks, packet, reason='unbound_action_window'):
+    """Replay both samples at the unique position of this recorded event."""
+    event = packet['event']
+    if type(checks) is not list or checks.count(event) != 1:
+        return None, dict(scope='battle_input', status='INCONCLUSIVE', reason=reason, compared_turns=0), None
+    i = checks.index(event)
+    return i, *agreed(dict(last_agreed=packet, battle_checks=checks[:i+1]))
+
+
 def gameplay_intact(summary):
     """A clean two-phase shutdown seals writes even on a healthy round."""
     if summary.get('writes_frozen') is False:
@@ -697,18 +706,13 @@ def selection_audit(summary, command=None):
         command = selections[-1]
     packet = command['preview_evidence']
     checks = summary['battle_checks']
-    windows = []
-    for name in ('before', 'after'):
-        saved = packet[name]
-        event = saved['event']
-        if type(checks) is not list or checks.count(event) != 1:
-            raise ValueError
-        index = checks.index(event)
-        result, pair = agreed(dict(last_agreed=saved, battle_checks=checks[:index+1]))
-        if result['status'] != 'PASS':
-            return result
-        windows.append((index, event, pair))
-    (i, start, before), (j, end, after) = windows
+    i, result, before = bound(checks, packet['before'])
+    if result['status'] != 'PASS':
+        return result
+    j, result, after = bound(checks, packet['after'])
+    if result['status'] != 'PASS':
+        return result
+    start, end = packet['before']['event'], packet['after']['event']
     marker = start['select_point']
     skill = end['selected_skill']
     expected = selection_request(before[-1], skill)
@@ -754,10 +758,9 @@ def target_audit(summary, command=None, *, terminal=None):
     packet = command['action_evidence']
     checks = summary['battle_checks']
     start = packet['before']['event']
-    if checks.count(start) != 1 or not digest(start['confirm_point']):
+    if not digest(start['confirm_point']):
         raise ValueError
-    pos = checks.index(start)
-    check, readings = agreed(dict(last_agreed=packet['before'], battle_checks=checks[:pos+1]))
+    pos, check, readings = bound(checks, packet['before'])
     if check['status'] != 'PASS':
         return check
     before = readings[-1]
@@ -805,12 +808,12 @@ def target_audit(summary, command=None, *, terminal=None):
         return dict(scope='battle_target', status='PASS', reason='terminal_target_bound', compared_turns=0)
     after = packet['after']
     end = after['event']
-    if (checks.count(end) != 1 or checks.index(end) <= pos or end['observation_from'] != start['action_point']
-            or not digest(start['action_point']) or end['expected'] != expected):
-        raise ValueError
-    result, pairs = agreed(dict(last_agreed=after, battle_checks=checks[:checks.index(end)+1]))
+    index, result, pairs = bound(checks, after)
     if result['status'] != 'PASS':
         return result
+    if (index <= pos or end['observation_from'] != start['action_point']
+            or not digest(start['action_point']) or end['expected'] != expected):
+        raise ValueError
     for r in pairs:
         result = ability_confirmed(before, r, expected)
         if result['status'] != 'PASS':
@@ -875,40 +878,24 @@ def main():
     parser.add_argument('--last-selection', action='store_true', help='Recheck the last paired preview.')
     args = parser.parse_args()
     try:
+        modes = (args.last_policy, args.last_return, args.last_selection, args.last_target, args.last_observation)
+        if sum(modes) > 1 or any(modes) and (args.repeat or args.expect):
+            raise ValueError
         first = load(args.summary)
-        if args.last_policy:
-            if (args.repeat or args.expect or args.last_target or args.last_observation
-                    or args.last_return or args.last_selection):
-                raise ValueError
+        summaries = [first]
+        if args.last_policy or args.last_return:
             if __package__:
-                from . import policy_replay
-            else:
-                import policy_replay
-            report = policy_replay.audit(first)
-            summaries = []
-        elif args.last_target:
-            if args.repeat or args.expect or args.last_observation or args.last_return or args.last_selection:
-                raise ValueError
-            summaries = [first]
-            report = target_audit(first)
-        elif args.last_selection:
-            if args.repeat or args.expect or args.last_observation or args.last_return:
-                raise ValueError
-            summaries = [first]
-            report = selection_audit(first)
-        elif args.last_return:
-            if args.repeat or args.expect or args.last_observation:
-                raise ValueError
-            if __package__:
-                from . import battle_return
+                from . import battle_return, policy_replay
             else:
                 import battle_return
-            report = battle_return.audit(first)
-            summaries = []  # audit checks both the saved window and the enclosing round for faults.
+                import policy_replay
+            report = (policy_replay if args.last_policy else battle_return).audit(first)
+            summaries = []  # Both audits check the enclosing round and saved windows.
+        elif args.last_target:
+            report = target_audit(first)
+        elif args.last_selection:
+            report = selection_audit(first)
         elif args.last_observation:
-            if args.repeat or args.expect:
-                raise ValueError
-            summaries = [first]
             report = observation(first)
         elif args.expect:
             if not args.repeat:
@@ -925,7 +912,6 @@ def main():
             summaries = [first, second]
             report = stable(first.get('last_sample'), second.get('last_sample'))
         else:
-            summaries = [first]
             report = compare(first.get('last_sample'))
         for summary in summaries:
             fault = first_fault(summary)

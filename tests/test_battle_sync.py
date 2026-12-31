@@ -1252,6 +1252,39 @@ class ReturnChecks(unittest.TestCase):
         spell['ranking'].update(basis='boundary', tile=[3, True])
         self.assertEqual(policy_replay.audit(report)['reason'], 'decision_position_mismatch')
 
+    def test_return_and_policy_reject_duplicate_or_incomplete_receipts(self):
+        report = self.policy_packet()
+        for change in ('duplicate', 'missing', 'tampered', 'stale'):
+            data = json.loads(json.dumps(report))
+            command = data['commands'][1]
+            if change == 'duplicate':
+                data['commands'].insert(1, dict(command))
+            elif change == 'missing':
+                del command['action_evidence']['after']
+            elif change == 'tampered':
+                command['receipt']['applied'] = True
+            else:
+                command['action_evidence']['after']['readings'][0]['host']['battle']['input']['frame'] = 1
+            for audit in (battle_return.audit, policy_replay.audit):
+                with self.subTest(change=change, audit=audit.__module__):
+                    self.assertNotEqual(audit(data)['status'], 'PASS')
+
+    def test_each_replay_recomputes_each_action_once(self):
+        report = self.policy_packet()
+        for audit in (policy_replay.audit, battle_return.audit):
+            with patch.object(sync, 'selection_audit', wraps=sync.selection_audit) as select, \
+                    patch.object(sync, 'target_audit', wraps=sync.target_audit) as target, \
+                    patch.object(battle_return, 'replay_resolutions',
+                                 wraps=battle_return.replay_resolutions) as resolve:
+                self.assertEqual(audit(report)['status'], 'PASS')
+                self.assertEqual((select.call_count, target.call_count, resolve.call_count), (1, 1, 2))
+        report['policy_audit'] = policy_replay.audit(report)
+        report['commands'][2]['preview_evidence']['after']['readings'][0]['guest']['battle']['input']['request'] += 1
+        proof = policy_replay.audit(report)
+        self.assertNotEqual(proof['status'], 'PASS')
+        self.assertEqual(proof['verified_actions'], 1)
+        self.assertNotEqual(battle_return.audit(report)['status'], 'PASS')
+
     def test_policy_recomputes_both_directions_and_requires_return(self):
         report = self.policy_packet()
         proof = policy_replay.audit(report)

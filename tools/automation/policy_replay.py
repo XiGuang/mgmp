@@ -14,40 +14,6 @@ measured = battle_return.measured
 require = battle_return.require
 
 
-def check(result):
-    lab.check(result['status'] == 'PASS', result['reason'], result['status'])
-    return result
-
-
-def evidence(summary, packet):
-    """Bind a raw pair to exactly one check in this round."""
-    points = summary['battle_checks']
-    event = packet['event']
-    measured(points.count(event) == 1, 'unbound_action_window')
-    index = points.index(event)
-    result, samples = sync.agreed(dict(last_agreed=packet, battle_checks=points[:index+1]))
-    return index, check(result), samples
-
-
-def end_turn(command, start, rows, after, terminal=None):
-    """Recheck the original button, requested turn and both applications."""
-    packet = command['action_evidence']
-    params = sync.end_request(rows[-1])
-    measured(params is not None, 'missing_end_button')
-    require(command['side'] == start['owner'] and command['battle_id'] == start['battle_id']
-            and command['reason'] == 'end_turn_observed' and same(command['parameters'], params)
-            and command.get('confirmation_dispatched') is False, 'wrong_end_turn_command')
-    if terminal is not None:
-        require('after' not in packet and same(packet['before'], terminal['before'])
-                and same(terminal['expected'], {'kind': 'endturn'}), 'wrong_final_end_turn')
-        return
-    for pair in after:
-        v = check(sync.end_confirmed(rows[-1], pair))
-        require(same(command['receipt'], v['last_player']) and same(command['next_turn'], v['turn'])
-                and all(same(packet['after']['event'].get(k), val) for k, val in v.items()),
-                'wrong_end_turn_receipt')
-
-
 def decision(row, command, start, states):
     """Verify the actual receipt and reproduce ranking from the saved board hints."""
     receipt = command['receipt']
@@ -104,10 +70,7 @@ def encounter_schedule(history, battle):
 
 
 def replay(summary, report):
-    fault = sync.first_fault(summary)
-    require(not fault, fault)
-    require(not summary.get('first_divergence') and summary.get('status') != 'FAIL', 'station_failed')
-    measured(sync.gameplay_intact(summary) and not summary.get('action_error'), 'station_frozen')
+    battle_return.check_round(summary)
     history = summary.get('battle_policy')
     measured(type(history) is list and history, 'missing_policy')
     battle = history[-1]['battle_id']
@@ -116,8 +79,7 @@ def replay(summary, report):
     if summary.get('scenario') == 'encounter':
         encounter_schedule(history, battle)
     plan = [(i, item) for i, item in enumerate(history) if item['battle_id'] == battle]
-    actions = [e for e in summary['commands'] if e.get('battle_id') == battle
-               and e['command'] in ('battle end-turn', 'battle confirm')]
+    actions = battle_return.player_commands(summary, battle)
     seen = Counter()
     prior = None
     base = None
@@ -128,33 +90,28 @@ def replay(summary, report):
         measured(c.get('synchronized') is True and c.get('result') == 'success'
                  and c.get('dispatched') is True, 'unconfirmed_command')
         require(same(row['step'], i) and row['step'] == plan[0][0]+n, 'policy_order_mismatch')
-        start_index, start, window = evidence(summary, c['action_evidence']['before'])
+        packet = c['action_evidence']
+        before = packet['before']['readings'][-1]
+        start = battle_return.checked(sync.compare(before))
         if prior is None:
             base = start['player_base']
             measured(start['applied'] == base, 'policy_started_mid_battle')
         else:
-            require(start_index > prior and start['player_base'] == base and start['applied'] == base+n
+            require(summary['battle_checks'].index(packet['before']['event']) > prior and start['player_base'] == base
+                    and start['applied'] == base+n
                     and same(start['last_player'], actions[n-1]['receipt']), 'broken_receipt_chain')
-        after = None
         if c.get('returned') is True:
             require(n+1 == len(plan), 'early_return')
-            end = check(battle_return.audit(summary))
+            end = battle_return.checked(battle_return.replay_map(summary))
             if end.get('level_choices'):
                 require(row.get('levelups') is True, 'unexpected_level_choice')
                 report['level_choices'] = end['level_choices']
             require(end['battle_id'] == battle and same(end['last_player'], c['receipt']),
                     'terminal_action_changed')
-        else:
-            prior, _, after = evidence(summary, c['action_evidence']['after'])
-            measured(prior > start_index and all(window[-1][s]['battle']['input']['frame'] <
-                     after[0][s]['battle']['input']['frame'] for s in sync.SIDES), 'stale_poll')
-        packet = summary['last_return_evidence'] if end else None
-        if c['command'] == 'battle confirm':
-            check(sync.target_audit(summary, c, terminal=packet))
-        else:
-            end_turn(c, start, window, after, packet)
-        battle_return.replay_resolutions(c, end)
-        kind = decision(row, c, start, window[-1])
+        battle_return.replay_action(summary, c, end)
+        if end is None:
+            prior = summary['battle_checks'].index(packet['after']['event'])
+        kind = decision(row, c, start, before)
         seen[c['side']] += 1
         stats = report['coverage'][c['side']]
         stats[kind] = stats.get(kind, 0)+1
