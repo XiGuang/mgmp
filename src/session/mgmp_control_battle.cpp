@@ -5,6 +5,7 @@
 #include "mgmp_continuity.h"
 #include "mgmp_hooks.h"
 #include "mgmp_inspect.h"
+#include "mgmp_leave.h"
 #include "mgmp_net.h"
 #include "mgmp_savefile.h"
 #include "mgmp_session.h"
@@ -19,6 +20,31 @@ inspect::Control self() noexcept {
     if (net_role()==NetRole::Host) return inspect::Control::Host;
     if (net_role()==NetRole::Client) return inspect::Control::Guest;
     return net_active()?inspect::Control::Unknown:inspect::Control::Solo;
+}
+
+// LAB-006: 25143593 keeps these layers input-enabled on a stationary
+// map. Esc blocks the underlying page. Never infer that a page accepts
+// input just from the presence of its overlay or of a native button.
+bool adventure_page(const char* page) {
+    bool found=false,pause=false;
+    for (const auto& s:inspect::scenes()) {
+        if (s.name==page) {
+            if (found || s.suspended || !s.controllable) return false;
+            found=true;
+            continue;
+        }
+        if (s.name=="PauseMenu") {
+            if (pause) return false;
+            pause=true;
+            continue;
+        }
+        if (s.suspended) continue;
+        if (s.name!="Shared" && s.name!="Base" && s.name!="Tutorial" &&
+            s.name!="ToolTip" && s.name!="Transition" && s.name!="PostProcess" &&
+            s.name!="DebugOverlay") return false;
+    }
+    // scenes() omits dying layers. Wait for sidebar teardown as well.
+    return found && (pause || !leave_scene_attached("PauseMenu"));
 }
 } // namespace
 
@@ -45,16 +71,7 @@ bool map_page(uint64_t run) {
 #else
     if (steam::active()) return false;
 #endif
-    bool map=false;
-    for (const auto& s:inspect::scenes()) {
-        if (s.suspended) continue;
-        if (s.name=="Map") {
-            if (map || !s.controllable) return false;
-            map=true;
-        } else if (s.controllable || s.name=="PauseMenu" || s.name=="YesNoPrompt" ||
-                   s.name=="Inventory" || s.name=="Cutscene" || s.name=="Tutorial") return false;
-    }
-    return map;
+    return leave_map_inventory_safe() && adventure_page("Map");
 }
 
 bool combat_page(uint64_t run) {
@@ -66,16 +83,7 @@ bool combat_page(uint64_t run) {
 #else
     if (steam::active()) return false;
 #endif
-    bool battle=false;
-    for (const auto& s:inspect::scenes()) {
-        if (s.suspended) continue;
-        if (s.name=="Battle") {
-            if (!s.controllable || battle) return false;
-            battle=true;
-        } else if (s.controllable || s.name=="PauseMenu" || s.name=="YesNoPrompt" ||
-                   s.name=="Cutscene" || s.name=="Tutorial") return false;
-    }
-    return battle;
+    return adventure_page("Battle");
 }
 
 const char* plan_input(const Arguments& a,BattlePlan& plan,const inspect::EndButton* button) noexcept {

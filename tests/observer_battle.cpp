@@ -16,6 +16,7 @@ namespace fixture {
 using namespace mgmp;
 using namespace mgmp::inspect;
 void scene(const char*,bool,bool);
+void adventure_layers(const char*,const std::string&);
 void map_tag(void*,bool);
 void skill_tag(void*,bool);
 extern void (*prep_click_in_fixture)(void*,bool);
@@ -264,8 +265,10 @@ void poll_battle_fixture() {
         map_updated(route.screen.data);
         if (route.bound) {
             if (route.mode=="path-stale") route.button.put(kBtn_State,4);
+            if (route.mode=="path-race") adventure_layers("Map","blocked");
             control::button_updated(route.button.data);
             control::button_updated(route.button.data);
+            if (route.mode=="path-race") adventure_layers("Map","ready");
             route.button.put(kBtn_State,route.mode=="path-disabled"?4:0);
         }
     }
@@ -296,6 +299,10 @@ void poll_battle_fixture() {
 
 bool battle_scene(const std::string& name) {
     auto& f=board;
+    if (name.rfind("layers-",0)==0) {
+        adventure_layers(route.tick?"Map":"Battle",name.substr(7));
+        return true;
+    }
     if (name.rfind("path-",0)==0) {
         f.poll=false;
         route.bind(name);

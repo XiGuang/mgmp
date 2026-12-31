@@ -81,6 +81,33 @@ void show_scene(const char* name,bool suspended,bool dying,const char* panel,boo
 void scene(const char* name, bool suspended = false, bool dying = false) {
     show_scene(name,suspended,dying,nullptr,false);
 }
+// LAB-006. PauseMenu and Tutorial are attached even on an interactive map.
+// Model their lifetime separately from the page's own input guards.
+void adventure_layers(const char* page,const std::string& issue) {
+    const char* extra=issue=="prompt"?"YesNoPrompt":issue=="inventory"?"Inventory":
+                      issue=="cutscene"?"Cutscene":issue=="duplicate"?page:issue=="unknown"?"Other":nullptr;
+    const char* names[]={"Shared","Base",page,"Tutorial","PauseMenu","ToolTip",
+                         "Transition","PostProcess","DebugOverlay",extra};
+    static uint8_t data[10][kScene_ControlsPrevented+1]{};
+    static const void* scenes[10]{};
+    static const void* range[]={scenes,nullptr};
+    static_assert(std::size(names)<=std::size(scenes));
+    for (size_t i=0;i<std::size(names);++i) {
+        auto* p=data[i];
+        scenes[i]=p;
+        if (!names[i]) break;
+        NativeString label{};
+        label.set(names[i]);
+        std::memcpy(p+kScene_Name,&label,sizeof label);
+        p[kScene_Paused]=i==2 && issue=="paused";
+        p[kScene_ControlsPrevented]=i==2 && issue=="blocked";
+        p[kScene_Destroying]=i==4 && issue=="closing";
+    }
+    range[1]=scenes+std::size(names)-(extra?0:1);
+    const void* scene_director=range;
+    std::memcpy(director+kDir_SceneDirector,&scene_director,sizeof(scene_director));
+}
+
 void title_overlay(bool paused,bool blocked) {
     show_scene(kScene_MainMenu,false,false,"PauseMenu",false);
     const void* owner=nullptr;

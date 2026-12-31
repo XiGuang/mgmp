@@ -55,6 +55,10 @@ class Preparation(unittest.TestCase):
             self.assertEqual(reply['reason'], 'map_choice_changed' if mode == 'stale'
                              else 'map_choice_unavailable')
             n += 1
+        self.drive(p, 'scene path-race')
+        blocked = self.control(p, n, 'map select', 'refused', **args)
+        self.assertEqual((blocked['reason'], blocked['dispatched']), ('scene_or_profile_changed', False))
+        n += 1
         self.drive(p, 'scene path-press')
         for bad in [dict(node=2), dict(at=2), dict(type=6), dict(fingerprint='a'*16)]:
             self.assertFalse(self.control(p, n, 'map select', 'refused', **dict(args, **bad))['dispatched'])
@@ -65,6 +69,30 @@ class Preparation(unittest.TestCase):
         self.assertTrue(self.control(p, n, 'map select', **args)['replayed'])
         entry = self.query(p, 'snapshot')['state']['map']['last_entry_request']
         self.assertEqual((entry['fingerprint'], entry['index'], entry['type']), (fp, 1, 5))
+
+    def test_adventure_layers_require_the_underlying_live_scene(self):
+        p = self.map_fixture()
+        self.drive(p, 'scene path-layers')
+        fp = self.query(p, 'map inspect')['state']['map']['fingerprint']
+        params = dict(at=0, node=1, type=5, fingerprint=fp)
+        n = 10
+        for page, command in [('Map', 'map select'), ('Battle', 'battle end-turn')]:
+            if page == 'Battle':
+                b = self.query(p, 'battle status')['state']['battle']
+                params = dict(ordinal=b['ordinal'], actor=0, turn=0, native_applies=0,
+                              request=b['input']['request'])
+            for issue in ('paused', 'blocked', 'closing', 'prompt', 'inventory', 'cutscene', 'unknown', 'duplicate'):
+                self.drive(p, 'scene layers-'+issue)
+                n += 1
+                reply = self.control(p, n, command, 'refused', **params)
+                self.assertFalse(reply['dispatched'], (page, issue))
+            self.drive(p, 'scene layers-ready')
+            state = self.query(p, 'snapshot')['state']
+            self.assertEqual(state['scene'], page)
+            active = {s['name'] for s in state['scenes'] if s['controllable']}
+            self.assertTrue({page, 'Tutorial', 'PauseMenu'} <= active)
+            n += 1
+            self.assertTrue(self.control(p, n, command, **params)['dispatched'])
 
     def test_no_success_from_just_clicking_a_node(self):
         for mode, outcome in [('ignore', 'timeout'), ('other', 'failed')]:

@@ -596,6 +596,7 @@ void button_updated(void* button) {
         const auto result=inspect::map_button(r.map,button);
         if (result==inspect::MapMatch::Other) return;
         if (result!=inspect::MapMatch::Ready) return finish("refused","map_choice_changed");
+        if (!permitted(op)) return finish("refused","scene_or_profile_changed");
 #ifdef MGMP_LAB_PAIR
         if (config().pair_station && !pair::link().allows(r.id,rpc::Kind::MapSelect,GetTickCount64()))
             return finish("refused","safety_gate");
@@ -614,6 +615,7 @@ void button_updated(void* button) {
             const auto match=inspect::current_skill_button(button,lab::skill_of(r.args.cat),press);
             if (match==inspect::SkillMatch::Other) return;
             if (match!=inspect::SkillMatch::Ready) return finish("refused","skill_binding_changed");
+            if (!permitted(op)) return finish("refused","scene_or_profile_changed");
             BattlePlan now;
             if (auto why=plan_input(r.args,now)) return finish("refused",why);
             if (!r.battle.matches(now)) return finish("refused","stale_battle_input");
@@ -636,6 +638,7 @@ void button_updated(void* button) {
             {Lock lock;r=latest;}
             if (r.op!=op || r.status || r.dispatched) return;
             BattlePlan now;
+            if (!permitted(op)) return finish("refused","scene_or_profile_changed");
             if (auto why=plan_input(r.args,now,&current)) return finish("refused",why);
             if (r.battle.sent!=now.sent || r.battle.owner!=now.owner) return finish("refused","stale_battle_input");
 #ifdef MGMP_LAB_PAIR

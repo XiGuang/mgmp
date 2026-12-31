@@ -1,0 +1,95 @@
+{
+  "date_utc": "2026-12-31",
+  "mod": "P57-R1",
+  "steam_build": 25143593,
+  "game_version": "1.1.21239",
+  "mode": "real_single",
+  "configuration": "isolated diagnostic control, network role off",
+  "isolated_copy_verified": true,
+  "campaign_bytes_unchanged": true,
+  "normal_close": true,
+  "host_actions": 0,
+  "guest_actions": 0,
+  "compared_turns": 0,
+  "first_divergence": null,
+  "source_commit": "3de8c13ad4662a4fd47e915a8480b203e857a15a",
+  "station": {
+    "serial": 8,
+    "archive": "904a008108623583f3088b2a0e875396fe2cd028",
+    "channel": "be39d3557d2d33b77cb63b9834c18f4f9c477c96",
+    "local_updater_exit_codes": [
+      3,
+      0,
+      0
+    ],
+    "installed_manifest_matches": true,
+    "status": "PASS"
+  },
+  "runs": [
+    {
+      "scenario": "turn",
+      "start_utc": "04:23:21",
+      "end_utc": "04:24:39",
+      "commit": "3de8c13",
+      "status": "BLOCKED",
+      "player_actions": 11,
+      "battles": 0,
+      "battle_actions": 0,
+      "reason": "map_select_precondition",
+      "dispatched_map_select": false,
+      "issue": "LAB-006"
+    },
+    {
+      "scenario": "launch and three read-only map snapshots",
+      "start_utc": "04:26:21",
+      "end_utc": "04:27:28",
+      "commit": "be39d35",
+      "status": "PASS",
+      "player_actions": 11,
+      "battles": 0,
+      "battle_actions": 0,
+      "stationary_map_nodes": 22,
+      "stable_samples": 3,
+      "input_enabled_scenes": [
+        "Shared",
+        "Base",
+        "Map",
+        "Tutorial",
+        "PauseMenu",
+        "ToolTip",
+        "Transition",
+        "PostProcess",
+        "DebugOverlay"
+      ]
+    },
+    {
+      "scenario": "turn",
+      "start_utc": "04:28:33",
+      "end_utc": "04:29:53",
+      "commit": "be39d35",
+      "local_change": "LAB-006 diagnostic scene guards in this commit",
+      "status": "INCONCLUSIVE",
+      "player_actions": 12,
+      "battles": 1,
+      "battle_actions": 0,
+      "map_select": "node_entry_observed",
+      "turn": 0,
+      "request": 1,
+      "owner": "solo",
+      "native_applies": 0,
+      "reason": "end_button_unobserved",
+      "dispatched_end_turn": false,
+      "issue": "LAB-015"
+    }
+  ],
+  "fix": "LAB-006 verified at the native battle boundary. Retain input protection on the underlying map and battle.",
+  "uncovered": [
+    "solo end-turn receipt",
+    "skill selection",
+    "target confirmation",
+    "paired gameplay",
+    "return to map",
+    "outcome",
+    "settlement"
+  ]
+}
