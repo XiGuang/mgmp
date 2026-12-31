@@ -1,0 +1,207 @@
+{
+  "date_utc": "2026-12-31",
+  "commit": "09380b8e1cbc8948038dfc3030c952b906ffc53d",
+  "mod": "P57-R1",
+  "steam_build": 25143593,
+  "game_version": "1.1.21239",
+  "mode": "real_single",
+  "scenario": "template_run.py --launch",
+  "status": "PASS",
+  "reason": null,
+  "runs": [
+    {
+      "template": "gold",
+      "started": "2026-12-31T08:17:49+00:00",
+      "ended": "2026-12-31T08:18:58+00:00",
+      "status": "PASS",
+      "changes": {
+        "gold": true,
+        "food": false,
+        "pack": 1,
+        "unpack": 0,
+        "swap_worn": 0,
+        "unequip": 0
+      },
+      "native_load": "PASS",
+      "native_box": "PASS",
+      "native_launch": "PASS",
+      "selected_jobs": [
+        "Fighter",
+        "Medic"
+      ],
+      "departure": {
+        "verified_cats": 2,
+        "verified_jobs": 2,
+        "carried": 1,
+        "bag": 1
+      },
+      "player_actions": 11,
+      "solo_actions": 11,
+      "host_actions": 0,
+      "guest_actions": 0,
+      "battles": 0,
+      "compared_turns": 0,
+      "first_divergence": null,
+      "reason": null,
+      "map_nodes": 22,
+      "direct_exits": [
+        {
+          "type": 5,
+          "index": 0,
+          "combat": true,
+          "reason": "available",
+          "stable": true
+        }
+      ],
+      "outdoor_adults": 0,
+      "successful_commands": 10,
+      "additional_confirmation_inputs": 1,
+      "launch_checkpoint": "Map"
+    },
+    {
+      "template": "food",
+      "started": "2026-12-31T08:19:05+00:00",
+      "ended": "2026-12-31T08:20:11+00:00",
+      "status": "PASS",
+      "changes": {
+        "gold": false,
+        "food": true,
+        "pack": 1,
+        "unpack": 0,
+        "swap_worn": 0,
+        "unequip": 0
+      },
+      "native_load": "PASS",
+      "native_box": "PASS",
+      "native_launch": "PASS",
+      "selected_jobs": [
+        "Fighter",
+        "Medic"
+      ],
+      "departure": {
+        "verified_cats": 2,
+        "verified_jobs": 2,
+        "carried": 1,
+        "bag": 1
+      },
+      "player_actions": 11,
+      "solo_actions": 11,
+      "host_actions": 0,
+      "guest_actions": 0,
+      "battles": 0,
+      "compared_turns": 0,
+      "first_divergence": null,
+      "reason": null,
+      "map_nodes": 22,
+      "direct_exits": [
+        {
+          "type": 5,
+          "index": 0,
+          "combat": true,
+          "reason": "available",
+          "stable": true
+        }
+      ],
+      "outdoor_adults": 1,
+      "successful_commands": 10,
+      "additional_confirmation_inputs": 1,
+      "launch_checkpoint": "Map"
+    }
+  ],
+  "player_actions": 22,
+  "solo_actions": 22,
+  "host_actions": 0,
+  "guest_actions": 0,
+  "battles": 0,
+  "compared_turns": 0,
+  "first_divergence": null,
+  "checks_per_run": {
+    "verified_lab_preflights": 2,
+    "locally_derived_template": true,
+    "private_adventure_after_exit": true,
+    "cat_identity_and_job_match": true,
+    "carried_items_matched_once": true,
+    "clean_exit": true,
+    "baseline_bytes_unchanged": true,
+    "campaign_bytes_unchanged": true,
+    "control_config_retired": true,
+    "coop_trace_exit_code": 0,
+    "trace_alerts": 0
+  },
+  "fix": "LAB-022 (61b5f46) verified through departure with one outdoor adult in the food template.",
+  "offline_pair_check": {
+    "mode": "offline_joint_launch",
+    "scenario": "save_templates.pair with native private checkpoints in both seat orders",
+    "started": "2026-12-31T08:20:36+00:00",
+    "ended": "2026-12-31T08:20:37+00:00",
+    "status": "PASS",
+    "reason": null,
+    "same_home_source": true,
+    "disjoint_selected_pairs": true,
+    "act": "alley",
+    "preference": "normal",
+    "common": [
+      "alley"
+    ],
+    "differences": {
+      "routes": false,
+      "day": false,
+      "resources": true,
+      "backpack": true,
+      "storage": true,
+      "gear": false,
+      "classes": false,
+      "bosses": false,
+      "journal": false,
+      "tasks": false,
+      "flags": false,
+      "progress": false
+    },
+    "seat_orders": [
+      {
+        "host": "gold",
+        "guest": "food",
+        "verified_cats": 4,
+        "owners": [
+          2,
+          2
+        ],
+        "joint_launch": true,
+        "shared_bag": 2,
+        "swapped_checkpoints": "private_launch_rejected",
+        "duplicated_host_checkpoint": "private_launch_rejected"
+      },
+      {
+        "host": "food",
+        "guest": "gold",
+        "verified_cats": 4,
+        "owners": [
+          2,
+          2
+        ],
+        "joint_launch": true,
+        "shared_bag": 2,
+        "swapped_checkpoints": "private_launch_rejected",
+        "duplicated_host_checkpoint": "private_launch_rejected"
+      }
+    ],
+    "expected_rejections": 4,
+    "observed_rejections": 4,
+    "network": "NOT_RUN",
+    "native_load": "NOT_RUN",
+    "settlement": "NOT_RUN",
+    "player_actions": 0,
+    "host_actions": 0,
+    "guest_actions": 0,
+    "battles": 0,
+    "compared_turns": 0,
+    "first_divergence": null
+  },
+  "not_covered": [
+    "Native worn item swap or removal",
+    "Two real clients using these templates",
+    "Different campaign progress",
+    "Combat, post-battle return or individual settlement with these templates",
+    "Noncombat map exits"
+  ]
+}
