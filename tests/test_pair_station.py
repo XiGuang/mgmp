@@ -207,8 +207,13 @@ class Paired(PairFixture):
         self.assertEqual(self.drive(self.g, 'status')['plays'], 1)
         self.request('host', 1, 'game play')
         for side in ('guest', 'host'):
-            self.assertEqual(self.request(side, 2, 'game load-lab')['reason'], 'lab_home_observed')
-            self.assertEqual(len(self.request(side, 3, 'cats list')['cats']), 2)
+            loaded = self.request(side, 2, 'game load-lab')
+            self.assertEqual(loaded['reason'], 'lab_home_observed')
+            game = self.h if side == 'host' else self.g
+            self.assertNotIn('committed_home', self.query(game, 'snapshot')['state'])
+            residents = self.request(side, 3, 'cats list')
+            self.assertNotIn('committed_home', json.dumps([loaded, residents]))
+            self.assertEqual(len(residents['cats']), 2)
             self.request(side, 4, 'box add', cat=1)
             self.request(side, 5, 'box add', cat=2)
             self.assertEqual(self.request(side, 6, 'game status')['state']['local']['count'], 2)

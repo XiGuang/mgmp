@@ -1,4 +1,5 @@
 """Read the lab observer via the public CLI. No game, account or real slots."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -119,14 +120,22 @@ class LiveReader(unittest.TestCase):
         first = self.query(p, 'status')['state']
         self.assertEqual(first['scene'], 'House')
         self.assertEqual(first['home_source'], 'last_lab_save')
+        slot, = self.root.glob('mgmp-link-*/mgmp-lab/*/campaign01.sav')
+        before = slot.read_bytes()
+        self.assertEqual(first['committed_home'],
+                         dict(gold=100, food=109, sha256=hashlib.sha256(before).hexdigest()))
         self.assertEqual(first['local']['ids'], [1])
         self.assertEqual(len(self.query(p, 'cats list')['data']), 2)
         self.assertEqual(self.query(p, 'cat inspect 1')['data']['identity'], 101)
         self.assertEqual(self.query(p, 'party inspect')['data'][0]['owner'], 'solo')
         self.query(p, 'cat inspect 99', False)
         self.query(p, 'host route propose desert normal', False)
-        self.assertEqual(self.query(p, 'status')['state']['local']['ids'], [1])
+        again = self.query(p, 'status')['state']
+        self.assertEqual(again['local']['ids'], [1])
+        self.assertEqual(again['committed_home'], first['committed_home'])
+        self.assertEqual(before, slot.read_bytes())
         self.drive(p, 'scene act')
+        self.assertNotIn('committed_home', self.query(p, 'status')['state'])
         self.assertTrue(self.query(p, 'route status')['state']['act_active'])
         self.query(p, 'cats list', False)
         self.drive(p, 'scene start')

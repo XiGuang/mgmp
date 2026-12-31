@@ -18,6 +18,7 @@
 #include "mgmp_savefile.h"
 #include "mgmp_log.h"
 #include <windows.h>
+#include <bcrypt.h>
 #include "mgmp_lab_pipe.h"
 #include <algorithm>
 
@@ -87,6 +88,25 @@ bool untouched_empty_box() {
     return true;
 }
 
+// Private template validation only. Bind the roster and resources to the last
+// committed in-memory lab image. Never open a slot, checkpoint a WAL or send
+// a campaign fingerprint through the paired station.
+void committed_home(Json& out,const Bytes& image,const Home& home) {
+    if (config().pair_station || out["role"]!="solo" || out["connected"]!=false ||
+        out["scene"]!="House" || out["scene_controllable"]!=true ||
+        image.empty() || image.size()>kMaxSaveBytes) return;
+    BYTE digest[32]{};
+    if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE,nullptr,0,const_cast<PUCHAR>(image.data()),
+                   ULONG(image.size()),digest,sizeof(digest))!=0) return;
+    std::string hex;
+    hex.reserve(64);
+    for (auto byte:digest) {
+        hex+="0123456789abcdef"[byte>>4];
+        hex+="0123456789abcdef"[byte&15];
+    }
+    out["committed_home"]={{"sha256",hex},{"gold",home.gold},{"food",home.food}};
+}
+
 void residence(Json& out,bool solo) {
     // Only committed in-memory snapshots. Never force a save, WAL flush,
     // native selector update or slot selection to answer a query.
@@ -97,6 +117,7 @@ void residence(Json& out,bool solo) {
         if (!bytes || read_home(*bytes,saved,true)) return;
         home=&saved;
         out["home_source"]="last_lab_save";
+        committed_home(out,*bytes,*home);
     } else out["home_source"]="session_home";
     out["day"]=home->day;
     auto& cats=out["cats"]=Json::array();
