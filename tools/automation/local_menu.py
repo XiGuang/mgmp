@@ -73,7 +73,7 @@ def window_key(hwnd, pid, down, *, pause=False):
     user.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(owner))
     if owner.value != pid or (down and user.GetAsyncKeyState(key) & 0x8000):
         return False
-    if pause and down and lab.foreground_window() != hwnd:
+    if down and lab.foreground_window() != hwnd:
         return False
     return bool(user.PostMessageW(ctypes.c_void_p(hwnd), 0x100 if down else 0x101, key,
                                   ctypes.c_ssize_t(scan if down else scan | 0xc0000000)))
@@ -84,6 +84,7 @@ class IntroHold:
         self.role = role
         self.report = report
         self.report["hold"] = "waiting" if enabled else "disabled"
+        self.report.update(holds=0, skip="not_observed" if enabled else "disabled")
         self.hwnd = None
         self.started = time.monotonic()
 
@@ -100,16 +101,30 @@ class IntroHold:
                                 "PostProcess", "DebugOverlay"})
         if self.hwnd:
             if not intro or now - self.pressed >= 4:
+                self.report["skip"] = "transition" if now - self.pressed < 4 else "hold_expired"
                 self.release()
-        elif intro and self.report["hold"] == "waiting":
+            elif lab.foreground_window() != self.hwnd:
+                self.release()
+                self.report["skip"] = "lost_focus"
+        elif intro and "menu_ms" not in self.report and (
+                self.report["hold"] == "waiting" or
+                (self.report["skip"] == "lost_focus" and self.report["holds"] == 1)):
             self.pid = state["pid"]
             window = game_window(self.pid)
-            if window and window_key(window, self.pid, True):
+            if not window or lab.foreground_window() != window:
+                if self.report["hold"] == "waiting":
+                    self.report["skip"] = "background"
+            elif window_key(window, self.pid, True):
                 self.hwnd = window
                 self.pressed = now
                 self.report["hold"] = "pressed"
+                self.report["holds"] += 1
+                self.report["skip"] = "pending"
         if state["scene"] == "MainMenu" and state.get("scene_controllable"):
-            self.report["menu_ms"] = int((now - self.started) * 1000)
+            self.report.setdefault("menu_ms", int((now - self.started) * 1000))
+            if self.report["skip"] == "transition":
+                # A delivered key alone is not evidence that the title film ended.
+                self.report["skip"] = "short_transition" if now - self.pressed < 4 else "late_menu"
 
     def release(self):
         if self.hwnd:
