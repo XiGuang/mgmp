@@ -556,7 +556,8 @@ class LiveReader(unittest.TestCase):
         kinds = [('move', 0), ('attack', 0), ('bonus', 0), ('spell', 1)]
         for mode, reason in [('active', 'available'), ('cooldown', 'cooldown'), ('mode', 'blocked'),
                              ('trigger', 'unsupported_trigger'), ('disabled', 'disabled'),
-                             ('instant', 'unsupported_target_mode'), ('skip', 'available'), ('hidden', 'available'), ('dead', 'available')]:
+                             ('instant', 'unsupported_target_mode'), ('skip', 'available'),
+                             ('hidden', 'available'), ('dead', 'available'), ('empty', 'available')]:
             with self.subTest(mode=mode):
                 self.drive(p, 'scene skills-'+mode)
                 r = self.query(p, 'battle actions')
@@ -564,7 +565,7 @@ class LiveReader(unittest.TestCase):
                 self.assertEqual(poll['button_status'], 'observed')
                 want = []
                 for kind, index in kinds:
-                    if (mode == 'hidden' and kind == 'move') or (mode in ('skip', 'dead') and kind == 'bonus'):
+                    if (mode == 'hidden' and kind == 'move') or (mode in ('skip', 'dead', 'empty') and kind == 'bonus'):
                         continue
                     why = reason if kind == 'attack' else 'available'
                     want.append(dict(skill=dict(kind=kind, index=index), reason=why, ready=why == 'available'))
@@ -583,7 +584,7 @@ class LiveReader(unittest.TestCase):
         self.drive(p, 'scene skills-active')
         start = self.query(p, 'battle actions')['data']
         for mode in ('invalidate', 'owner', 'caster', 'name', 'tag', 'alias', 'duplicate', 'double',
-                     'overflow', 'unbound', 'remote', 'stale'):
+                     'overflow', 'unbound', 'empty-press', 'missing-attack', 'remote', 'stale'):
             with self.subTest(mode=mode):
                 self.drive(p, 'scene skills-'+mode)
                 v = self.query(p, 'battle actions')['data']

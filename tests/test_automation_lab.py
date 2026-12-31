@@ -243,6 +243,59 @@ class LabTests(unittest.TestCase):
             with self.assertRaisesRegex(lab.Stop, "invalid_map_edges"):
                 lab.combat_nodes(dict(m, direct_combat=[rows[0], dict(rows[1], **change)]))
 
+    def test_preview_waits_for_stable_binding_and_checks_result_without_action_credit(self):
+        attack = dict(kind="attack", index=0)
+        move = dict(kind="move", index=0)
+        slots = [dict(k, name="private") for k in (move, attack)]
+        buttons = [dict(skill=k, ready=True, reason="available") for k in (move, attack)]
+        target = dict(node=2, type=5, fingerprint="ef"*8)
+        entry = dict(index=2, type=5, fingerprint=target["fingerprint"])
+
+        def tick(n, **args):
+            p = dict(poll_ms=n, actor=3, request=5, owner="solo", local_poll=True,
+                     slots=slots, slots_read=True, preview_status="none", preview=None,
+                     buttons=buttons, button_status="observed", can_select=True)
+            p.update(args)
+            b = dict(ordinal=1, turn=0, native_applies=0, observed=True, input=p, lockstep=False,
+                     halted=False, diverged=False, waiting_input=True, queue_depth=2)
+            return dict(state=dict(scene="Battle", role="solo", scene_controllable=True, connected=False,
+                                   switching=False, map=dict(last_entry_request=entry), battle=b))
+
+        for fault, error in [("", ""), ("stale", "missing_solo_preview"), ("wrong", "missing_solo_preview"),
+                             ("queue", "preview_changed_checkpoint"), ("action", "preview_changed_checkpoint"),
+                             ("receipt", "invalid_preview_receipt"), ("remote", "lost_preview_input")]:
+            run = object.__new__(lab.Lab)
+            run.keys, run.sequences = {"solo": "dummy"}, {}
+            run.report = dict(checks=[], player_actions=12, dispatched_actions=12)
+            result = dict(ok=True, result="success", reason="skill_preview_observed", dispatched=True,
+                          confirmation_dispatched=fault == "receipt", replayed=False)
+            after = tick(5 if fault == "stale" else 6, preview_status="observed", local_poll=fault != "remote",
+                         preview=dict(skill=move if fault == "wrong" else attack, target=[0, 1], direction=[1, 0]))
+            if fault == "queue":
+                after["state"]["battle"]["queue_depth"] = 4
+            if fault == "action":
+                after["state"]["battle"]["native_applies"] = 1
+            seq = [tick(1, button_status="unverified_binding"), tick(2, buttons=buttons*2),
+                   tick(3, buttons=buttons[:1]), tick(4), tick(4), tick(5), after]
+            with self.subTest(fault=fault), patch.object(run, "read", side_effect=seq) as read, \
+                    patch.object(run, "check_control", return_value=(Path(), 42)), \
+                    patch.object(run, "enter_combat", return_value=target), patch.object(lab.time, "sleep"), \
+                    patch.object(lab, "control", return_value=result) as send:
+                if error:
+                    with self.assertRaisesRegex(lab.Stop, error):
+                        run.first_turn(preview=True)
+                    self.assertNotIn("skill_preview", run.report)
+                else:
+                    run.first_turn(preview=True)
+                    self.assertEqual(run.report["skill_preview"], attack)
+                    self.assertEqual(run.report["solo_battle_actions"], 0)
+                self.assertEqual(read.call_count, 6 if fault == "receipt" else 7)
+                send.assert_called_once_with(Path(), 42, "dummy", 1, "battle select", 10000,
+                                             selection=dict(ordinal=1, turn=0, actor=3, request=5,
+                                                            native_applies=0, skill="attack", index=0))
+                self.assertEqual((run.report["player_actions"], run.report["dispatched_actions"]), (12, 12))
+                self.assertNotIn("private", json.dumps(run.report))
+
     def test_map_and_turn_require_distinct_polls_and_confirmed_receipt(self):
         run = object.__new__(lab.Lab)
         base = dict(role="solo", scene_controllable=True, connected=False, switching=False)

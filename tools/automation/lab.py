@@ -20,8 +20,10 @@ import tempfile
 import time
 
 if __package__:
+    from . import battle_sync
     from .steam_launch import Launch
 else:
+    import battle_sync
     from steam_launch import Launch
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,7 +33,7 @@ BUILD = "P57-R1"
 STEAM_BUILD = "25143593"
 BOOT_NAMES = ("MainMenu", "SaveSelectionScreen", "House", "Map", "Battle", "Tutorial",
               "Cutscene", "PauseMenu", "YesNoPrompt", "ClassChooser", "StorageItems", "ActSelection")
-CLASS_SCENARIOS = ("classes", "launch", "turn")
+CLASS_SCENARIOS = ("classes", "launch", "turn", "preview")
 PREP_SCENARIOS = ("prep", "prep-view", *CLASS_SCENARIOS)
 CONTROL_SCENARIOS = ("home", "listen", "box", *PREP_SCENARIOS)
 PREP_ERRORS = ("outside_prep", "prep_blocked", "prep_detached", "prep_controller_unavailable",
@@ -60,6 +62,8 @@ OUTCOMES = ("picker_observed", "lab_home_observed", "loopback_listener", "connec
             "map_choice_unavailable", "map_choice_changed", "map_choice_spent", "map_entry_changed",
             "node_entry_observed", "stale_battle_input", "wrong_battle_owner", "end_button_unavailable",
             "battle_input_spent", "battle_receipt_changed", "end_turn_observed",
+            "skill_unavailable", "skill_already_selected", "skill_binding_changed",
+            "skill_preview_observed", "skill_preview_changed",
             "invalid_request", "stale_or_conflicting_id", "busy", "control_unavailable",
             "pid_mismatch", "missing_lab_key", "reply_timeout", "reply_lost", "pipe_busy")
 
@@ -255,9 +259,13 @@ def control(folder, pid, key, request_id, command, timeout_ms=10000, *, cat=None
     request = dict(id=request_id, command=command, timeout_ms=timeout_ms)
     if selection is not None:
         keys = {"map select": {"fingerprint", "at", "node", "type"},
-                "battle end-turn": {"ordinal", "turn", "actor", "request", "native_applies"}}
+                "battle end-turn": {"ordinal", "turn", "actor", "request", "native_applies"},
+                "battle select": {"ordinal", "turn", "actor", "request", "native_applies", "skill", "index"}}
         check(type(selection) is dict and set(selection) == keys.get(command)
               and all(x is None for x in (cat, run, round, act, preference, job)), "invalid_selection")
+        if command == "battle select":
+            check(battle_sync.valid_skill(dict(kind=selection["skill"], index=selection["index"])),
+                  "invalid_selection")
         request.update(selection)
     if cat is not None:
         request["cat"] = cat
@@ -301,6 +309,22 @@ MAP_EVIDENCE = ("observed", "unobserved", "moving", "wrong_source", "source_inco
 BUTTON_EVIDENCE = ("available", "unobserved", "unbound_button", "unsupported_trigger", "disabled",
                    "blocked", "cooldown", "wrong_subject", "stale_subject", "invalid_bar",
                    "ambiguous_button", "not_local")
+
+
+def local_bar(p):
+    """Strip local-only labels before applying the same bar checks as the paired driver."""
+    slots = p.get("slots")
+    if type(slots) is not list or len(slots) > 67 or not all(type(s) is dict for s in slots):
+        return {}
+    return dict(p, slots=[dict(kind=s.get("kind"), index=s.get("index")) for s in slots])
+
+
+def ready_preview(p):
+    choices = battle_sync.local_selection_options(local_bar(p))
+    if not choices:
+        return None
+    order = ("attack", "move", "spell", "bonus")
+    return min(choices, key=lambda x: (order.index(x["kind"]), x["index"]))
 
 
 def combat_nodes(m):
@@ -490,7 +514,8 @@ class Lab:
                       dispatched=result.get("dispatched") is True,
                       confirmation_dispatched=result.get("confirmation_dispatched") is True)
         self.report.setdefault("operations", []).append(record)
-        if not command.startswith("session "):
+        action = not command.startswith("session ") and command != "battle select"
+        if action:
             self.report["dispatched_actions"] = (self.report.get("dispatched_actions", 0)
                                                  + int(record["dispatched"])
                                                  + int(record["confirmation_dispatched"]))
@@ -506,7 +531,10 @@ class Lab:
         check(result["ok"], "command_" + result["result"],
               {"timeout": "INCONCLUSIVE", "refused": "BLOCKED"}.get(result["result"], "FAIL"))
         check(record["dispatched"] and result["replayed"] is False, "invalid_receipt", "FAIL")
-        if not command.startswith("session "):
+        if command == "battle select":
+            check(record["reason"] == "skill_preview_observed" and not record["confirmation_dispatched"],
+                  "invalid_preview_receipt", "FAIL")
+        if action:
             self.report["player_actions"] += 1 + int(record["confirmation_dispatched"])
             self.report[role + "_actions"] = self.report.get(role + "_actions", 0) + 1 + int(
                 record["confirmation_dispatched"])
@@ -689,7 +717,34 @@ class Lab:
             time.sleep(.1)
         raise Stop("no_direct_combat_button", "INCONCLUSIVE")
 
-    def first_turn(self):
+    def select_preview(self, fields, skill, before):
+        result = self.dispatch("solo", "battle select",
+                               selection=dict(fields, skill=skill["kind"], index=skill["index"]))
+        state = result["state"]
+        b = state.get("battle") or {}
+        p = b.get("input") or {}
+        check(state.get("role") == "solo" and state.get("connected") is False
+              and state.get("switching") is False and state.get("scene") == "Battle"
+              and state.get("scene_controllable") is True and b.get("observed") is True
+              and b.get("waiting_input") is True and b.get("lockstep") is False
+              and b.get("halted") is False and b.get("diverged") is False
+              and p.get("owner") == "solo" and p.get("local_poll") is True,
+              "lost_preview_input", "INCONCLUSIVE")
+        check(all(b.get(k) == before.get(k) for k in
+                  ("ordinal", "battle_id", "turn", "boundary_ms", "native_applies", "last_apply",
+                   "last_player", "rng_hash", "state_hash", "queue_depth", "actors"))
+              and all(p.get(k) == before["input"].get(k) for k in ("actor", "request", "slots")),
+              "preview_changed_checkpoint", "FAIL")
+        check(type(p.get("poll_ms")) is int and p["poll_ms"] > before["input"]["poll_ms"]
+              and battle_sync.preview_matches(local_bar(p), skill),
+              "missing_solo_preview", "INCONCLUSIVE")
+        self.report["skill_preview"] = skill
+        self.mark("native_solo_preview")
+
+    def first_turn(self, preview=False):
+        self.report["solo_battle_actions"] = 0
+        self.report["uncovered"] = ["paired_gameplay", "target_confirmation", "battle_outcome",
+                                    "map_return", "settlement", "end_turn" if preview else "skill_preview"]
         target = self.enter_combat()
         previous = None
         until = time.monotonic()+10
@@ -717,11 +772,22 @@ class Lab:
                                   actor=p["actor"], request=p["request"])
                     check(all(type(v) is int and 0 <= v < 2**32-1 for v in fields.values())
                           and fields["ordinal"] and fields["request"] and fields["actor"] < 254
-                          and type(p["poll_ms"]) is int, "invalid_battle_input", "FAIL")
+                          and type(p["poll_ms"]) is int and p["poll_ms"] >= 0, "invalid_battle_input", "FAIL")
                     self.report["input"] = fields
-                    if (reason == "available" and p["end_turn"].get("ready") is True
-                            and previous and previous[0] == fields and previous[1] < p["poll_ms"]):
+                    if preview:
+                        bar = p.get("button_status")
+                        known = (*BUTTON_EVIDENCE, "observed", "unverified_binding")
+                        self.report["skill_bar"] = bar if bar in known else "unknown"
+                        skill = ready_preview(p)
+                        ready = skill is not None
+                        identity = (fields, skill, p.get("slots"), p.get("buttons"))
+                    else:
+                        ready = reason == "available" and p["end_turn"].get("ready") is True
+                        identity = fields
+                    if ready and previous and previous[0] == identity and previous[1] < p["poll_ms"]:
                         self.mark("solo_input_confirmed")
+                        if preview:
+                            return self.select_preview(fields, skill, b)
                         result = self.dispatch("solo", "battle end-turn", selection=fields)
                         current = result["state"]["battle"]
                         expected = dict(actor=fields["actor"], owner="solo", turn=fields["turn"],
@@ -733,13 +799,13 @@ class Lab:
                         self.report["solo_battle_actions"] = 1
                         self.mark("native_solo_end_turn")
                         return
-                    previous = (fields, p["poll_ms"]) if reason == "available" else None
+                    previous = (identity, p["poll_ms"]) if ready else None
                 else:
                     previous = None
             else:
                 previous = None
             time.sleep(.1)
-        raise Stop("no_solo_end_turn", "INCONCLUSIVE")
+        raise Stop("no_solo_preview" if preview else "no_solo_end_turn", "INCONCLUSIVE")
 
     def home(self):
         picker = self.act("game play")
@@ -765,10 +831,10 @@ class Lab:
                 self.inspect_prep(cats)
             elif self.scenario in CLASS_SCENARIOS:
                 self.classes(cats)
-                if self.scenario in ("launch", "turn"):
+                if self.scenario in ("launch", "turn", "preview"):
                     self.depart()
-                    if self.scenario == "turn":
-                        self.first_turn()
+                    if self.scenario in ("turn", "preview"):
+                        self.first_turn(preview=self.scenario == "preview")
         if self.scenario == "listen":
             s = self.act("session host")["state"]
             check(s["role"] == "host" and not s["connected"], "listener_not_idle", "FAIL")

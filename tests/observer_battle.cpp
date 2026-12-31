@@ -119,6 +119,12 @@ struct Board {
         if (mode=="skills-double") bar[4]=bar[1];
         if (mode=="skills-alias") spells[0]=bonus.data;
         if (mode=="skills-unbound") buttons[3].put(kBtn_ClickHandler,static_cast<void*>(nullptr));
+        if (mode=="skills-empty" || mode=="skills-empty-press" || mode=="skills-missing-attack") {
+            auto& btn=buttons[mode=="skills-missing-attack"?1:3];
+            btn.put(kBtn_ClickHandler,static_cast<void*>(nullptr));
+            btn.put(kBtn_State,kBtnState_Disabled);
+            if (mode=="skills-empty-press") btn.put(0x130,this);
+        }
         if (mode=="skills-overflow") actor.put(kCharSpellCount,65u);
     }
     void init() {

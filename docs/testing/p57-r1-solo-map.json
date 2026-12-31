@@ -110,12 +110,72 @@
       "result": "end_turn_observed",
       "background_frames_verified": true,
       "issue": "LAB-015"
+    },
+    {
+      "scenario": "preview",
+      "start_utc": "04:41:37",
+      "end_utc": "04:42:55",
+      "commit": "9d69e97",
+      "local_change": "preview scenario and diagnostic trace",
+      "status": "INCONCLUSIVE",
+      "player_actions": 12,
+      "battles": 1,
+      "battle_actions": 0,
+      "input": {
+        "ordinal": 1,
+        "turn": 0,
+        "native_applies": 0,
+        "actor": 20,
+        "request": 1
+      },
+      "button_status": "unverified_binding",
+      "slots_read": true,
+      "end_button": "available",
+      "reason": "no_solo_preview",
+      "dispatched_selection": false,
+      "issue": "LAB-016"
+    },
+    {
+      "scenario": "preview",
+      "start_utc": "04:44:46",
+      "end_utc": "04:45:56",
+      "commit": "9d69e97",
+      "local_change": "LAB-016 disabled spell placeholders and preview driver",
+      "status": "PASS",
+      "player_actions": 12,
+      "battles": 1,
+      "battle_actions": 0,
+      "input": {
+        "ordinal": 1,
+        "turn": 0,
+        "native_applies": 0,
+        "actor": 20,
+        "request": 1
+      },
+      "button_status": "observed",
+      "observed_slots": [
+        "move:0",
+        "attack:0",
+        "spell:0",
+        "spell:1"
+      ],
+      "dispatched_selection": true,
+      "skill_preview": {
+        "kind": "attack",
+        "index": 0
+      },
+      "result": "skill_preview_observed",
+      "checkpoint_unchanged": true,
+      "confirmed_target": false,
+      "background_frames_verified": true,
+      "issue": "LAB-016"
     }
   ],
-  "fix": "LAB-006 verified at the native battle boundary. Retain input protection on the underlying map and battle. LAB-015 verified on the first native solo end-turn receipt.",
+  "fix": "LAB-006 verified at the native battle boundary. Retain input protection on the underlying map and battle. LAB-015 verified on the first native solo end-turn receipt. LAB-016 verified on the first attack preview with disabled empty spell slots.",
   "uncovered": [
-    "skill selection",
+    "movement and spell previews",
     "target confirmation",
+    "native move, attack and spell application",
     "paired gameplay",
     "return to map",
     "outcome",

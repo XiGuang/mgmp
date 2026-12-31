@@ -220,10 +220,16 @@ def selection_options(states):
     p = states[owner]['battle']['input']
     other = states['guest' if owner == 'host' else 'host']['battle']['input']
     if (max(point['turn'], point['applied'], p['request']) >= 2**32-1
-            or p.get('can_select') is not True or p.get('button_status') != 'observed'
             or other.get('can_select') is not False or other.get('button_status') != 'not_local'
             or other.get('buttons') != [] or other.get('preview_status') != 'not_local'
             or 'preview' not in other or other['preview'] is not None):
+        return []
+    return [skill for skill in local_selection_options(p) if slot_known(other, skill)]
+
+
+def local_selection_options(p):
+    """Validate one local bar. Paired callers must also check the remote roster."""
+    if p.get('can_select') is not True or p.get('button_status') != 'observed':
         return []
     if p.get('preview_status') == 'observed' and preview_matches(p, None):
         current = p['preview']['skill']
@@ -243,7 +249,7 @@ def selection_options(states):
                 or button['ready'] is not (button['reason'] == 'available')):
             return []
         seen.append(skill)
-        if button['ready'] and skill != current and slot_known(other, skill):
+        if button['ready'] and skill != current:
             choices.append(dict(skill))
     return choices
 

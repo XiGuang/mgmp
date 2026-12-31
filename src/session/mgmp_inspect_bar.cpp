@@ -4,6 +4,7 @@
 #include "mgmp_inspect_components.h"
 #include "mgmp_config.h"
 #include "mgmp_rtti.h"
+#include "mgmp_log.h"
 #include <cstring>
 
 namespace mgmp::inspect {
@@ -78,14 +79,36 @@ const char* skill_binding(const void* button,const void* actor,const void* brain
     if (is_active!=1 || enabled!=1 || destroyed) return nullptr;
     const void *handler=nullptr,*owner=nullptr,*caster=nullptr;
     char raw[160]{};
-    if (n!=std::strlen(name) || !read(button,kBtn_ClickHandler,handler) || !handler ||
-        std::strcmp(rtti_class_name(handler,raw,sizeof raw),expected) ||
-        !read(handler,8,owner) || owner!=brain || !read(handler,16,item.ability) || !item.ability ||
-        !read(item.ability,kAbility_Character,caster) || caster!=actor) return "unverified_binding";
+    // Log each failed invariant once per button family. Never include a
+    // pointer, character identifier or string read from the game.
+    auto rejected=[&](unsigned step) {
+        static thread_local uint32_t seen=0;
+        constexpr const char* checks[]={"handler","type","brain","ability","caster","slot","inverse"};
+        const uint32_t bit=1u<<(step+(move?0u:attack?8u:16u));
+        if (!(seen&bit)) {
+            seen|=bit;
+            log_line("INSPECT","bar=%s binding=%s",move?"move":attack?"attack":"spell",checks[step]);
+        }
+        return "unverified_binding";
+    };
+    if (n!=std::strlen(name) || !read(button,kBtn_ClickHandler,handler)) return rejected(0);
+    if (!handler) {
+        // LAB-016: CombatMenu still updates disabled empty spell slots.
+        // Ignore only that exact inert shape, never an interactive button.
+        int state=0;
+        const void* press=nullptr;
+        if (!move && !attack && read(button,kBtn_State,state) && state==kBtnState_Disabled &&
+            read(button,0x130,press) && !press) return nullptr;
+        return rejected(0);
+    }
+    if (std::strcmp(rtti_class_name(handler,raw,sizeof raw),expected)) return rejected(1);
+    if (!read(handler,8,owner) || owner!=brain) return rejected(2);
+    if (!read(handler,16,item.ability) || !item.ability) return rejected(3);
+    if (!read(item.ability,kAbility_Character,caster) || caster!=actor) return rejected(4);
     auto slot=ability_slot_of(actor,item.ability);
-    if ((move?slot.kind!=SLOT_MOVE:attack?slot.kind!=SLOT_ATTACK:
-         (slot.kind!=SLOT_SPELL && slot.kind!=SLOT_BONUS)) ||
-        ability_from_slot(actor,slot)!=item.ability) return "unverified_binding";
+    if (move?slot.kind!=SLOT_MOVE:attack?slot.kind!=SLOT_ATTACK:
+        (slot.kind!=SLOT_SPELL && slot.kind!=SLOT_BONUS)) return rejected(5);
+    if (ability_from_slot(actor,slot)!=item.ability) return rejected(6);
     item.slot=slot;
     item.blocked=components::click_blocker(button,item.press);
     uint32_t mode=0;

@@ -35,7 +35,7 @@ class Skills(unittest.TestCase):
         p = self.map_fixture()
         n = 11
         for mode, kind, index in [('active', 'spell', 1), ('active', 'move', 0), ('press', 'attack', 0),
-                                  ('active', 'bonus', 0), ('switch', 'attack', 0)]:
+                                  ('active', 'bonus', 0), ('switch', 'attack', 0), ('empty', 'attack', 0)]:
             with self.subTest(kind=kind, mode=mode):
                 args = self.start(p, mode, kind, index)
                 reply = self.control(p, n, 'battle select', **args)
@@ -56,7 +56,7 @@ class Skills(unittest.TestCase):
     def test_fails_closed_on_unavailable_or_changed_bindings(self):
         p = self.map_fixture()
         for n, mode in enumerate(('disabled', 'instant', 'cooldown', 'existing', 'rebound', 'pending',
-                                  'auto', 'queued', 'remote', 'duplicate', 'caster', 'tag'), 11):
+                                  'auto', 'queued', 'remote', 'duplicate', 'caster', 'tag', 'empty-press', 'missing-attack'), 11):
             with self.subTest(mode=mode):
                 args = self.start(p, mode)
                 r = self.control(p, n, 'battle select', 'refused', **args)
