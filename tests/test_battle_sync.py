@@ -709,6 +709,100 @@ class Turns(unittest.TestCase):
         self.assertEqual(set(report['diagnostics']), set(sync.SIDES))
         self.assertEqual(len(self.writes), 1)
 
+    @staticmethod
+    def advancing(turn):
+        pair = settled()
+        for side, s in pair.items():
+            s.update(turn=turn, waiting_input=False)
+            s['battle'].update(input=None, agreements=turn+1, native_applies=17+int(side == 'guest'),
+                               last_apply=dict(actor=5, turn=turn, kind='endturn'))
+        return pair
+
+    def test_resolution_requires_a_matched_native_turn_and_exact_player(self):
+        def verify(pair):
+            return sync.resolution(ready(), pair, dict(kind='endturn'))
+        self.assertEqual(verify(self.advancing(6))['status'], 'PASS')
+        for path, value, status in [
+            ('turn', 5, 'INCONCLUSIVE'), ('waiting_input', True, 'INCONCLUSIVE'),
+            ('battle.input', {}, 'INCONCLUSIVE'), ('battle.agreements', 6, 'INCONCLUSIVE'),
+            ('pair.matched', False, 'INCONCLUSIVE'), ('actions.pending', 1, 'INCONCLUSIVE'),
+            ('actions.applied', 8, 'INCONCLUSIVE'), ('actions.sent', 5, 'FAIL'),
+            ('battle.last_player.request', 2, 'FAIL'), ('battle.last_player.actor', 3, 'FAIL'),
+            ('battle.native_applies', 15, 'INCONCLUSIVE'), ('battle.roster_tag', 'd'*32, 'FAIL'),
+            ('battle.desyncs', 1, 'FAIL'), ('rng_hash', '5'*16, 'FAIL'),
+            ('state_hash', '4'*16, 'FAIL'), ('queue_depth', 1, 'FAIL')]:
+            with self.subTest(path=path):
+                self.assertEqual(verify(change(self.advancing(6), path, value))['status'], status)
+        mixed = self.advancing(6)
+        mixed['guest'] = self.advancing(7)['guest']
+        mixed['guest']['state_hash'] = 'b'*16
+        self.assertEqual(verify(mixed)['reason'], 'different_checkpoints')
+        after = action_views(6, ability(), applied=True, reactions=True)
+        for s in after.values():
+            s['waiting_input'] = False
+            s['battle']['input'] = None
+        self.assertEqual(sync.resolution(ready(), after, ability())['status'], 'PASS')
+        self.assertEqual(sync.resolution(ready(), after, ability('attack'))['status'], 'FAIL')
+
+    def simulate_ai(self, turns, seconds, wrong=False):
+        clock = [0]
+        rows = iter(turns)
+        current = None
+        def poll(command='game status'):
+            nonlocal current
+            if command == 'game status':
+                clock[0] += seconds
+                turn = next(rows)
+                current = self.advancing(turn) if turn else settled()
+            elif wrong:
+                change(current, 'rng_hash', '9'*16)
+            return {s: dict(dispatched=False, state=r) for s, r in current.items()}
+
+        with patch.object(self.driver, 'both', side_effect=poll), \
+                patch.object(paired.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(paired.time, 'sleep'):
+            return self.driver.end_turn(self.point)
+
+    def test_three_independently_acknowledged_ai_turns_before_next_input(self):
+        v = self.simulate_ai([6, 7, 8, None], 4)
+        self.assertEqual((v['status'], v['turn']), ('PASS', 9))
+        self.assertEqual(len(self.writes), 1)
+        packets = self.driver.events[-1]['action_evidence']['resolutions']
+        self.assertEqual([x['event']['turn'] for x in packets], [6, 7, 8])
+        battle_return.replay_resolutions(self.driver.events[-1])
+        bad = json.loads(json.dumps(self.driver.events[-1]))
+        bad['action_evidence']['resolutions'][1]['readings']['host']['state_hash'] = '4'*16
+        with self.assertRaisesRegex(lab.Stop, 'state_hash_mismatch'):
+            battle_return.replay_resolutions(bad)
+        bad = json.loads(json.dumps(self.driver.events[-1]))
+        bad['action_evidence']['resolutions'].reverse()
+        with self.assertRaisesRegex(lab.Stop, 'resolution_record_mismatch'):
+            battle_return.replay_resolutions(bad)
+        self.assertEqual(self.report.report['compared_turns'], 5)
+        self.assertEqual(self.report.report['synchronized_battle_actions']['guest'], 1)
+
+    def test_same_ai_turn_cannot_postpone_timeout_or_resend(self):
+        with self.assertRaisesRegex(lab.Stop, 'end_turn_sync_timeout'):
+            self.simulate_ai([6]*4, 4)
+        self.assertTrue(self.driver.frozen)
+        self.assertEqual(len(self.writes), 1)
+        self.assertEqual(len(self.driver.events[-1]['action_evidence']['resolutions']), 1)
+
+    def test_late_ai_evidence_does_not_revive_a_timed_out_request(self):
+        with self.assertRaisesRegex(lab.Stop, 'end_turn_sync_timeout'):
+            self.simulate_ai([6], 11)
+        self.assertEqual(len(self.writes), 1)
+        self.assertNotIn('resolutions', self.driver.events[-1]['action_evidence'])
+
+    def test_ai_hash_mismatch_is_an_immediate_fault(self):
+        with self.assertRaisesRegex(lab.Stop, 'rng_hash_mismatch'):
+            self.simulate_ai([6], 2, wrong=True)
+        self.assertTrue(self.driver.frozen)
+        self.assertEqual(len(self.writes), 1)
+        self.assertEqual(self.report.report['status'], 'FAIL')
+        self.assertEqual(self.report.report['first_divergence']['event']['turn'], 6)
+        self.assertEqual(set(self.report.report['diagnostics']), set(sync.SIDES))
+
     def test_timeout_is_inconclusive_and_never_replays(self):
         with patch.object(paired.time, 'monotonic', side_effect=[0, 11]):
             with self.assertRaisesRegex(lab.Stop, 'end_turn_sync_timeout'):

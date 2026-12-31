@@ -1,0 +1,139 @@
+{
+  "date_utc": "2026-12-31",
+  "start_utc": "06:00:38",
+  "end_utc": "06:11:03",
+  "commit": "5344a938cccf0c628d62c0525021943cc7bf5868",
+  "source": "b55b4901b734b2a9284d8d84fd93e399f16af1ec",
+  "archive": "89f5198793dbd2887fb84816499720d3a6f569c5",
+  "station": 10,
+  "mod": "P57-R1",
+  "steam_build": 25143593,
+  "game_version": "1.1.21239",
+  "mode": "two_real_steam",
+  "scenario": "paired battle, LAB-018 replay with concurrent report reads, seed 57, limits 1/3/2/8/32",
+  "status": "INCONCLUSIVE",
+  "reason": "end_turn_sync_timeout",
+  "issue": "LAB-019",
+  "preflight": {
+    "verified_lab_both": true,
+    "matching_kit": true
+  },
+  "joint_map_and_four_owners": "PASS",
+  "battles": 1,
+  "completed_battles": 0,
+  "player_actions": 49,
+  "host_actions": 25,
+  "guest_actions": 24,
+  "compared_turns": 20,
+  "stable_input_turns": [
+    0,
+    3,
+    5,
+    7,
+    11,
+    12,
+    14,
+    15
+  ],
+  "first_divergence": null,
+  "battle": {
+    "sent": {
+      "host": 13,
+      "guest": 13
+    },
+    "applied_per_side": 26,
+    "native_applies_per_side": 52,
+    "unsettled_per_side": 0,
+    "strict_receipts": 25,
+    "confirmed": {
+      "host": {
+        "move": 4,
+        "attack": 4,
+        "spell": 1,
+        "endturn": 3
+      },
+      "guest": {
+        "move": 4,
+        "attack": 4,
+        "spell": 1,
+        "endturn": 4
+      }
+    },
+    "confirmed_previews": {
+      "host": 9,
+      "guest": 9
+    },
+    "cooldown_rechecks": 5,
+    "last_verified_action": {
+      "actor": 20,
+      "owner": "host",
+      "turn": 15,
+      "kind": "attack",
+      "applied": 25
+    },
+    "last_attempt": {
+      "actor": 20,
+      "owner": "host",
+      "turn": 15,
+      "kind": "endturn",
+      "rpc": "end_turn_observed",
+      "strict_receipt": "INCONCLUSIVE",
+      "retries": 0
+    },
+    "timeout_sample": {
+      "turn": 18,
+      "waiting_input_both": false,
+      "both_applied": 26,
+      "rng_hash_equal": true,
+      "state_hash_equal": true,
+      "queue_depth_both": 0
+    },
+    "read_only_after_freeze": {
+      "turn": 19,
+      "owner": "guest",
+      "actor": 21,
+      "stable_pair": true,
+      "end_turn_receipt_matches": true,
+      "recategorized": false
+    }
+  },
+  "diagnostics": {
+    "host_coop_trace": {
+      "turns": 20,
+      "agreed": 20,
+      "full_state": 20,
+      "dropped": 0,
+      "pending": 0,
+      "issues": []
+    },
+    "guest_trace_source": "paired diagnostic summary only",
+    "paired_faults_detected": false,
+    "first_chance_throws": {
+      "host": 6,
+      "guest": 0
+    },
+    "two_raw_log_diff": "NOT_RUN"
+  },
+  "cleanup": {
+    "local_clean_exit": true,
+    "local_campaign_bytes_unchanged": true,
+    "guest_station_and_game_closed": true,
+    "independent_guest_campaign_comparison": "not exported to host"
+  },
+  "reproduction": "In this encounter submit the host end-turn after actor 20 moved to [3,1] and attacked on turn 15. Both peers applied action 26 and multiple further native turns before the next human poll. The old driver only acknowledged a human poll or a map.",
+  "fix": "Record intervening agreed native turns as distinct transitions only after both sides prove the command, barrier, roster, hashes and queues. No command replay. Retain the 10 s limit on each transition and a 32 checkpoint cap. Late evidence never repairs a timed-out run.",
+  "uncovered": [
+    "on-time verification of action 26",
+    "precise damage",
+    "battle completion",
+    "joint map return",
+    "settlement"
+  ],
+  "prior_reproduction": {
+    "matching_decisions": 24,
+    "matching_complete_receipts": 23,
+    "previously_incomplete_move_verified": true,
+    "concurrent_report_reads": 99,
+    "reads_consistent": true
+  }
+}

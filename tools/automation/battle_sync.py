@@ -171,6 +171,82 @@ def compare(samples):
     return result('point_agreed', 'PASS')
 
 
+def resolution(before, samples, expected):
+    """Verify an intervening, agreed turn, without claiming a new player input.
+
+    The boundary hashes and roster are turn snapshots. Native application
+    counters can already include different amounts of the AI animation.
+    Each side must still prove the exact preceding player request.
+    """
+    first = compare(before)
+    if first['status'] != 'PASS':
+        return first
+    point = dict(scope='battle_resolution', compared_turns=0, battle_id=first['battle_id'])
+
+    def stop(reason, status='INCONCLUSIVE'):
+        return dict(point, status=status, reason=reason)
+
+    end = expected == {'kind': 'endturn'}
+    if 'player_base' not in first or (end and not end_request(before)) or (not end and not ability(expected)):
+        return stop('missing_action_request')
+    if type(samples) is not dict or not all(type(samples.get(s)) is dict for s in SIDES):
+        return stop('missing_samples')
+    want = dict(expected, owner=first['owner'], actor=first['actor'], turn=first['turn'],
+                applied=first['applied']+1)
+    for side in SIDES:
+        row = samples[side]
+        pair = row.get('pair')
+        b = row.get('battle')
+        if row.get('halted') is True or row.get('diverged') is True or row.get('stage') == 'aborted':
+            return stop('battle_fault', 'FAIL')
+        if (type(b) is not dict or type(pair) is not dict or row.get('role') != side
+                or row.get('stage') != 'adventure' or row.get('scene') != 'Battle'
+                or pair.get('ready') is not True or pair.get('matched') is not True
+                or pair.get('frozen') is not False or pair.get('hosting') is not (side == 'host')
+                or any(row.get(k) is not True for k in ('connected', 'lockstep', 'barrier_open'))
+                or any(row.get(k) is not False for k in ('switching', 'halted', 'diverged', 'waiting_input'))
+                or 'input' not in b or b['input'] is not None):
+            return stop('not_resolving')
+        if number(b.get('desyncs')) and b['desyncs']:
+            return stop('mismatch', 'FAIL')
+        turn = row.get('turn')
+        if (row.get('battle_id') != first['battle_id'] or not number(turn) or turn <= first['turn']
+                or not number(b.get('agreements')) or b['agreements'] <= turn or not number(b.get('desyncs'))
+                or b.get('control_checked') is not True or not number(b.get('count'), 254) or not b['count']
+                or b.get('roster_read') is not True or not digest(b.get('roster_tag'), 32)
+                or not digest(row.get('rng_hash')) or not digest(row.get('state_hash'))
+                or not number(row.get('queue_depth'))):
+            return stop('missing_agreement')
+        a = row.get('actions')
+        if (type(a) is not dict or not all(number(a.get(k)) for k in ('applied', 'sent', 'pending'))
+                or a['pending'] or a.get('outstanding') is not False or a['applied'] < want['applied']):
+            return stop('unsettled_actions')
+        if (a['applied'] != want['applied'] or a['sent'] != first[side+'_sent']+int(side == first['owner'])):
+            return stop('unexpected_action_count', 'FAIL')
+        prior = before[side]['battle']['input']
+        actual = player(b, turn, a['applied'])
+        if not actual or not receipt(b, turn) or b['native_applies'] <= first['native_applies']:
+            return stop('missing_native_receipt')
+        if (b['player_base'] != first['player_base'] or actual != want
+                or b['last_player']['request'] != prior['request']
+                or b['native_applies'] == first['native_applies']+1 and not native_matches(b['last_apply'], want)):
+            return stop('unexpected_player_action', 'FAIL')
+        if not end and not slot_known(prior, expected['skill']):
+            return stop('unconfirmed_ability_slot')
+    h, g = samples['host'], samples['guest']
+    if h['turn'] != g['turn']:
+        return stop('different_checkpoints')
+    point['turn'] = h['turn']
+    for field in ('rng_hash', 'state_hash', 'queue_depth'):
+        if h[field] != g[field]:
+            return stop(field+'_mismatch', 'FAIL')
+    for field in ('count', 'roster_tag'):
+        if h['battle'][field] != g['battle'][field]:
+            return stop(field+'_mismatch', 'FAIL')
+    return dict(point, status='PASS', reason='resolution_agreed', compared_turns=1,
+                last_player=want, applied=want['applied'])
+
+
 def stable(first, second):
     """Two fresh paired reads with no change on either machine."""
     prior, check = compare(first), compare(second)

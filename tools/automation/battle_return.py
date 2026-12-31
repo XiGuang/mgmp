@@ -196,6 +196,25 @@ def replay_maps(packet, checkpoint, direct):
     return params
 
 
+def replay_resolutions(command, terminal=None):
+    """Recompute any intervening non-player boundaries recorded for this action."""
+    packet = command.get('action_evidence', {})
+    rows = packet.get('resolutions', [])
+    measured(type(rows) is list and len(rows) <= 32, 'invalid_resolution_count')
+    if not rows:
+        return
+    before = packet['before']['readings'][-1]
+    last = before['host']['turn']
+    expected = {'kind': 'endturn'} if command['command'] == 'battle end-turn' else command['expected']
+    for row in rows:
+        v = sync.resolution(before, row['readings'], expected)
+        lab.check(v['status'] == 'PASS', v['reason'], v['status'])
+        require(same(row['event'], v) and v['turn'] > last, 'resolution_record_mismatch')
+        last = v['turn']
+    turn = terminal['turn'] if terminal else packet['after']['readings'][0]['host']['turn']
+    require(sync.number(turn) and turn >= last, 'turn_counter_rewind')
+
+
 def replay(summary, checkpoint, direct):
     """Recompute from local evidence. Do not trust a saved PASS or count."""
     fault = sync.first_fault(summary)
@@ -240,6 +259,9 @@ def replay(summary, checkpoint, direct):
             action = sync.target_audit(summary, command, terminal=packet)
             lab.check(action['status'] == 'PASS', action['reason'], action['status'])
     result = confirm(packet)
+    for command in commands[1:]:
+        if command['command'] in ('battle confirm', 'battle end-turn'):
+            replay_resolutions(command, result if command.get('returned') is True else None)
     if packet['expected'] == {'kind': 'endturn'}:
         last = commands[-1]
         measured(len(commands) > 1 and last.get('returned') is True and last['side'] == point['owner']

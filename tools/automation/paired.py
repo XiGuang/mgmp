@@ -568,6 +568,7 @@ class Driver:
         end = expected['kind'] == 'endturn'
         owner = seen['owner']
         event['action_evidence'] = dict(before=prior)
+        boundary = seen['turn']
         until = time.monotonic()+10
         while time.monotonic() < until:
             # AI can run for several turns. Never compare raw states
@@ -588,9 +589,41 @@ class Driver:
                           'unexpected_action_count', 'FAIL')
             if all(s.get('scene') == 'Map' for s in current.values()):
                 proof = self.return_check(expected=expected, until=until)
+                check(proof['turn'] >= boundary, 'turn_counter_rewind', 'FAIL')
                 event.update(synchronized=True, returned=True, receipt=proof['last_player'])
                 self.save(self)
                 return proof
+            # A sequence of AI turns is not a single pending player request.
+            # Finish this wait only at a newly agreed native turn. Each new
+            # transition has the original 10 s limit. A timer, local poll,
+            # animation or change in only one game can never start a wait.
+            if (all(s.get('scene') == 'Battle' and s.get('waiting_input') is False
+                    and s.get('battle_id') == seen['battle_id'] and battle_sync.number(s.get('turn'))
+                    and s['turn'] > boundary and s['actions']['applied'] == seen['applied']+1
+                    for s in current.values()) and current['host']['turn'] == current['guest']['turn']):
+                replies = self.both('battle status')
+                check(all(r.get('dispatched') is False for r in replies.values()), 'unexpected_dispatch', 'FAIL')
+                sample = {s: replies[s]['state'] for s in SIDES}
+                if self.entry is not None:
+                    for row in sample.values():
+                        verify_entry(row, self.entry)
+                progress = battle_sync.resolution(prior['readings'][-1], sample, expected)
+                if progress['status'] == 'FAIL':
+                    self.frozen = True
+                    self.first_combat_error = dict(event=dict(progress, utc=lab.utc()), readings=[sample])
+                    self.save(self)
+                    self.diagnostics()
+                    raise lab.Stop(progress['reason'], 'FAIL')
+                if progress['status'] == 'PASS' and progress['turn'] > boundary:
+                    if time.monotonic() >= until:
+                        break
+                    transitions = event['action_evidence'].setdefault('resolutions', [])
+                    check(len(transitions) < 32, 'resolution_limit', 'INCONCLUSIVE')
+                    transitions.append(dict(event=progress, readings=sample))
+                    self.save(self)
+                    boundary = progress['turn']
+                    until = time.monotonic()+10
+                    continue
             if all(s.get('scene') == 'Battle' and s.get('waiting_input') is True and
                    s.get('battle_id') == seen['battle_id'] and
                    s['actions']['applied'] == seen['applied']+1 and not s['actions']['pending'] and
@@ -598,6 +631,7 @@ class Driver:
                 receipt = (self.sync_check(end_from=prior['readings'][-1]) if end else
                            self.sync_check(observed=(prior, expected)))
                 if receipt['status'] == 'PASS':
+                    check(receipt['turn'] >= boundary, 'turn_counter_rewind', 'FAIL')
                     event['action_evidence']['after'] = self.last_agreed
                     event.update(synchronized=True, next_turn=receipt['turn'], receipt=receipt['last_player'])
                     self.save(self)
@@ -1236,6 +1270,10 @@ class Run:
                 self.report['battle_policy'] = driver.policy
             if driver.battle_checks:
                 points = {(e['battle_id'], e['turn']) for e in driver.battle_checks if e['status'] == 'PASS'}
+                for command in driver.events:
+                    for sample in command.get('action_evidence', {}).get('resolutions', []):
+                        e = sample['event']
+                        points.add((e['battle_id'], e['turn']))
                 self.report.update(battle_checks=driver.battle_checks, last_agreed=driver.last_agreed,
                                    compared_turns=len(points), battles=len({e['battle_id'] for e in
                                        driver.battle_checks if 'battle_id' in e}))
