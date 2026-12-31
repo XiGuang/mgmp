@@ -69,6 +69,50 @@
       "refusal": "room_unavailable",
       "dispatched": false,
       "issue": "LAB-022"
+    },
+    {
+      "template": "food",
+      "commit": "61b5f462ed4d8eb9e4f9d2b2c9c96c566d3c9f66",
+      "started": "2026-12-31T08:05:25+00:00",
+      "ended": "2026-12-31T08:06:18+00:00",
+      "status": "PASS",
+      "native_load": "PASS",
+      "native_box": "PASS",
+      "eligible_cats": 4,
+      "changes": {
+        "gold": false,
+        "food": true,
+        "pack": 1,
+        "unpack": 0,
+        "swap_worn": 0,
+        "unequip": 0
+      },
+      "box_counts": [
+        1,
+        2,
+        1,
+        2
+      ],
+      "player_actions": 6,
+      "solo_actions": 6,
+      "host_actions": 0,
+      "guest_actions": 0,
+      "battles": 0,
+      "compared_turns": 0,
+      "first_divergence": null,
+      "reason": null,
+      "initial_placements": [
+        {
+          "saved_outdoor": false,
+          "live_location": "assigned"
+        },
+        {
+          "saved_outdoor": true,
+          "live_location": "unassigned"
+        }
+      ],
+      "issue": "LAB-022",
+      "retest": true
     }
   ],
   "shared_checks": {
@@ -92,7 +136,7 @@
     "settlement",
     "paired_templates"
   ],
-  "fix": "Require the saved outdoor flag and the active unassigned actor for native admission. Removal still requires a known origin. Retest pending.",
+  "fix": "LAB-022 verified in the same solo template. Native placement accepted the active unassigned outdoor adult. Only the indoor member was removed and re-added.",
   "diagnosis": {
     "issue": "LAB-022",
     "template": "food",
