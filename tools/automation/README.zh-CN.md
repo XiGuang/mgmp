@@ -1,5 +1,19 @@
 # 本机诊断测试
 
+### 旧客户端双开实验
+
+仅用于 `experiment/local-dual-client` 分支，支持历史提交 `ebc525a` 记录的可执行文件。指定游戏目录或可执行文件路径。已有游戏在运行时会拒绝启动。在仓库根目录用 Python 3.13 运行以下命令。
+
+```powershell
+python -B tools/automation/local_menu.py $env:MEWGENICS_EXE
+```
+
+默认只启动两个原生窗口，检查三次响应后自动请求关闭。请勿选档，两个进程仍共用同一份游戏设置和存档目录。脚本在启动前核对可执行文件哈希、备份战役，结束后比对战役文件。备份和报告保存在 `build/test-results/local-menu-*/`。若关闭失败，检查窗口并手动退出。脚本不会强杀进程或恢复存档。
+
+实验参数 `--mod` 使用单独的 `build_local_menu` 诊断构建，要求 `MGMP_LOCAL_MENU_PROBE`、`MGMP_BUILD_TESTS`、`MGMP_LIVE_INSPECT` 开启且 `MGMP_LIVE_CONTROL` 关闭。该构建禁用选档和显示叠层，只检查主菜单与回环握手。本机安全软件已拦截实验加载器，待安全审查后再验证。不要关闭防护或添加排除项。原生测试通过不代表握手通过。
+
+### 登记的 Steam 客户端
+
 从仓库根目录使用 Python 3.13。按 [命令行指南](../MGMP-CTL.zh-CN.md) 构建 `build_inspect`，确保 Steam 登录、没有游戏进程且已获准进行实机测试。使用登记的 Steam Build 25143593，无需传账号、存档或安装路径。
 
 ```powershell

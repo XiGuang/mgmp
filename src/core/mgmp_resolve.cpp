@@ -85,7 +85,15 @@ bool resolve_init(uintptr_t module_base) {
     for (int i = 0; i < T_COUNT; ++i) {
         // Anchors are chosen against the profile, which sig_parse could not see
         // when the table was a literal; sig_resolve re-parses, so this is free.
-        const SigResolution r = sig_resolve(module_base, text, kTargetSigs[i]);
+        auto target = kTargetSigs[i];
+#ifdef MGMP_LOCAL_MENU_PROBE
+        // The short return-success prologue also occurs at 0xB6A90 in
+        // c3a41e. Include the XMM save and director member access.
+        if (i == T_ReturnHouseSuccess)
+            target.pattern = "48 89 5C 24 18 55 56 57 41 54 41 55 41 56 41 57 48 8D 6C 24 D9 48 81 EC B0 00 00 00 "
+                             "0F 29 B4 24 A0 00 00 00 48 8B F1 48 81 C1 A8 04 00 00";
+#endif
+        const SigResolution r = sig_resolve(module_base, text, target);
         note("target", kTargetSigs[i].name, r);
         if (r.ok) {
             g_target[i] = r.addr;

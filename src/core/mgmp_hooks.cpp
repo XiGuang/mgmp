@@ -1001,6 +1001,9 @@ void* __fastcall h_UpdateDecision(void* self, void* out) {
 // --- phase 5: the client never picks a save file ---------------------------
 
 void __fastcall h_SaveSlotClick(void* ss, int slot, unsigned char play_sound) {
+#ifdef MGMP_LOCAL_MENU_PROBE
+    if (slot >= 0) return;
+#endif
     // Same shape as h_EnterNode, and for the same reason: the client's own pick
     // is swallowed here, and the auto-select below calls o_SaveSlotClick -- the
     // MinHook trampoline -- which bypasses this detour outright, so no
@@ -1016,6 +1019,9 @@ void __fastcall h_SaveSlotClick(void* ss, int slot, unsigned char play_sound) {
 void __fastcall h_SaveSelUpdate(void* self) {
     if (config().ui) menu::observe_selection(false);
     o_SaveSelUpdate(self);
+#ifdef MGMP_LOCAL_MENU_PROBE
+    return; // Never auto-select a slot in the local menu experiment.
+#endif
 
     // After the original: the native click arrives from a Button callback fired
     // inside this same update, so entering the slot once it has returned is the
@@ -1234,6 +1240,16 @@ bool hooks_verify_module(uintptr_t base, char* err, size_t err_size) {
     const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)base;
     const IMAGE_NT_HEADERS64* nt = (const IMAGE_NT_HEADERS64*)(base + dos->e_lfanew);
     uint32_t size_of_image = nt->OptionalHeader.SizeOfImage;
+#ifdef MGMP_LOCAL_MENU_PROBE
+    const auto& cfg = config();
+    if (size_of_image != 0x156B000 || !cfg.test_copy || !cfg.live_inspect ||
+        !cfg.net_native_box || !cfg.net_loopback_only || strcmp(cfg.net_addr, "127.0.0.1") ||
+        (strcmp(cfg.net_role, "host") && strcmp(cfg.net_role, "client"))) {
+        _snprintf_s(err, err_size, _TRUNCATE, "expected legacy local menu probe configuration");
+        return false;
+    }
+    log_raw("LOCAL MENU PROBE: campaign selection disabled");
+#endif
 
     // A DIFFERENT BUILD IS NO LONGER A REASON TO REFUSE.
     //
@@ -1276,8 +1292,11 @@ int hooks_install() {
     choice_set_base(g_base);
     savefile_set_base(g_base);
     leave_set_base(g_base);
+#ifndef MGMP_LOCAL_MENU_PROBE
+    // SDL slots and house screen bounds are pinned to the newer build.
     overlay_set_base(g_base);
     house_set_base(g_base);
+#endif
 
     int installed = 0;
     for (const Binding& b : kBindings)

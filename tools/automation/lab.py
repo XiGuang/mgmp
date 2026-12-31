@@ -123,12 +123,16 @@ def installed():
     return game, str(76561197960265728 + user)
 
 
-def profiles():
+def campaign_files():
     root = Path(os.environ["APPDATA"]) / "Glaiel Games/Mewgenics"
     # mx* files are working mirrors. Compare all real campaign files on disk
     # without opening a database or taking a checkpoint.
-    result = {p: sha(p) for p in root.glob("*/saves/*.sav")
-              if re.fullmatch(r"(?:steam)?campaign\d+\.sav", p.name, re.I)}
+    return {p: sha(p) for p in root.glob("*/saves/*.sav")
+            if re.fullmatch(r"(?:steam)?campaign\d+\.sav", p.name, re.I)}
+
+
+def profiles():
+    result = campaign_files()
     check(result, "no_campaign_files")
     return result
 
@@ -376,6 +380,7 @@ def combat_nodes(m):
 
 class Lab:
     run_prefix = "lab-"
+    menu_timeout = 45
 
     def __init__(self, scenario, build, guest_path=False):
         self.bin = build.resolve() / "Release"
@@ -478,6 +483,10 @@ class Lab:
               and json.loads((folder / "mgmp.json").read_bytes()) == self.profile(role)
               and self.slots[role] == sha(folder / "mgmp-lab" / self.account / "campaign01.sav"),
               "deployment_changed")
+        self.launch_verified(role, explicit)
+
+    def launch_verified(self, role, explicit):
+        folder = self.root / role
         # The documented explicit-path launch still runs the original Steam
         # initialization. A Steam relaunch must create a new process.
         mode = "path" if explicit else "default"
@@ -502,7 +511,7 @@ class Lab:
         check(processes_match(all_games, self.clients), "unexpected_process")
         self.mark(role + "_module_and_pid")
         history = self.report.setdefault("startup", {}).setdefault(role, [])
-        until = time.monotonic() + 45
+        until = time.monotonic() + self.menu_timeout
         while time.monotonic() < until:
             try:
                 s = snapshot(folder, client["pid"])["state"]
@@ -996,7 +1005,7 @@ class Lab:
         if self.clients:
             self.mark("closed")
         if self.before is not None:
-            check(profiles() == self.before, "campaign_changed", "FAIL")
+            check(campaign_files() == self.before, "campaign_changed", "FAIL")
             self.mark("campaign_bytes_unchanged")
         for role in self.keys:
             cfg = self.root / role / "mgmp.json"

@@ -8,7 +8,60 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from automation import lab, steam_launch
+from automation import lab, local_menu, steam_launch
+
+
+class LocalMenuTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.game = self.root / "Mewgenics.exe"
+        for name in ("Mewgenics.exe", "resources.gpak", "steam_api64.dll"):
+            (self.root / name).write_bytes(b"fixture")
+        self.enterContext(patch.object(lab, "RESULTS", self.root))
+        self.enterContext(patch.dict(lab.os.environ, APPDATA=str(self.root), SystemRoot=str(self.root)))
+        self.enterContext(patch.object(lab.subprocess, "check_output", return_value=b"fixture"))
+        self.processes = self.enterContext(patch.object(lab, "processes", return_value=[]))
+        self.run_script = self.enterContext(patch.object(lab, "run"))
+        self.probe = local_menu.NativePair(self.game, self.root)
+
+    def test_wrong_build_or_running_client_never_launched(self):
+        with self.assertRaisesRegex(lab.Stop, "wrong_local_game_build"):
+            local_menu.verify_game(self.game)
+        self.processes.return_value = [{"pid": 42}]
+        with self.assertRaisesRegex(lab.Stop, "preexisting_game"):
+            self.probe.prepare()
+        self.run_script.assert_not_called()
+
+    def test_no_campaign_and_no_mod_are_distinct_from_handshake(self):
+        with patch.object(local_menu, "GAME_SHA", lab.sha(self.game).hex()):
+            self.run_script.return_value = lab.subprocess.CompletedProcess([], 0, b"PAIR_OK", b"")
+            report = self.probe.execute()
+        self.assertEqual(report["status"], "PASS")
+        self.assertIn("handshake", report["uncovered"])
+        self.assertNotIn("same_loopback_session", report["checks"])
+        self.assertIn("no_existing_campaigns", report["checks"])
+        with self.assertRaisesRegex(lab.Stop, "no_campaign_files"):
+            lab.profiles()
+
+    def test_pending_write_and_changed_campaign(self):
+        slot = self.root / "Glaiel Games/Mewgenics/123/saves/campaign01.sav"
+        slot.parent.mkdir(parents=True)
+        slot.write_bytes(b"initial")
+        sidecar = Path(str(slot) + "-wal")
+        sidecar.touch()
+        with patch.object(local_menu, "GAME_SHA", lab.sha(self.game).hex()):
+            self.assertEqual(self.probe.execute()["reason"], "pending_campaign_write")
+            self.run_script.assert_not_called()
+            sidecar.unlink()
+            probe = local_menu.NativePair(self.game, self.root)
+            probe.prepare()
+            slot.write_bytes(b"changed")
+            with self.assertRaisesRegex(lab.Stop, "campaign_changed"):
+                probe.cleanup()
+            self.assertEqual((probe.root / "campaign-backup/123/campaign01.sav").read_bytes(), b"initial")
+            self.assertEqual(slot.read_bytes(), b"changed")
 
 
 class LabTests(unittest.TestCase):
