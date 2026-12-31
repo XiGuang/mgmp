@@ -614,14 +614,15 @@ class LocalBox(LocalHome):
 
     def cleanup(self):
         super().cleanup()
-        if self.goal == "encounter" and "joint_map_return" in self.report["checks"]:
-            local_adventure.verify_closed(self)
-        if self.goal == "run" and "route_frontier" in self.report["checks"] and "both_at_menu" in self.report["checks"]:
+        checks = self.report["checks"]
+        if self.goal == "run" and "route_frontier" in checks and "both_at_menu" in checks:
             if __package__:
                 from . import local_journey
             else:
                 import local_journey
             local_journey.verify_route(self)
+        elif self.goal in ("run", "encounter") and "joint_map_verified" in checks:
+            local_adventure.verify_closed(self)
 
 
 def main():

@@ -276,7 +276,9 @@ def wait_menus(probe, holds):
 def verify_closed(probe):
     """Require a fresh policy replay and both final log files after native shutdown."""
     row = probe.report
-    proof = row["policy_audit"] = policy_replay.audit(row)
+    journey = row["scenario"] == "run"
+    if not journey:
+        proof = row["policy_audit"] = policy_replay.audit(row)
     row["two_raw_logs"] = "BLOCKED"
     logs = []
     for side in duo.SIDES:
@@ -285,7 +287,7 @@ def verify_closed(probe):
             return
         lab.check(len(files) == 1, "missing_trace", "INCONCLUSIVE")
         logs.append(files[0])
-    if row["status"] != "PASS":
+    if journey or row["status"] != "PASS":
         # Keep the original failure and separately diagnose both unmodified
         # log tails even when a native exit was never confirmed.
         trace = encounter_report.compare_logs(logs)

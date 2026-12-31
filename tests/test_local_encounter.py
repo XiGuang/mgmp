@@ -71,7 +71,8 @@ class LocalEncounter(unittest.TestCase):
             if command == 'map select':
                 self.assertEqual(side, 'host')
                 self.assertEqual(args['selection']['type'], 9)
-                for mode, reason in [('unbound', 'incomplete_event_bindings'), ('unknown', 'unknown_event_subject'),
+                for mode, reason in [('title', 'event_title'), ('unbound', 'incomplete_event_bindings'),
+                                     ('unknown', 'unknown_event_subject'),
                                      ('duplicate', 'duplicate_event_button'), ('short', 'bad_event_options')]:
                     self.drive(self.g, 'scene event-'+mode)
                     state = probe.read('guest')['state']
@@ -251,6 +252,17 @@ class LocalEncounter(unittest.TestCase):
                     del bad['commands'][-1]
                 with self.subTest(fault=fault), self.assertRaises(lab.Stop):
                     local_journey.verify_route(probe)
+            probe.report = failed = copy.deepcopy(row)
+            failed.update(reason='no_shared_event_choice', status='INCONCLUSIVE')
+            logs['guest'].write_bytes(logs['guest'].read_bytes().split(b'000053')[0])
+            local_adventure.verify_closed(probe)
+            self.assertEqual(failed['reason'], 'no_shared_event_choice')
+            self.assertEqual(failed['two_raw_logs'], 'INCONCLUSIVE')
+            self.assertNotIn('policy_audit', failed)
+            with logs['guest'].open('ab') as stream:
+                stream.write(b'000054 0000 LOCKSTEP HALT\n')
+            with self.assertRaisesRegex(lab.Stop, 'halt'):
+                local_adventure.verify_closed(probe)
             return
         local_adventure.verify_closed(probe)
         self.assertEqual((row['policy_audit']['verified_actions'], row['two_raw_logs']), (2, 'PASS'))

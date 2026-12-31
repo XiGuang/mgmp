@@ -10,6 +10,7 @@
 namespace fixture {
 using namespace mgmp;
 void adventure_layers(const char*,const std::string&);
+void title_tag(void*);
 extern void (*prep_click_in_fixture)(void*,bool);
 
 namespace {
@@ -63,6 +64,10 @@ struct Event {
         if (mode=="duplicate") handlers[0].option=options[1];
         if (mode=="short") put(screen,kEvt_OptEnd,options[1]+3);
         if (mode=="unbound") vt[2]=0;
+        if (mode=="title") {
+            buckets[kCompId_Button].count=1;
+            title_tag(&handlers[1]);
+        }
         if (mode=="disabled") put(buttons[0],kBtn_State,kBtnState_Disabled);
     }
 };

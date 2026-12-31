@@ -74,6 +74,13 @@ void map_tag(void* handler,bool valid) {
     tag.attach(handler,valid?".?AV?$_Func_impl_no_alloc@V<lambda_1>@?5??load_data@MapNode@glaiel@@":
                              ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?P@??Click@MapNode@glaiel@@");
 }
+#ifdef MGMP_LOCAL_HOME_PROBE
+void title_tag(void* handler) {
+    struct TitleTag:Tag { const void* slots[2]{}; };
+    static TitleTag tag;
+    tag.attach(handler,".?AV?$_Func_impl_no_alloc@V<lambda_1>@?1??setupTitle@WorldEvent@glaiel@@QEAAXXZ@X$$V@std@@");
+}
+#endif
 void scene(const char*,bool,bool);
 extern void (*prep_click_in_fixture)(void*,bool);
 static void** prep_controls=nullptr;

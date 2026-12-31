@@ -9,6 +9,7 @@
 #include "mgmp_leave.h"
 #include "mgmp_proto.h"
 #include "mgmp_resolve.h"
+#include "mgmp_rtti.h"
 #include <array>
 #include <cstdio>
 #include <cstring>
@@ -40,6 +41,20 @@ bool text(const void* src, unsigned offset, char (&value)[N]) {
         std::strlen(value)==n;
 }
 
+// Identify a dialogue before/after the actual offer. Never export its
+// text, callbacks or addresses, and never treat a label as authorization.
+const char* dialogue(const void* handler) {
+    char name[256]{};
+    const auto value=rtti_class_name(handler,name,sizeof name);
+    if (std::strstr(value,"??setupTitle@WorldEvent@")) return "event_title";
+    if (std::strstr(value,"??setupCatChoice@WorldEvent@")) return "event_subject";
+    if (std::strstr(value,"??setupActionChoice@WorldEvent@")) return "event_option_wrapper";
+    if (std::strstr(value,"??setupNonWheelRoll@WorldEvent@")) return "event_roll";
+    if (std::strstr(value,"??setupResult@WorldEvent@")) return "event_result";
+    if (std::strstr(value,"??setup_end_button@WorldEvent@")) return "event_end";
+    return nullptr;
+}
+
 const char* capture(Event& e) {
     const auto& trip=expedition::trip();
     if (!event_page(trip.id())) return "inactive_event";
@@ -57,6 +72,7 @@ const char* capture(Event& e) {
 
     const auto expected=addr_of(T_EventChoice);
     const void* event=nullptr;
+    const char* waiting=nullptr;
     uintptr_t begin=0,end=0;
     unsigned found=0;
     for (const void* button:components) {
@@ -65,7 +81,14 @@ const char* capture(Event& e) {
         if (!read(button,kBtn_ClickHandler,cb)) return "bad_event_button";
         if (!cb) continue;
         if (!read(cb,0,vt) || !read(vt,16,callback)) return "bad_event_handler";
-        if (!expected || callback!=expected) continue;
+        if (!expected || callback!=expected) {
+            if (auto why=dialogue(cb)) {
+                bool press=false;
+                if (!inspect::components::click_blocker(button,press))
+                    waiting=waiting?"multiple_event_buttons":why;
+            }
+            continue;
+        }
         if (!read(cb,8,screen) || !screen || !read(cb,16,option)) return "bad_event_capture";
         if (!event) {
             event=screen;
@@ -83,6 +106,8 @@ const char* capture(Event& e) {
         b.blocked=inspect::components::click_blocker(button,b.press);
         ++found;
     }
+    if (!event && waiting) return waiting;
+    if (components.empty()) return "no_active_event_buttons";
     if (!event || found!=e.count) return "incomplete_event_bindings";
     // The mod uses the subject's owner, or the host for a party event.
     // An unreadable or unrecognized subject is never a party event.
