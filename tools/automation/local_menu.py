@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import time
 
 if __package__:
     from . import lab, local_profiles
@@ -101,6 +102,75 @@ class NativePair(LocalPair):
 
 
 class LocalMenu(LocalPair):
+    def peer_port(self):
+        """Verify both endpoints in one TCP table snapshot, without logging other sockets."""
+        shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+        script = r"""
+        $ErrorActionPreference = 'Stop'
+        $rows = @(Get-NetTCPConnection | Where-Object {
+            $_.State -eq 'Established' -and
+            ($_.LocalPort -eq [int]$env:LAB_PORT -or $_.RemotePort -eq [int]$env:LAB_PORT)
+        } | Select-Object OwningProcess,LocalAddress,LocalPort,RemoteAddress,RemotePort)
+        ConvertTo-Json -InputObject $rows -Compress
+        """
+        result = lab.run([shell, "-NoProfile", "-NonInteractive", "-Command", script],
+                         env=dict(os.environ, LAB_PORT=str(self.port)), timeout=12)
+        lab.check(result.returncode == 0, "connection_query_unavailable")
+        rows = json.loads(result.stdout)
+        endpoints = [(r["OwningProcess"], r["LocalPort"], r["RemotePort"]) for r in rows
+                     if r["LocalAddress"] == r["RemoteAddress"] == "127.0.0.1"]
+        host, guest = (self.clients[k]["pid"] for k in ("host", "guest"))
+        peers = [remote for pid, local, remote in endpoints if (pid, local) == (host, self.port)]
+        lab.check(host != guest and len(peers) == 1 and (guest, peers[0], self.port) in endpoints,
+                  "wrong_loopback_endpoints", "FAIL")
+        return peers[0]
+
+    def probe(self):
+        super().probe()
+        port = self.peer_port()
+        self.mark("loopback_endpoints_verified")
+        ticks = {}
+        background = {"host": 0, "guest": 0}
+        started = time.monotonic()
+        evidence = self.report["menu_watch"] = dict(samples=0, elapsed_ms=0, background_samples=background)
+        for sample in range(11):
+            if sample:
+                time.sleep(1)
+            for role in ("host", "guest"):
+                pid = self.clients[role]["pid"]
+                inactive = lab.focus(pid) is False
+                state = self.read(role)["state"]
+                lab.check(state["connected"] is True and state["role"] == role
+                          and self.connected_run not in (None, "", "0", 0)
+                          and state.get("run") == self.connected_run,
+                          role + "_session_changed", "FAIL")
+                lab.check(lab.startup([], state), role + "_left_menu", "FAIL")
+                lab.check(state["tick_ms"] > ticks.get(role, -1), role + "_stalled", "FAIL")
+                ticks[role] = state["tick_ms"]
+                if inactive and lab.focus(pid) is False:
+                    background[role] += 1
+            evidence.update(samples=sample + 1, elapsed_ms=int((time.monotonic() - started) * 1000))
+        lab.check(self.peer_port() == port, "loopback_connection_changed", "FAIL")
+        lab.check(lab.processes_match(lab.processes(), self.clients), "unexpected_process")
+        self.mark("stable_menu_session")
+        self.verify_disconnect(ticks["host"])
+
+    def verify_disconnect(self, last_tick):
+        # Request the same window close as cleanup, but keep the host under observation.
+        lab.close_client(self.clients["guest"])
+        lab.check(lab.processes_match(lab.processes(), {"host": self.clients["host"]}),
+                  "guest_exit_unconfirmed")
+        del self.clients["guest"]
+        self.mark("guest_exited")
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            state = self.read("host")["state"]
+            if state["connected"] is False and state["tick_ms"] > last_tick and lab.startup([], state):
+                self.mark("host_observed_disconnect")
+                return
+            time.sleep(.25)
+        raise lab.Stop("host_disconnect_unconfirmed", "FAIL")
+
     def prepare(self):
         lab.environment()
         super().prepare()

@@ -387,6 +387,7 @@ class Lab:
         self.scenario = scenario
         self.guest_path = guest_path
         self.clients = {}
+        self.connected_run = None
         self.slots = {}
         self.key = secrets.token_hex(16) if scenario in CONTROL_SCENARIOS else None
         self.keys = {"solo": self.key} if self.key else {}
@@ -983,6 +984,7 @@ class Lab:
                     check(host["role"] == "host" and guest["role"] == "guest"
                           and host.get("run") and host["run"] == guest.get("run"),
                           "wrong_session", "FAIL")
+                    self.connected_run = host["run"]
                     self.mark("same_loopback_session")
                     break
                 time.sleep(.25)
@@ -1001,10 +1003,7 @@ class Lab:
 
     def cleanup(self):
         for client in reversed(list(self.clients.values())):
-            processes(close=client)
-            until = time.monotonic() + 15
-            while client in processes() and time.monotonic() < until:
-                time.sleep(.4)
+            close_client(client)
         check(not processes(), "game_still_running")
         if self.clients:
             self.mark("closed")
@@ -1040,6 +1039,13 @@ class Lab:
 
 def processes_match(actual, expected):
     return len(actual) == len(expected) and all(c in actual for c in expected.values())
+
+
+def close_client(client):
+    processes(close=client)
+    until = time.monotonic() + 15
+    while client in processes() and time.monotonic() < until:
+        time.sleep(.4)
 
 
 def main():

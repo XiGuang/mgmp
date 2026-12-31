@@ -76,6 +76,81 @@ class LocalMenuTests(unittest.TestCase):
         with self.assertRaisesRegex(lab.Stop, "unowned_profile"):
             self.probe.prepare_profiles()
 
+    def test_loopback_must_belong_to_both_games(self):
+        probe = local_menu.LocalMenu(self.game, self.root)
+        probe.clients = {"host": {"pid": 11}, "guest": {"pid": 12}}
+        probe.port = 25000
+        host = dict(OwningProcess=11, LocalAddress="127.0.0.1", RemoteAddress="127.0.0.1",
+                    LocalPort=25000, RemotePort=30000)
+        guest = dict(host, OwningProcess=12, LocalPort=30000, RemotePort=25000)
+        self.run_script.return_value.returncode = 0
+        self.run_script.return_value.stdout = json.dumps([guest, host])
+        self.assertEqual(probe.peer_port(), 30000)
+        for rows in ([], [host], [host, guest, host], [host, dict(guest, OwningProcess=13)],
+                     [host, dict(guest, LocalPort=30001)], [host, dict(guest, RemoteAddress="::1")]):
+            self.run_script.return_value.stdout = json.dumps(rows)
+            with self.assertRaisesRegex(lab.Stop, "wrong_loopback_endpoints"):
+                probe.peer_port()
+
+    def watch_menu(self, change=None, ports=(30000, 30000)):
+        probe = local_menu.LocalMenu(self.game, self.root)
+        probe.connected_run = "12345"
+        probe.clients = {"host": {"pid": 11}, "guest": {"pid": 12}}
+        self.processes.return_value = list(probe.clients.values())
+
+        def snapshots():
+            for tick in range(11):
+                for role in ("host", "guest"):
+                    state = dict(connected=True, role=role, run="12345", tick_ms=tick,
+                                 scene="MainMenu", scenes=[dict(name="MainMenu", suspended=False)],
+                                 switching=False, scene_controllable=True)
+                    if tick == 4 and role == "guest" and change:
+                        state.update(change)
+                    yield {"state": state}
+        with patch.object(lab.Lab, "probe"), patch.object(time, "sleep") as sleep, \
+                patch.object(lab, "focus", side_effect=lambda pid: pid == 11), \
+                patch.object(probe, "verify_disconnect") as disconnect, \
+                patch.object(probe, "peer_port", side_effect=ports), \
+                patch.object(probe, "read", side_effect=snapshots()):
+            probe.probe()
+        self.assertEqual(sleep.call_count, 10)
+        disconnect.assert_called_once_with(10)
+        return probe.report
+
+    def test_stable_menu_requires_repeated_observations(self):
+        report = self.watch_menu()
+        self.assertEqual(report["menu_watch"]["samples"], 11)
+        self.assertEqual(report["menu_watch"]["background_samples"], {"host": 0, "guest": 11})
+        self.assertIn("stable_menu_session", report["checks"])
+        with self.assertRaisesRegex(lab.Stop, "loopback_connection_changed"):
+            self.watch_menu(ports=(30000, 30001))
+
+    def test_transient_menu_failures_are_not_hidden_by_later_frames(self):
+        for change, reason in ((dict(run="54321"), "session_changed"),
+                               (dict(connected=False), "session_changed"),
+                               (dict(role="host"), "session_changed"),
+                               (dict(switching=True), "left_menu"),
+                               (dict(tick_ms=3), "stalled")):
+            with self.subTest(change=change), self.assertRaisesRegex(lab.Stop, "guest_" + reason):
+                self.watch_menu(change)
+
+    def test_guest_exit_requires_fresh_disconnected_host_frame(self):
+        probe = local_menu.LocalMenu(self.game, self.root)
+        host, guest = {"pid": 11}, {"pid": 12}
+        probe.clients = dict(host=host, guest=guest)
+        self.processes.return_value = [host]
+        state = dict(connected=False, tick_ms=14, scene="MainMenu", switching=False,
+                     scenes=[dict(name="MainMenu", suspended=False)], scene_controllable=True)
+        frames = [{"state": s} for s in (dict(state, tick_ms=10), dict(state, connected=True),
+                                         dict(state, switching=True), state)]
+        with patch.object(lab, "close_client") as close, patch.object(time, "sleep"), \
+                patch.object(probe, "read", side_effect=frames) as read:
+            probe.verify_disconnect(10)
+        close.assert_called_once_with(guest)
+        self.assertEqual(probe.clients, {"host": host})
+        self.assertEqual(read.call_count, 4)
+        self.assertIn("host_observed_disconnect", probe.report["checks"])
+
     def test_two_windows_without_profile_writes_do_not_pass(self):
         self.run_script.return_value = lab.subprocess.CompletedProcess([], 0, b"PAIR_OK", b"")
         with patch.object(local_menu, "GAME_SHA", lab.sha(self.game).hex()):
