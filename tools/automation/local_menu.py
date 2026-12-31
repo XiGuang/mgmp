@@ -468,7 +468,7 @@ class LocalBox(LocalHome):
         return cfg
 
     def prepare(self):
-        if self.goal != "encounter":
+        if self.goal == "box":
             return super().prepare()
         issues = self.report["preflight_issues"] = []
         try:
@@ -484,9 +484,10 @@ class LocalBox(LocalHome):
         self.mark("encounter_preflight_verified")
 
     def check_control(self, role, command):
+        boundary = {"map": "joint_map_verified", "encounter": "joint_map_return"}.get(self.goal)
         lab.check(command in ("box add", "box remove") or
-                  (self.goal == "encounter" and command == "session suspend" and
-                   "joint_map_return" in self.report["checks"]), "control_process_changed")
+                  (boundary and command == "session suspend" and boundary in self.report["checks"]),
+                  "control_process_changed")
         return self.controller(role)
 
     def controller(self, role):
@@ -611,8 +612,8 @@ class LocalBox(LocalHome):
         if self.goal != "box":
             result = local_adventure.run(self)
             lab.check(self.peer_port() == peer_port, "loopback_connection_changed", "FAIL")
+            local_adventure.suspend(self)
             if self.goal == "encounter":
-                local_adventure.suspend(self)
                 self.report["status"] = result["status"]
 
     def cleanup(self):

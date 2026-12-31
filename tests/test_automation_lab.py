@@ -112,6 +112,18 @@ class LocalMenuTests(unittest.TestCase):
                     valid.replace(b"direction 0", b"direction 1"), valid.replace(b"bindings 1", b"bindings 0")):
             self.assertFalse(check(bad))
 
+    def test_pause_requires_the_requested_map_boundary(self):
+        for goal, mark in (("box", None), ("map", "joint_map_verified"), ("encounter", "joint_map_return")):
+            probe = local_menu.LocalBox(self.game, self.root, goal)
+            with patch.object(probe, "controller", return_value=(self.root, 5)):
+                for boundary in ("both_live_homes", "joint_map_verified", "joint_map_return"):
+                    probe.report["checks"] = [boundary]
+                    if mark == boundary:
+                        self.assertEqual(probe.check_control("host", "session suspend"), (self.root, 5))
+                    else:
+                        with self.assertRaisesRegex(lab.Stop, "control_process_changed"):
+                            probe.check_control("host", "session suspend")
+
     def test_pause_needs_fresh_owner_and_open_request_and_releases_on_error(self):
         probe = local_menu.LocalBox(self.game, self.root, "encounter")
         probe.connected_run = "7"

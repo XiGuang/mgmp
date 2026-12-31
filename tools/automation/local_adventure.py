@@ -215,6 +215,7 @@ def at_menu(state):
 
 def suspend(probe):
     """Use the mod's normal two-player vote. Closing a live adventure is a disconnect."""
+    scenes = probe.report["exit_scenes"] = {side: [] for side in duo.SIDES}
     for side in duo.SIDES:
         probe.dispatch(side, "session suspend", selection=dict(run=f"{int(probe.connected_run):016x}"))
         row = probe.report["operations"][-1]
@@ -225,6 +226,8 @@ def suspend(probe):
     until = time.monotonic() + 15
     while time.monotonic() < until:
         states = {side: probe.read(side)["state"] for side in duo.SIDES}
+        for side, state in states.items():
+            lab.startup(scenes[side], state)
         menu = {side for side, s in states.items() if at_menu(s)}
         for side in menu - seen:
             probe.mark(side + "_native_menu")

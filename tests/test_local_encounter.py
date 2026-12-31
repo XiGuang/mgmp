@@ -38,13 +38,19 @@ class LocalEncounter(unittest.TestCase):
         return ('version: '+lab.BUILD+'\n'+'\n'.join(lines)+'\n').encode('ascii')
 
     def test_local_batch_without_station_version(self):
+        self.exercise('encounter')
+
+    def test_suspend_on_first_stable_map(self):
+        self.exercise('map')
+
+    def exercise(self, goal):
         self.h, port = self.server('control-pair-local')
         key = self.env['MGMP_FIXTURE_KEY']
         self.env['MGMP_FIXTURE_KEY'] = secrets.token_hex(16)
         self.g, peer_port = self.server('control-pair-local', port)
         self.assertEqual(port, peer_port)
         probe = object.__new__(local_menu.LocalBox)
-        probe.goal = 'encounter'
+        probe.goal = goal
         probe.keys = dict(host=key, guest=self.env['MGMP_FIXTURE_KEY'])
         probe.sequences = {}
         probe.report = dict(mode='fixture', started=lab.utc(), commit='c'*40, checks=[], box_counts={},
@@ -89,11 +95,15 @@ class LocalEncounter(unittest.TestCase):
         with patch.object(paired.Driver, 'enter_battle', enter), patch.object(
                 local_adventure.LocalEndpoint, 'request', request):
             result = local_adventure.run(probe)
-        self.assertTrue(result['returned'])
+        if goal == 'encounter':
+            self.assertTrue(result['returned'])
+            self.assertEqual(probe.report['synchronized_battle_actions'], dict(host=1, guest=1))
+            self.assertEqual(probe.report['confirmed_upgrades'], dict(host=1, guest=1))
+            self.assertTrue(json.loads((probe.root / 'last-agreed.json').read_bytes())['last_agreed'])
+        else:
+            self.assertIn('joint_map_verified', probe.report['checks'])
+            self.assertNotIn('host_native_entry', probe.report['checks'])
         self.assertNotIn('station_serial', probe.report)
-        self.assertEqual(probe.report['synchronized_battle_actions'], dict(host=1, guest=1))
-        self.assertEqual(probe.report['confirmed_upgrades'], dict(host=1, guest=1))
-        self.assertTrue(json.loads((probe.root / 'last-agreed.json').read_bytes())['last_agreed'])
         refused('guest', int(probe.connected_run), 'precondition')
         refused('host', 1 if int(probe.connected_run) != 1 else 2, 'stale_run')
         # The two hidden fixture windows receive real PostMessage calls. Model
@@ -130,10 +140,13 @@ class LocalEncounter(unittest.TestCase):
         for side in duo.SIDES:
             self.assertEqual(probe.report['checks'].count(side+'_pause_key'), 1)
             self.assertEqual(probe.report['checks'].count(side+'_native_menu'), 1)
+            self.assertIn('SaveSelectionScreen', probe.report['exit_scenes'][side][-1])
         for game in peers.values():
             game.stdin.close()
             self.assertEqual(game.wait(6), 0)
         probe.mark('closed')
+        if goal == 'map':
+            return
         for path in logs.values():
             with path.open('a', encoding='ascii') as outlog:
                 outlog.write('000050 0000 RESUME joint suspend ticket=1 gen=2\n'
