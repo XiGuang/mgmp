@@ -16,7 +16,7 @@ def require(ok, reason):
     lab.check(ok, reason, 'FAIL')
 
 
-def terminal(side, state, diagnostic, entry, point):
+def terminal(side, state, diagnostic, entry, point, upgrading=False):
     measured(type(diagnostic) is dict and not diagnostic.get('unavailable'), 'missing_trace')
     trace = diagnostic.get('trace')
     measured(type(trace) is dict and trace.get('source') == 'open', 'missing_trace')
@@ -34,11 +34,13 @@ def terminal(side, state, diagnostic, entry, point):
              and sync.digest(evidence.get('battle_id')), 'unknown_combat_record')
     require((evidence['node'], evidence['type']) == (entry['index'], entry['type'])
             and evidence['battle_id'] == point['battle_id'], 'unexpected_trace_entry')
+    label = 'action_receipt' if upgrading else 'receipt'
     measured('issue' in evidence and evidence['issue'] is None and all(evidence.get(key) is True for key in
-             ('control_checked', 'barrier_open', 'returned', 'complete'))
+             ('control_checked', 'barrier_open')) and evidence.get('returned') is (not upgrading)
+             and evidence.get('complete') is (not upgrading)
              and evidence.get('pending') is False and evidence['turns'] == evidence['agreed']
-             and evidence['turns'] > 0 and sync.digest(evidence.get('receipt'), 32),
-             'unconfirmed_return_checkpoint')
+             and evidence['turns'] > 0 and sync.digest(evidence.get(label), 32),
+             'unconfirmed_level_checkpoint' if upgrading else 'unconfirmed_return_checkpoint')
 
     measured(type(state) is dict and sync.digest(state.get('battle_id'))
              and sync.number(state.get('turn')) and sync.number(state.get('count'), 254)
@@ -59,7 +61,7 @@ def terminal(side, state, diagnostic, entry, point):
     return evidence, counters, player
 
 
-def verify(before, entry, states, diagnostics, expected=None):
+def verify(before, entry, states, diagnostics, expected=None, *, upgrading=False):
     """Both final counters are session-wide. Only trace counts are for this encounter."""
     fault = sync.first_fault(dict(diagnostics=diagnostics))
     require(not fault, fault)
@@ -67,12 +69,15 @@ def verify(before, entry, states, diagnostics, expected=None):
     lab.check(point['status'] == 'PASS', point['reason'], point['status'])
     measured('player_base' in point, 'missing_player_base')
     sides = sync.SIDES
-    rows = [terminal(s, states.get(s), diagnostics.get(s), entry, point) for s in sides]
+    rows = [terminal(s, states.get(s), diagnostics.get(s), entry, point, upgrading) for s in sides]
     (h, a, player), (g, b, other) = rows
     require(h['generation'] == g['generation'], 'return_generation_mismatch')
     require(h['turns'] == g['turns'], 'return_turn_count')
     require(h['sent'] == g['received'] and g['sent'] == h['received'], 'trace_action_mismatch')
-    require(h['receipt'] == g['receipt'], 'combat_receipt_mismatch')
+    if upgrading:
+        require(h['action_receipt'] == g['action_receipt'], 'action_trace_mismatch')
+    else:
+        require(h['receipt'] == g['receipt'], 'combat_receipt_mismatch')
     require(a['applied'] == b['applied'] == a['sent'] + b['sent'], 'final_application_mismatch')
     require(player == other and all(states['host'][k] == states['guest'][k]
             for k in ('turn', 'count', 'native_applies', 'last_apply')), 'final_receipt_mismatch')
@@ -108,6 +113,11 @@ def verify(before, entry, states, diagnostics, expected=None):
                 measured(sync.slot_known(prior, expected['skill']), 'unconfirmed_ability_slot')
         if h['native_applies'] == point['native_applies']+1:
             require(sync.native_matches(states['host']['last_apply'], want), 'unexpected_native_application')
+    if upgrading:
+        measured(expected is not None, 'unbound_level_action')
+        return dict(scope='before_upgrade', battle_id=point['battle_id'], turn=h['turns']-1,
+                    last_player=player, applied=a['applied'], host_actions=h['sent'], guest_actions=g['sent'],
+                    generation=h['generation'], action_receipt=h['action_receipt'], returned=False)
     both = bool(h['sent'] and g['sent'])
     return dict(scope='battle_return', status='PASS' if both else 'INCONCLUSIVE',
                 reason='common_map_return' if both else 'direction_not_exercised',

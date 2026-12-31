@@ -907,6 +907,43 @@ class ReturnChecks(unittest.TestCase):
         d.endpoint.request.side_effect = request
         self.marker = d.sync_check()['action_point']
 
+    def test_upgrade_trace_is_an_independent_gate_and_never_authorizes_return(self):
+        states = {s: self.dest[s]['map']['previous'] for s in sync.SIDES}
+        before = self.driver.last_agreed['readings'][-1]
+        for d in self.diagnostics.values():
+            c = d['trace']['combat']
+            c.update(returned=False, complete=False, action_receipt='b'*32)
+            del c['receipt']
+
+        def check(upgrading=True, expected=self.expected):
+            return battle_return.verify(before, self.driver.entry, states, self.diagnostics, expected,
+                                        upgrading=upgrading)
+
+        proof = check()
+        self.assertEqual((proof['scope'], proof['turn'], proof['returned']), ('before_upgrade', 7, False))
+        self.assertNotIn('status', proof)
+        with self.assertRaisesRegex(lab.Stop, 'unconfirmed_return_checkpoint'):
+            check(False)
+        with self.assertRaisesRegex(lab.Stop, 'unbound_level_action'):
+            check(expected=None)
+        guest = self.diagnostics['guest']['trace']['combat']
+        for key, value, why in [
+                ('returned', True, 'unconfirmed_level_checkpoint'),
+                ('complete', True, 'unconfirmed_level_checkpoint'),
+                ('action_receipt', None, 'unconfirmed_level_checkpoint'),
+                ('agreed', 7, 'unconfirmed_level_checkpoint'),
+                ('pending', True, 'unconfirmed_level_checkpoint'),
+                ('sent', 0, 'trace_action_mismatch'),
+                ('action_receipt', 'e'*32, 'action_trace_mismatch')]:
+            old = guest[key]
+            guest[key] = value
+            with self.assertRaisesRegex(lab.Stop, why):
+                check()
+            guest[key] = old
+        states['guest']['last_player']['request'] += 1
+        with self.assertRaisesRegex(lab.Stop, 'unexpected_player_request'):
+            check()
+
     def test_checked_return_is_read_only_and_consumes_last_marker(self):
         d = self.driver
         with self.assertRaisesRegex(lab.Stop, 'stable_battle_point_required'):

@@ -363,10 +363,14 @@ Json Station::diagnostics() const {
         auto& t=d["trace"]=trace_->json();
         const auto& window=trace_->window();
         auto& combat=t["combat"]=window.json();
-        if (window.complete() && !trace_->failed() && t["source"]=="open" && t["backlog"]==false &&
+        if (window.action_words() && !trace_->failed() && t["source"]=="open" && t["backlog"]==false &&
             t["partial"]==false && t["oversized"]==0) {
             const auto& data=window.material();
-            combat["receipt"]=label_bytes(group_,data.data(),ULONG(data.size()*sizeof(uint64_t)));
+            if (window.complete() || (latest_.contains("previous") && latest_.at("scene")=="LevelUp" &&
+                latest_.at("previous").at("battle_id")==combat.at("battle_id")))
+                combat["action_receipt"]=label_bytes(group_,data.data(),ULONG(window.action_words()*sizeof(uint64_t)));
+            if (window.complete())
+                combat["receipt"]=label_bytes(group_,data.data(),ULONG(data.size()*sizeof(uint64_t)));
         }
     }
     d["latest"]=latest_;

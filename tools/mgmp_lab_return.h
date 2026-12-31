@@ -42,6 +42,7 @@ class BattleWindow {
     };
     std::vector<uint64_t> material_;
     std::vector<uint8_t> agreements_;
+    size_t before_return_=0;
     uint64_t gen_=0,point_=0,battle_=0,high_=0;
     uint32_t node_=0,type_=0,sent_=0,received_=0,matched_=0,applies_=0;
     bool armed_=false,host_=false,entered_=false,returned_=false,split_=false,barrier_=false;
@@ -74,6 +75,7 @@ class BattleWindow {
             if (!entered_ || !battle_ || gen!=gen_+1 || id==point_ || pending_)
                 return reject("unbound_return");
             returned_=true;
+            before_return_=material_.size();
             add({2,gen,id});
         }
     }
@@ -193,10 +195,14 @@ public:
             }
         }
     }
-    bool complete() const {
-        return gen_ && entered_ && battle_ && split_ && barrier_ && !issue_ && returned_ &&
-               !pending_ && matched_ && matched_==agreements_.size();
+    // The paired upgrade gate needs the action trace BEFORE a return
+    // checkpoint can exist. Never repurpose complete() for this earlier point.
+    size_t action_words() const {
+        if (!gen_ || !entered_ || !battle_ || !split_ || !barrier_ || issue_ ||
+            pending_ || !matched_ || matched_!=agreements_.size()) return 0;
+        return returned_?before_return_:material_.size();
     }
+    bool complete() const {return returned_ && action_words()!=0;}
     lab_digest::Json json() const {
         if (!gen_) return nullptr;
         return {{"generation",gen_},{"node",node_},{"type",type_},{"host",host_},

@@ -561,6 +561,7 @@ class Return(PairFixture):
         self.drive(self.h, 'scene path-paired')
         self.drive(self.g, 'scene path-disabled')
         endpoint = driver.endpoint.request
+        snapshots = []
 
         def request(side, packet):
             result = endpoint(side, packet)
@@ -571,9 +572,21 @@ class Return(PairFixture):
                 self.drive(self.g if side == 'host' else self.h, 'scene receive-end')
                 if side == 'guest':
                     for role, game in zip(paired.SIDES, (self.h, self.g), strict=True):
+                        self.drive(game, 'scene return-level')
+                        with logs[role].open('ab') as out:
+                            out.write(b''.join(self.history(role == 'host').splitlines(keepends=True)[:-1]))
+                    # The two stations may now certify the same combat log.
+                    # Neither station has observed the return checkpoint yet.
+                    reports = driver.diagnostics()
+                    states = {k: v['latest']['previous'] for k, v in reports.items()}
+                    for report in reports.values():
+                        self.assertNotIn('receipt', report['trace']['combat'])
+                    snapshots.append(paired.battle_return.verify(driver.last_agreed['readings'][-1],
+                        driver.entry, states, reports, dict(kind='endturn'), upgrading=True))
+                    for role, game in zip(paired.SIDES, (self.h, self.g), strict=True):
                         self.drive(game, 'scene return-map')
                         with logs[role].open('ab') as out:
-                            out.write(self.history(role == 'host'))
+                            out.write(self.history(role == 'host').splitlines(keepends=True)[-1])
             return result
 
         driver.endpoint.request = request
@@ -583,6 +596,13 @@ class Return(PairFixture):
         self.assertEqual((proof['status'], proof['reason']), ('PASS', 'common_map_return'))
         self.assertEqual((proof['host_actions'], proof['guest_actions'], proof['compared_turns']), (1, 1, 3))
         self.assertEqual((proof['last_player']['owner'], proof['turn']), ('guest', 2))
+        self.assertEqual(len(snapshots), 1)
+        self.assertFalse(snapshots[0]['returned'])
+        self.assertEqual(snapshots[0]['last_player'], proof['last_player'])
+        for role in paired.SIDES:
+            combat = driver.last_return_evidence['diagnostics'][role]['trace']['combat']
+            self.assertEqual(combat['action_receipt'], snapshots[0]['action_receipt'])
+            self.assertNotEqual(combat['receipt'], combat['action_receipt'])
         self.assertEqual([e['side'] for e in driver.events if e.get('synchronized')], ['host', 'guest'])
         self.assertIsNone(driver.entry)
         self.assertTrue(driver.events[-1]['returned'])
