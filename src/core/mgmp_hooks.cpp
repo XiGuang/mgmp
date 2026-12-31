@@ -1019,7 +1019,7 @@ void __fastcall h_SaveSlotClick(void* ss, int slot, unsigned char play_sound) {
 void __fastcall h_SaveSelUpdate(void* self) {
     if (config().ui) menu::observe_selection(false);
     o_SaveSelUpdate(self);
-#ifdef MGMP_LOCAL_MENU_PROBE
+#if defined(MGMP_LOCAL_MENU_PROBE) && !defined(MGMP_LOCAL_HOME_PROBE)
     return; // Never auto-select a slot in the local menu experiment.
 #endif
 
@@ -1028,6 +1028,10 @@ void __fastcall h_SaveSelUpdate(void* self) {
     // same point in the frame rather than a reentrant call into a half-updated
     // screen.
     if (!o_SaveSlotClick) return;
+#ifdef MGMP_LOCAL_HOME_PROBE
+    if (!session_ready() || !session_native_box() || !hooks_is_live(T_MewDirectorInit) ||
+        !hooks_is_live(T_SaveSlotClick) || !config().test_copy) return;
+#endif
     int slot = savefile_autoselect(self);
     if (slot >= 0) {
         expedition::native_slot_opened();
@@ -1248,7 +1252,11 @@ bool hooks_verify_module(uintptr_t base, char* err, size_t err_size) {
         _snprintf_s(err, err_size, _TRUNCATE, "expected legacy local menu probe configuration");
         return false;
     }
+#ifdef MGMP_LOCAL_HOME_PROBE
+    log_raw("LOCAL HOME PROBE: isolated mirror only");
+#else
     log_raw("LOCAL MENU PROBE: campaign selection disabled");
+#endif
 #endif
 
     // A DIFFERENT BUILD IS NO LONGER A REASON TO REFUSE.

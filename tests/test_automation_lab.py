@@ -1,5 +1,6 @@
 """Offline lab guards. No loader, desktop or user profile required."""
 import json
+import sqlite3
 from pathlib import Path
 import sys
 import tempfile
@@ -155,6 +156,51 @@ class LocalMenuTests(unittest.TestCase):
         self.run_script.return_value = lab.subprocess.CompletedProcess([], 0, b"PAIR_OK", b"")
         with patch.object(local_menu, "GAME_SHA", lab.sha(self.game).hex()):
             self.assertEqual(self.probe.execute()["reason"], "shared_or_missing_profile_file")
+
+    def test_home_probe_stages_only_distinct_idle_backups(self):
+        probe = local_menu.LocalHome(self.game, self.root)
+        probe.accounts = {"host": self.root / "host", "guest": self.root / "guest"}
+        probe.before = {}
+        for name, away in (("host", 0), ("away", 1), ("one", 0), ("two", 0)):
+            path = self.root / name / "saves/campaign01.sav"
+            backup = probe.root / "campaign-backup" / name / path.name
+            backup.parent.mkdir(parents=True)
+            db = sqlite3.connect(backup)
+            with db:
+                db.execute("CREATE TABLE properties(key,data)")
+                db.execute("INSERT INTO properties VALUES ('on_adventure',?)", (away,))
+                db.execute("CREATE TABLE files(key,data)")
+                db.execute("INSERT INTO files VALUES ('house_state',?)", (name,))
+            db.close()
+            probe.before[path] = lab.sha(backup)
+            if name == "one":
+                with self.assertRaisesRegex(lab.Stop, "need_two_distinct_homes"):
+                    probe.stage_homes()
+        probe.stage_homes()
+        for role, name in (("host", "one"), ("guest", "two")):
+            folder = probe.root / role
+            self.assertFalse((folder / "mgmp-lab").exists())
+            slot = folder / "pending" / role / "campaign01.sav"
+            self.assertEqual(lab.sha(slot), probe.before[self.root / name / "saves/campaign01.sav"])
+            self.assertEqual(slot.stat().st_nlink, 1)
+
+    def test_home_requires_live_mirror_and_matching_actors(self):
+        probe = local_menu.LocalHome(self.game, self.root)
+        probe.connected_run = "456"
+        probe.report["homes"] = {}
+        state = dict(connected=True, role="host", run="456", scene="House", stage="home",
+                     scene_controllable=True, switching=False, tick_ms=13, home_source="session_home",
+                     lab_mirror_live=True, empty_box_verified=True, app_layout=True, save_idle=True)
+        data = {"cats": [{"live_location": "assigned"}]}
+        with patch.object(probe, "read", return_value=dict(state=state, data=data)):
+            self.assertEqual(probe.observe_home("host"), 13)
+            for field in ("lab_mirror_live", "empty_box_verified", "scene_controllable", "app_layout", "save_idle"):
+                with patch.dict(state, {field: False}):
+                    self.assertIsNone(probe.observe_home("host"))
+            with patch.dict(data, cats=[{"live_location": "assigned"}, {"live_location": "unobserved"}]):
+                self.assertIsNone(probe.observe_home("host"))
+            with patch.dict(state, run="789"), self.assertRaisesRegex(lab.Stop, "session_changed"):
+                probe.observe_home("host")
 
     def test_duplicate_account_and_shared_save_rejected(self):
         with self.assertRaisesRegex(lab.Stop, "unexpected_local_profile"):

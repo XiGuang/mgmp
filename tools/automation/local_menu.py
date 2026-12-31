@@ -1,10 +1,11 @@
-"""Check two native game windows. --mod additionally requires a real menu handshake."""
+"""Check two native game windows, a mod handshake or two isolated lab homes."""
 import argparse
 import json
 import os
 from pathlib import Path
 import shutil
 import socket
+import sqlite3
 import time
 
 if __package__:
@@ -102,6 +103,8 @@ class NativePair(LocalPair):
 
 
 class LocalMenu(LocalPair):
+    marker = b"LOCAL MENU PROBE:"
+
     def peer_port(self):
         """Verify both endpoints in one TCP table snapshot, without logging other sockets."""
         shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
@@ -153,7 +156,10 @@ class LocalMenu(LocalPair):
         lab.check(self.peer_port() == port, "loopback_connection_changed", "FAIL")
         lab.check(lab.processes_match(lab.processes(), self.clients), "unexpected_process")
         self.mark("stable_menu_session")
-        self.verify_disconnect(ticks["host"])
+        self.finish_session(ticks["host"], port)
+
+    def finish_session(self, last_tick, peer_port):
+        self.verify_disconnect(last_tick)
 
     def verify_disconnect(self, last_tick):
         # Request the same window close as cleanup, but keep the host under observation.
@@ -178,7 +184,7 @@ class LocalMenu(LocalPair):
         cache = (self.bin.parent / "CMakeCache.txt").read_text(encoding="utf-8").splitlines()
         lab.check({"MGMP_LOCAL_MENU_PROBE:BOOL=ON", "MGMP_LIVE_INSPECT:BOOL=ON",
                    "MGMP_LIVE_CONTROL:BOOL=OFF"}.issubset(cache)
-                  and b"LOCAL MENU PROBE:" in (self.bin / "mgmp.dll").read_bytes(),
+                  and self.marker in (self.bin / "mgmp.dll").read_bytes(),
                   "requires_local_menu_build")
         self.prepare_profiles()
         with socket.socket() as sock:
@@ -206,16 +212,127 @@ class LocalMenu(LocalPair):
             self.mark("loopback_only_listener")
 
 
+class LocalHome(LocalMenu):
+    marker = b"LOCAL HOME PROBE:"
+    run_prefix = "local-home-"
+
+    def __init__(self, game, build):
+        super().__init__(game, build)
+        self.report.update(scenario="local-home", uncovered=["adventure", "battle", "settlement"])
+        self.fixtures = {}
+
+    def stage_homes(self):
+        # Only copies of uniquely identified, backed-up homes. Neither private
+        # profile has to abandon an existing adventure or start a new one.
+        homes = {}
+        for path, digest in self.before.items():
+            if path.parent.parent in self.accounts.values():
+                continue
+            backup = self.root / "campaign-backup" / path.parent.parent.name / path.name
+            lab.check(lab.sha(local_profiles.private(backup)) == digest, "backup_changed")
+            try:
+                db = sqlite3.connect(backup.as_uri() + "?mode=ro&immutable=1", uri=True)
+                try:
+                    if db.execute("SELECT data FROM properties WHERE key='on_adventure'").fetchone() != (0,):
+                        continue
+                    if not db.execute("SELECT 1 FROM files WHERE key='house_state'").fetchone():
+                        continue
+                    lab.check(db.execute("PRAGMA quick_check").fetchall() == [("ok",)], "invalid_home")
+                finally:
+                    db.close()
+            except sqlite3.Error:
+                raise lab.Stop("invalid_home")
+            homes[backup] = digest
+        lab.check(len(homes) == 2 and len(set(homes.values())) == 2, "need_two_distinct_homes")
+        for role, source in zip(("host", "guest"), sorted(homes)):
+            account = self.accounts[role]
+            pending = self.root / role / "pending" / account.name / "campaign01.sav"
+            pending.parent.mkdir(parents=True)
+            shutil.copyfile(source, pending)
+            lab.check(lab.sha(local_profiles.private(pending)) == homes[source], "home_copy_mismatch")
+            self.fixtures[role] = homes[source]
+        self.mark("distinct_home_copies")
+
+    def prepare(self):
+        super().prepare()
+        self.stage_homes()
+
+    def verify_fixtures(self):
+        for role, digest in self.fixtures.items():
+            folder = self.root / role
+            base = folder / ("mgmp-lab" if (folder / "mgmp-lab").exists() else "pending")
+            slot = base / self.accounts[role].name / "campaign01.sav"
+            lab.check(lab.sha(local_profiles.private(slot)) == digest, "home_copy_changed", "FAIL")
+
+    def verify_campaigns(self):
+        super().verify_campaigns()
+        if self.fixtures:
+            self.verify_fixtures()
+            self.mark("fixture_bytes_unchanged")
+
+    def observe_home(self, role):
+        snapshot = self.read(role)
+        state = snapshot["state"]
+        lab.check(state["connected"] is True and state["role"] == role
+                  and state.get("run") == self.connected_run, role + "_session_changed", "FAIL")
+        cats = snapshot.get("data", {}).get("cats", [])
+        matched = sum(c.get("live_location") in ("assigned", "unassigned") for c in cats)
+        evidence = dict(scene=state["scene"], stage=state["stage"], mirror=state.get("lab_mirror_live"),
+                        app_layout=state.get("app_layout"), save_idle=state.get("save_idle"),
+                        eligible=len(cats), matched=matched, empty_box=state.get("empty_box_verified"))
+        self.report["homes"][role] = evidence
+        if (state["scene"] == "House" and state["scene_controllable"] is True
+                and state["switching"] is False and state["stage"] == "home"
+                and state.get("home_source") == "session_home" and evidence["mirror"] is True
+                and evidence["app_layout"] is True and evidence["save_idle"] is True
+                and not state.get("cats_truncated") and matched == len(cats) > 0
+                and evidence["empty_box"] is True):
+            return state["tick_ms"]
+        return None
+
+    def finish_session(self, last_tick, peer_port):
+        lab.check(lab.campaign_files() == self.before, "campaign_changed", "FAIL")
+        self.verify_fixtures()
+        for role in self.fixtures:
+            folder = self.root / role
+            (folder / "pending").rename(folder / "mgmp-lab")
+        self.report["homes"] = {}
+        ticks = {"host": last_tick}
+        until = time.monotonic() + 60
+        consecutive = 0
+        while time.monotonic() < until:
+            current = {role: self.observe_home(role) for role in ("host", "guest")}
+            if all(t is not None for t in current.values()):
+                lab.check(all(t > ticks.get(r, -1) for r, t in current.items()), "home_stalled", "FAIL")
+                ticks = current
+                consecutive += 1
+                if consecutive == 3:
+                    lab.check(self.peer_port() == peer_port, "loopback_connection_changed", "FAIL")
+                    lab.check(lab.processes_match(lab.processes(), self.clients), "unexpected_process")
+                    self.report["home_samples"] = consecutive
+                    self.mark("both_live_homes")
+                    return
+            else:
+                consecutive = 0
+            time.sleep(.5)
+        raise lab.Stop("home_unconfirmed", "INCONCLUSIVE")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game", type=Path, help="Path to the game directory or executable")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--mod", action="store_true", help="Use the separate local menu probe build")
+    mode.add_argument("--home", action="store_true", help="Open two distinct backed-up homes in lab mirrors")
     mode.add_argument("--interactive", action="store_true", help="Wait for both native test games to exit")
-    parser.add_argument("--build", type=Path, default=lab.ROOT / "build_local_menu")
+    parser.add_argument("--build", type=Path)
     args = parser.parse_args()
     game = args.game / "Mewgenics.exe" if args.game.is_dir() else args.game
-    probe = LocalMenu(game, args.build) if args.mod else NativePair(game, args.build, args.interactive)
+    build = args.build or lab.ROOT / ("build_local_home" if args.home else "build_local_menu")
+    if args.home:
+        probe = LocalHome(game, build)
+    else:
+        probe = LocalMenu(game, build) if args.mod else NativePair(game, build, args.interactive)
     result = probe.execute()
     print(json.dumps(result))
     return 0 if result["status"] == "PASS" else 1

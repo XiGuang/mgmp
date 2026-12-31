@@ -294,6 +294,16 @@ add_executable(test_resolve_live test_resolve_live.cpp ${CMAKE_SOURCE_DIR}/src/c
 target_include_directories(test_resolve_live PRIVATE ${CMAKE_SOURCE_DIR}/src/core)
 add_test(NAME test_resolve_live COMMAND test_resolve_live)
 
+if(MGMP_LOCAL_MENU_PROBE)
+    add_executable(test_resolve_legacy test_resolve_legacy.cpp
+        ${CMAKE_SOURCE_DIR}/src/core/mgmp_sigscan.cpp
+        ${CMAKE_SOURCE_DIR}/src/core/mgmp_resolve.cpp)
+    target_include_directories(test_resolve_legacy PRIVATE ${CMAKE_SOURCE_DIR}/src/core)
+    target_compile_definitions(test_resolve_legacy PRIVATE MGMP_LOCAL_MENU_PROBE)
+    add_test(NAME test_resolve_legacy COMMAND test_resolve_legacy)
+    set_tests_properties(test_resolve_legacy PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 add_executable(test_battleid test_battleid.cpp)
 target_include_directories(test_battleid PRIVATE ${CMAKE_SOURCE_DIR}/src/session)
 add_test(NAME test_battleid COMMAND test_battleid)
