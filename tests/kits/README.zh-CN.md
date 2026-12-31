@@ -1,6 +1,6 @@
 # P57-R1 双机测试工作站
 
-[下载 p57-r1-lab.zip](https://raw.githubusercontent.com/XiGuang/mgmp/test/p57-live-inspect/tests/kits/p57-r1-lab.zip) · [对应源码](https://github.com/XiGuang/mgmp/tree/8f3c8a81a7e40134165130058259742c00ba2706) · [构建与使用说明](../../tools/automation/README.zh-CN.md)
+[下载 p57-r1-lab.zip](https://raw.githubusercontent.com/XiGuang/mgmp/test/p57-live-inspect/tests/kits/p57-r1-lab.zip) · [对应源码](https://github.com/XiGuang/mgmp/tree/3de8c13ad4662a4fd47e915a8480b203e857a15a) · [构建与使用说明](../../tools/automation/README.zh-CN.md)
 
 本包仅供测试分支使用，适用于 Windows x64 和 Steam 25143593。不含游戏、存档或本机配置。两台电脑分别登录拥有游戏的不同账号。首次解压到新目录，已有工作站直接使用原来的 **`mgmp_test.exe`**。每次启动自动检查测试分支的签名更新。先关闭游戏，再检查两端序号、DLL 摘要和 VERIFIED、LAB 标志。
 
@@ -9,10 +9,10 @@
 - **连续测试**。由房主在启动时加 `--interactive --continuous`，两端须另行同意本次连续测试。仅限有人值守的 90 分钟。签名更新或同版重启后自动重新预检并回到主菜单，任一端都可以在工作站窗口结束测试。
 - 若出现 STOP、摘要或核对码不一致，请取消。测试结束后正常关闭游戏，核对本端退出结果。战斗同步以双方逻辑检查点为准。
 
-第 7 版功能包括配对读取战斗角色和技能槽、查看最近动作方向、核对两端新鲜输入点和回传 Steam 握手诊断。
+第 8 版功能包括选择相邻战斗节点、按当前角色归属结束回合、核对双方玩家回执、选中原版技能并观察预览，以及回到共同地图后的对账。选招不提交目标，也不记为战斗行动。
 
 | 文件 | 字节 | SHA-256 |
 | --- | --- | --- |
-| p57-r1-lab.zip | 2469107 | `82c64eda584fbf16c358749734b36721065f9a5781f5b1c1836a308f2364e456` |
+| p57-r1-lab.zip | 2521189 | `661d016e3cd8f209bd40fcaa35d02043a51a8abb19237824d5da8fb75a199356` |
 
-2026-12-30 UTC 构建。解压、逐文件比对、工作站自检及错误配置拒绝通过。配对版离线回归 147/147 通过。真实双机状态见[进度](../../docs/testing/PROGRESS.md)。
+2026-12-31 UTC 构建。解压、逐文件比对、工作站自检及错误配置拒绝通过。配对版离线回归 155/155 通过。真实双机状态见[进度](../../docs/testing/PROGRESS.md)。
