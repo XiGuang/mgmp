@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <cstdio>
 #include <deque>
+#include <optional>
 #include <vector>
 
 #pragma comment(lib, "ws2_32.lib")
@@ -1378,37 +1379,36 @@ bool net_send_refuse_to(uint8_t peer, const char* reason) {
     return sent;
 }
 
-bool net_send_house_baseline(const HouseBaselineMsg& m) {
-    uint32_t cap = 64u + (uint32_t)m.count * 200u;
-    if (cap > kMaxPayload) cap = kMaxPayload;
-    uint8_t* p = (uint8_t*)malloc(cap);
+namespace {
+uint32_t house_pose_capacity(uint16_t count) {
+    const uint32_t capacity = 64u + uint32_t(count) * 200u;
+    return capacity > kMaxPayload ? kMaxPayload : capacity;
+}
+
+// The caller chooses the route. A failed targeted send must never broadcast.
+template<class Message>
+bool send_buffered(const Message& m, uint32_t capacity,
+                   uint32_t (*encode)(uint8_t*, uint32_t, const Message&),
+                   std::optional<uint8_t> peer = std::nullopt) {
+    auto* p = static_cast<uint8_t*>(malloc(capacity));
     if (!p) return false;
-    uint32_t n = enc_house_baseline(p, cap, m);
-    bool ok = n && net_send(p, n);
+    const uint32_t n = encode(p, capacity, m);
+    const bool ok = n && (peer ? net_send_peer(*peer, p, n) : net_send(p, n));
     free(p);
     return ok;
+}
+} // namespace
+
+bool net_send_house_baseline(const HouseBaselineMsg& m) {
+    return send_buffered(m, house_pose_capacity(m.count), enc_house_baseline);
 }
 
 bool net_send_house_baseline_to(uint8_t peer, const HouseBaselineMsg& m) {
-    uint32_t cap = 64u + (uint32_t)m.count * 200u;
-    if (cap > kMaxPayload) cap = kMaxPayload;
-    uint8_t* p = (uint8_t*)malloc(cap);
-    if (!p) return false;
-    uint32_t n = enc_house_baseline(p, cap, m);
-    bool ok = n && net_send_peer(peer, p, n);
-    free(p);
-    return ok;
+    return send_buffered(m, house_pose_capacity(m.count), enc_house_baseline, peer);
 }
 
 bool net_send_house_pose(const HousePoseMsg& m) {
-    uint32_t cap = 64u + (uint32_t)m.count * 200u;
-    if (cap > kMaxPayload) cap = kMaxPayload;
-    uint8_t* p = (uint8_t*)malloc(cap);
-    if (!p) return false;
-    uint32_t n = enc_house_pose(p, cap, m);
-    bool ok = n && net_send(p, n);
-    free(p);
-    return ok;
+    return send_buffered(m, house_pose_capacity(m.count), enc_house_pose);
 }
 
 bool net_send_house_grab_req(const HouseGrabReqMsg& m) {
@@ -1478,28 +1478,23 @@ bool net_send_house_phase_to(uint8_t peer, const HousePhaseMsg& m) {
 }
 
 namespace {
-bool send_house_interstitials_frame(const HouseInterstitialsMsg& m, bool broadcast, uint8_t peer) {
+bool send_house_interstitials_frame(const HouseInterstitialsMsg& m, std::optional<uint8_t> peer) {
     uint32_t need = house_interstitials_frame_size(m);
     if (need > kMaxFrame) {
         log_line("NET", "!! house interstitials payload is %u bytes, over the %u-byte frame cap",
                  m.size, kMaxFrame);
         return false;
     }
-    uint8_t* p = (uint8_t*)malloc(need);
-    if (!p) return false;
-    uint32_t n = enc_house_interstitials(p, need, m);
-    bool ok = n && (broadcast ? net_send(p, n) : net_send_peer(peer, p, n));
-    free(p);
-    return ok;
+    return send_buffered(m, need, enc_house_interstitials, peer);
 }
 } // namespace
 
 bool net_send_house_interstitials(const HouseInterstitialsMsg& m) {
-    return send_house_interstitials_frame(m, true, kNoPeer);
+    return send_house_interstitials_frame(m, std::nullopt);
 }
 
 bool net_send_house_interstitials_to(uint8_t peer, const HouseInterstitialsMsg& m) {
-    return send_house_interstitials_frame(m, false, peer);
+    return send_house_interstitials_frame(m, peer);
 }
 
 bool net_send_house_poop_pop(const HousePoopPopMsg& m) {
@@ -1509,28 +1504,23 @@ bool net_send_house_poop_pop(const HousePoopPopMsg& m) {
 }
 
 namespace {
-bool send_house_furniture_frame(const HouseFurnitureMsg& m, bool broadcast, uint8_t peer) {
+bool send_house_furniture_frame(const HouseFurnitureMsg& m, std::optional<uint8_t> peer) {
     uint32_t need = house_furniture_frame_size(m);
     if (need > kMaxFrame) {
         log_line("NET", "!! house furniture payload is %u bytes, over the %u-byte frame cap",
                  m.size, kMaxFrame);
         return false;
     }
-    uint8_t* p = (uint8_t*)malloc(need);
-    if (!p) return false;
-    uint32_t n = enc_house_furniture(p, need, m);
-    bool ok = n && (broadcast ? net_send(p, n) : net_send_peer(peer, p, n));
-    free(p);
-    return ok;
+    return send_buffered(m, need, enc_house_furniture, peer);
 }
 } // namespace
 
 bool net_send_house_furniture(const HouseFurnitureMsg& m) {
-    return send_house_furniture_frame(m, true, kNoPeer);
+    return send_house_furniture_frame(m, std::nullopt);
 }
 
 bool net_send_house_furniture_to(uint8_t peer, const HouseFurnitureMsg& m) {
-    return send_house_furniture_frame(m, false, peer);
+    return send_house_furniture_frame(m, peer);
 }
 
 bool net_send_screen_ping(const ScreenPingMsg& m) {
@@ -1572,31 +1562,26 @@ bool net_send_house_pipe_to(uint8_t peer, const HousePipeMsg& m) {
 namespace {
 // Shared by the broadcast and the point-to-point form so the frame cap check
 // and the malloc live in exactly one place.
-bool send_savefile_frame(const SaveFileMsg& m, bool broadcast, uint8_t peer) {
+bool send_savefile_frame(const SaveFileMsg& m, std::optional<uint8_t> peer) {
     uint32_t need = savefile_frame_size(m);
     if (need > kMaxFrame) {
         log_line("NET", "!! save file is %u bytes, over the %u-byte frame cap",
                  m.size, kMaxFrame);
         return false;
     }
-    uint8_t* p = (uint8_t*)malloc(need);
-    if (!p) return false;
-    uint32_t n = enc_savefile(p, need, m);
-    bool ok = n && (broadcast ? net_send(p, n) : net_send_peer(peer, p, n));
-    free(p);
-    return ok;
+    return send_buffered(m, need, enc_savefile, peer);
 }
 } // namespace
 
 bool net_send_savefile(const SaveFileMsg& m) {
-    return send_savefile_frame(m, true, kNoPeer);
+    return send_savefile_frame(m, std::nullopt);
 }
 
 // To one peer. A player who joins after the host has already published needs
 // the save, but the peers already in the run must NOT be sent it again -- on a
 // client that arrives as a fresh redirect-and-load of the whole run.
 bool net_send_savefile_to(uint8_t peer, const SaveFileMsg& m) {
-    return send_savefile_frame(m, false, peer);
+    return send_savefile_frame(m, peer);
 }
 
 bool net_send_catdata(const CatDataMsg& m, uint8_t peer) {
@@ -1606,12 +1591,7 @@ bool net_send_catdata(const CatDataMsg& m, uint8_t peer) {
                  m.size, kMaxFrame);
         return false;
     }
-    uint8_t* p = (uint8_t*)malloc(need);
-    if (!p) return false;
-    uint32_t n = enc_catdata(p, need, m);
-    bool ok = n && (peer == kNoPeer ? net_send(p, n) : net_send_peer(peer, p, n));
-    free(p);
-    return ok;
+    return send_buffered(m, need, enc_catdata, peer == kNoPeer ? std::nullopt : std::optional{peer});
 }
 
 bool net_send_runhist(const RunHistMsg& m) {
@@ -1621,12 +1601,7 @@ bool net_send_runhist(const RunHistMsg& m) {
                         "frame cap", m.size, kMaxFrame);
         return false;
     }
-    uint8_t* p = (uint8_t*)malloc(need);
-    if (!p) return false;
-    uint32_t n = enc_runhist(p, need, m);
-    bool ok = n && net_send(p, n);
-    free(p);
-    return ok;
+    return send_buffered(m, need, enc_runhist);
 }
 
 bool net_send_statedump(const StateDumpMsg& m) {
@@ -1636,12 +1611,7 @@ bool net_send_statedump(const StateDumpMsg& m) {
                  need, kMaxFrame);
         return false;
     }
-    uint8_t* p = (uint8_t*)malloc(need);
-    if (!p) return false;
-    uint32_t n = enc_statedump(p, need, m);
-    bool ok = n && net_send(p, n);
-    free(p);
-    return ok;
+    return send_buffered(m, need, enc_statedump);
 }
 
 bool net_send_inventory(const InventoryMsg& m) {
@@ -1651,12 +1621,7 @@ bool net_send_inventory(const InventoryMsg& m) {
                         "frame cap", need, kMaxFrame);
         return false;
     }
-    uint8_t* p = (uint8_t*)malloc(need);
-    if (!p) return false;
-    uint32_t n = enc_inventory(p, need, m);
-    bool ok = n && net_send(p, n);
-    free(p);
-    return ok;
+    return send_buffered(m, need, enc_inventory);
 }
 
 void net_msg_release(NetMsg& m) {
