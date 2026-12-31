@@ -1,18 +1,18 @@
 # P57-R1 双机测试工作站
 
-[下载 p57-r1-lab.zip](https://raw.githubusercontent.com/XiGuang/mgmp/test/p57-live-inspect/tests/kits/p57-r1-lab.zip) · [对应源码](https://github.com/XiGuang/mgmp/tree/b55b4901b734b2a9284d8d84fd93e399f16af1ec) · [构建与使用说明](../../tools/automation/README.zh-CN.md)
+[下载 p57-r1-lab.zip](https://raw.githubusercontent.com/XiGuang/mgmp/test/p57-live-inspect/tests/kits/p57-r1-lab.zip) · [对应源码](https://github.com/XiGuang/mgmp/tree/4da744667118b7ca3ea6142a3484e2440a6aa4b2) · [构建与使用说明](../../tools/automation/README.zh-CN.md)
 
 本包仅供测试分支使用，适用于 Windows x64 和 Steam 25143593。不含游戏、存档或本机配置。两台电脑分别登录拥有游戏的不同账号。首次解压到新目录，已有工作站直接使用原来的 **`mgmp_test.exe`**。每次启动自动检查测试分支的签名更新。先关闭游戏，再检查两端序号、DLL 摘要和 VERIFIED、LAB 标志。
 
 - **默认只读**。对配对提示选“否”。确认启动后等待主菜单复核，再进入 1 号测试副本。
 - **本次配对**。仅与可信测试同伴使用。开发机用 [paired.py](../../tools/automation/paired.py) 启动房主。客机使用原启动器，明确选择接受当次配对。两端核对码一致后确认启动。保持游戏运行，由房主发送固定游戏命令和查询脱敏事件。没有局域网或公网控制端口。请勿转发邀请、原始日志或存档。
-- **连续测试**。由房主在启动时加 `--interactive --continuous`，两端须另行同意本次连续测试。仅限有人值守的 90 分钟。签名更新或同版重启后自动重新预检并回到主菜单，任一端都可以在工作站窗口结束测试。
+- **连续测试**。房主使用 `--interactive --continuous` 分段测试，或用 `--goal encounter --continuous` 自动执行首战并在结束后关闭两端隔离实例，两端须另行同意本次连续测试。仅限有人值守的 90 分钟。签名更新或同版重启后自动重新预检并回到主菜单，任一端都可以在工作站窗口结束测试。
 - 若出现 STOP、摘要或核对码不一致，请取消。测试结束后正常关闭游戏，核对本端退出结果。战斗同步以双方逻辑检查点为准。
 
-第 10 版功能增加原版候选目标观察、单次目标确认、控制器分类及双方玩家行动回执，配合开发机执行器开展有限步数的战斗测试。
+第 11 版功能增加原版升级选项观察、所属端单次选择及双方回执。工作站按原版入场序号核验地图节点，配合开发机自动复查首战、升级和共同回图。
 
 | 文件 | 字节 | SHA-256 |
 | --- | --- | --- |
-| p57-r1-lab.zip | 2533097 | `1cfde44a6207b58476dbdc6412fe68d8697fa0359df6cb7e487cf7c364d883cc` |
+| p57-r1-lab.zip | 2548027 | `b7b2e7278b4ededa0dfff0c15fddbd90cfcfb9ecc1755c92894f98688886ba50` |
 
-2026-12-31 UTC 构建。解压、逐文件比对、工作站自检及错误配置拒绝通过。配对版离线回归 156/156 通过。真实双机状态见[进度](../../docs/testing/PROGRESS.md)。
+2026-12-31 UTC 构建。解压、逐文件比对、工作站自检及错误配置拒绝通过。配对版离线回归 159/159 通过。真实双机状态见[进度](../../docs/testing/PROGRESS.md)。
