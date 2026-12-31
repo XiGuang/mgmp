@@ -67,7 +67,7 @@ python -B tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --box
 python -B tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --adventure map
 ```
 
-两端复用现有准备、路线、选职及出发流程。客机先启动，房主看到客机真实装备后再出发。查看同一输出目录中的 `commands`、`checks` 和 `joint_map`。两端必须在不同帧两次确认同一张可操作地图和四猫归属。仅有第一章时记录 `direct_chapter`，未覆盖路线投票。该目标不选择战斗节点。
+两端复用现有准备、路线、选职及出发流程。客机先启动，房主看到客机真实装备后再出发。查看同一输出目录中的 `commands`、`checks` 和 `joint_map`。两端必须在不同帧两次确认同一张可操作地图和四猫归属。仅有第一章时记录 `direct_chapter`，未覆盖路线投票。该目标不选择战斗节点，直接在首张共同地图执行下述暂停和退出检查。
 
 **本地双端自主首战**　先构建上述本地控制版和仅用于离线验证的模拟双端。在实机前运行下列两个测试，确认旧版定位点和无工作站版号的完整首战流程。不要将测试可执行文件部署为游戏控制器。
 
@@ -82,6 +82,8 @@ python -B tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --adventure encoun
 本地控制命令 `session suspend` 绑定本轮会话，仅允许房主在稳定地图提出暂停、客机同意当前暂停投票。预检核对隔离配置中的 Esc 暂停绑定。旧版未装载叠加界面，收到 `open_pause` 后，启动器只向当前前台的测试窗口发送一次 Esc 按下和释放，由原版退出流程返回菜单。
 
 **退出时请让其中一端保持前台**。第一端回到菜单后，启动器只请求一次将前台交给本轮另一端，在后续采样中核对焦点和会话后再按键。若其他应用在前台或系统拒绝交接，会停止操作。不会发送全局按键。可在 `checks` 中区分按键投递、各端进入菜单和双方完成退出。
+
+旧版返回标题时会重新播放开场。两种冒险目标都会复用开场跳过逻辑，只有本轮已配置 F7、观察到可操作的标题动画时才会按下。在 `exit_scenes` 和 `exit_intro` 中查看两端的页面变化和按键释放记录。动画页面不计为返回菜单。
 
 返回菜单后正常退出，重算 `policy_audit`，用两份完整日志核验 `verified_encounter`、投票和退出汇总。保留退出失败原因，只有投票回执不能通过。只在本机保留原始报告和 `last-agreed.json`（最后一致的读数及操作链）。可用 `battle_sync.py <report.json> --last-policy` 单独复核策略。此目标验证单场战斗及正常暂停，未覆盖冒险返家结算。
 

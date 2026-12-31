@@ -324,13 +324,18 @@ struct Sim {
         static HWND window=CreateWindowW(L"STATIC",L"Mewgenics!",WS_POPUP,0,0,1,1,
                                          nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
         CHECK(window);
-        static bool held=false;
+        static bool held=false,film=false;
         MSG msg{};
         while (PeekMessageW(&msg,window,WM_KEYDOWN,WM_KEYUP,PM_REMOVE)) {
-            CHECK(continuity::should_open_pause() && !continuity::manual_exit());
-            CHECK(msg.wParam==VK_ESCAPE && held==(msg.message==WM_KEYUP));
+            CHECK(msg.wParam==(film?VK_F7:VK_ESCAPE) && held==(msg.message==WM_KEYUP));
+            if (!film) CHECK(continuity::should_open_pause() && !continuity::manual_exit());
             held=!held;
-            if (!held) enter_menu();
+            if (film && held) enter_menu();
+            if (!film && !held) {
+                // The legacy Quit To Menu callback plays the title film again.
+                film=true;
+                show_scene("PauseMenu",false,false,"Cutscene",false);
+            }
         }
 #endif
         poll_battle_fixture();

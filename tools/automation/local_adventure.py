@@ -215,12 +215,20 @@ def at_menu(state):
 
 def suspend(probe):
     """Use the mod's normal two-player vote. Closing a live adventure is a disconnect."""
-    scenes = probe.report["exit_scenes"] = {side: [] for side in duo.SIDES}
     for side in duo.SIDES:
         probe.dispatch(side, "session suspend", selection=dict(run=f"{int(probe.connected_run):016x}"))
         row = probe.report["operations"][-1]
         lab.check(row["reason"] == ("suspend_proposed" if side == "host" else "suspend_committed")
                   and not row["confirmation_dispatched"], "invalid_suspend_receipt", "FAIL")
+    with ExitStack() as releases:
+        holds = {side: probe.title_hold(side) for side in duo.SIDES}
+        for hold in holds.values():
+            releases.callback(hold.release)
+        wait_menus(probe, holds)
+
+
+def wait_menus(probe, holds):
+    scenes = probe.report["exit_scenes"] = {side: [] for side in duo.SIDES}
     opened, seen = set(), set()
     handoff = False
     until = time.monotonic() + 15
@@ -228,6 +236,8 @@ def suspend(probe):
         states = {side: probe.read(side)["state"] for side in duo.SIDES}
         for side, state in states.items():
             lab.startup(scenes[side], state)
+            if side in opened:
+                holds[side].observe(state)
         menu = {side for side, s in states.items() if at_menu(s)}
         for side in menu - seen:
             probe.mark(side + "_native_menu")

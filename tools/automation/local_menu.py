@@ -532,6 +532,12 @@ class LocalBox(LocalHome):
         self.mark(side + "_pause_key")
         return True
 
+    def title_hold(self, side):
+        # Quit To Menu plays the same intro on the legacy build. The temporary
+        # binding is still installed until both clients have exited.
+        return IntroHold(side, self.report.setdefault("exit_intro", {}).setdefault(side, {}),
+                         self.report["intro"][side]["hold"] in ("waiting", "released"))
+
     def boxes(self):
         views = {side: self.read(side) for side in duo.SIDES}
         duo.verify_session(views, self.connected_run)

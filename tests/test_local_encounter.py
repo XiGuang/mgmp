@@ -54,7 +54,8 @@ class LocalEncounter(unittest.TestCase):
         probe.keys = dict(host=key, guest=self.env['MGMP_FIXTURE_KEY'])
         probe.sequences = {}
         probe.report = dict(mode='fixture', started=lab.utc(), commit='c'*40, checks=[], box_counts={},
-                            player_actions=0, status='NOT_RUN')
+                            player_actions=0, status='NOT_RUN',
+                            intro={s: {'hold': 'released'} for s in duo.SIDES})
         out = tempfile.TemporaryDirectory()
         self.addCleanup(out.cleanup)
         probe.root = Path(out.name)
@@ -140,6 +141,8 @@ class LocalEncounter(unittest.TestCase):
         for side in duo.SIDES:
             self.assertEqual(probe.report['checks'].count(side+'_pause_key'), 1)
             self.assertEqual(probe.report['checks'].count(side+'_native_menu'), 1)
+            self.assertTrue(any('Cutscene' in row for row in probe.report['exit_scenes'][side]))
+            self.assertEqual(probe.report['exit_intro'][side]['hold'], 'released')
             self.assertIn('SaveSelectionScreen', probe.report['exit_scenes'][side][-1])
         for game in peers.values():
             game.stdin.close()
