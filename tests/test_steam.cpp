@@ -509,6 +509,45 @@ void paired_start() {
     CHECK(!session_cb && !session_resets);
 }
 #endif
+
+// One admitted guest. Compare the actual queued payload with each wire encoder.
+static void verify_variable_frames() {
+    uint8_t data[]{3, 7, 11};
+    auto expect = [](const auto& msg, auto encode, bool queued) {
+        const size_t before = frames.size();
+        Bytes expected(512);
+        expected[0] = kHostPeer;
+        const auto n = encode(expected.data()+1, 511, msg);
+        CHECK(queued && n);
+        expected.resize(n+1);
+        net_steam_pump();
+        CHECK(frames.size() == before+1 && frames.back() == expected);
+    };
+    SaveFileMsg save{}; save.size = sizeof(data); save.data = data;
+    HouseInterstitialsMsg scene{2, sizeof(data), data};
+    HouseFurnitureMsg furniture{5, sizeof(data), data};
+    HouseBaselineMsg base{};
+    // A missing recipient must never turn a targeted send into a broadcast.
+    CHECK(!net_send_savefile_to(kNoPeer, save) && !net_send_house_baseline_to(kNoPeer, base));
+    CHECK(!net_send_house_interstitials_to(kNoPeer, scene) && !net_send_house_furniture_to(kNoPeer, furniture));
+    CHECK(!net_send_savefile(SaveFileMsg{}));
+    expect(save, enc_savefile, net_send_savefile_to(1, save));
+    expect(scene, enc_house_interstitials, net_send_house_interstitials(scene));
+    expect(furniture, enc_house_furniture, net_send_house_furniture_to(1, furniture));
+    expect(base, enc_house_baseline, net_send_house_baseline_to(1, base));
+    HousePoseMsg pose{};
+    expect(pose, enc_house_pose, net_send_house_pose(pose));
+    CatDataMsg cat{}; cat.size = sizeof(data); cat.data = data;
+    expect(cat, enc_catdata, net_send_catdata(cat));
+    expect(cat, enc_catdata, net_send_catdata(cat, 1));
+    RunHistMsg history{}; history.size = sizeof(data); history.data = data;
+    expect(history, enc_runhist, net_send_runhist(history));
+    InventoryMsg inv{}; inv.size[0] = sizeof(data); inv.data[0] = data;
+    expect(inv, enc_inventory, net_send_inventory(inv));
+    StateDumpMsg dump{9, 10, 1, sizeof(data), sizeof(data), data};
+    expect(dump, enc_statedump, net_send_statedump(dump));
+}
+
 int main(int argc,char** argv) {
 #ifdef MGMP_LAB_PAIR
     if (argc==2 && !std::strcmp(argv[1],"--paired-start")) {
@@ -590,6 +629,7 @@ int main(int argc,char** argv) {
     std::this_thread::sleep_for(std::chrono::milliseconds(800));
     net_steam_pump();
     CHECK(frames.size()==9);
+    verify_variable_frames();
     stop(true);
     net_shutdown();
     CHECK(closed == 0 && !active() && final_packets==1);
