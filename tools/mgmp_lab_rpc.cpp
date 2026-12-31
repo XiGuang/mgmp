@@ -72,23 +72,30 @@ void exits(Json& point,const Json& m,const Json& nodes) {
         "source_incomplete","bad_outgoing","ambiguous_node","unknown_node"});
     if (status!="observed") {point["direct_status"]=status;return;}
     point["direct_status"]="unobserved";
-    if (!m.contains("direct_combat") || !m["direct_combat"].is_array() ||
-        m["direct_combat"].size()>16) return;
-    auto edges=Json::array();
+    const auto total=count(m,"direct_count");
+    if (total.is_null() || total>16) return;
+    Json edges=Json::object();
     std::set<uint32_t> unique;
-    for (const auto& row:m.at("direct_combat")) {
-        const auto id=count(row,"index"), type=count(row,"type");
-        const auto why=label(row,"reason",{"available","wrong_map","bad_incoming","not_adjacent",
-            "closed_node","unbound_button","wrong_clip","inactive","unsupported_trigger","disabled",
-            "blocked","cooldown"});
-        if (id.is_null() || id>=nodes.size() || id==m["at"] || !unique.insert(id.get<uint32_t>()).second ||
-            type.is_null() || type<5 || type>8 || nodes.at(id.get<uint32_t>()).at("type")!=type ||
-            why=="unknown" || !row.contains("ready") || !row["ready"].is_boolean() ||
-            flag(row,"ready")!=(why=="available")) return;
-        edges.push_back({{"index",id},{"type",type},{"ready",flag(row,"ready")},{"reason",why}});
+    for (bool combat:{true,false}) {
+        const char* field=combat?"direct_combat":"direct_other";
+        if (!m.contains(field) || !m.at(field).is_array() || m.at(field).size()+unique.size()>16) return;
+        auto& group=edges[field]=Json::array();
+        for (const auto& row:m.at(field)) {
+            const auto id=count(row,"index"), type=count(row,"type");
+            const auto why=label(row,"reason",{"available","wrong_map","bad_incoming","not_adjacent",
+                "closed_node","unbound_button","wrong_clip","inactive","unsupported_trigger","disabled",
+                "blocked","cooldown"});
+            if (id.is_null() || id>=nodes.size() || id==m["at"] || !unique.insert(id.get<uint32_t>()).second ||
+                type.is_null() || (type>=5 && type<=8)!=combat || nodes.at(id.get<uint32_t>()).at("type")!=type ||
+                why=="unknown" || !row.contains("ready") || !row["ready"].is_boolean() ||
+                flag(row,"ready")!=(why=="available")) return;
+            group.push_back({{"index",id},{"type",type},{"ready",flag(row,"ready")},{"reason",why}});
+        }
     }
+    if (unique.size()!=total) return;
+    point.update(edges);
+    point["direct_count"]=total;
     point["direct_status"]=status;
-    point["direct_combat"]=std::move(edges);
 }
 bool available(const Json& point,const Call& q) {
     if (point.at("direct_status")=="observed") for (const auto& e:point.at("direct_combat"))

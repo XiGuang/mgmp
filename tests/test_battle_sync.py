@@ -1295,6 +1295,37 @@ class ReturnChecks(unittest.TestCase):
         cmd['preview_evidence']['after']['readings'][0]['guest']['battle']['input']['request'] += 1
         self.assertNotEqual(battle_return.audit(report)['status'], 'PASS')
 
+    def test_return_recomputes_noncombat_exits_without_inferring_legacy_termination(self):
+        report = self.replay_packet()
+        self.assertNotIn('direct_exits', battle_return.audit(report))
+        self.assertEqual(battle_return.audit(dict(report, station_serial=12))['reason'], 'missing_map_edges')
+        packet = report['last_return_evidence']
+        for pair in packet['readings']:
+            for side in sync.SIDES:
+                pair[side]['map'].update(direct_count=1, direct_other=[
+                    dict(index=2, type=12, ready=side == 'host', reason='available' if side == 'host' else 'disabled')])
+        proof = battle_return.confirm(packet)
+        self.assertEqual(proof['direct_exits'], [dict(index=2, type=12, combat=False, host='available',
+                                                    guest='disabled', stable=True)])
+        self.assertEqual(battle_return.audit(report)['reason'], 'return_report_mismatch')
+        report['battle_returns'][-1] = packet['event'] = dict(proof, utc='test')
+        self.assertEqual(battle_return.audit(report)['status'], 'PASS')
+        first, last = packet['readings']
+        last['guest']['map']['direct_other'][0]['index'] = 3
+        self.assertEqual(battle_return.audit(report)['reason'], 'joint_map_edges_mismatch')
+        last['host']['map']['direct_other'][0]['index'] = 3
+        self.assertEqual(battle_return.audit(report)['reason'], 'map_edges_changed')
+        for m in (row['map'] for row in first.values()):
+            m['direct_other'][0]['index'] = 3
+        last['guest']['map']['direct_other'][0]['reason'] = 'bad_incoming'
+        self.assertEqual(battle_return.audit(report)['reason'], 'unconfirmed_adjacency')
+        last['guest']['map']['direct_other'][0]['reason'] = 'cooldown'
+        self.assertFalse(battle_return.confirm(packet)['direct_exits'][0]['stable'])
+        for pair in packet['readings']:
+            for row in pair.values():
+                row['map'].update(direct_count=0, direct_other=[])
+        self.assertEqual(battle_return.confirm(packet)['direct_exits'], [])
+
     def test_recompute_external_terminal_action_without_trusting_success(self):
         report = self.replay_packet()
         proof = battle_return.audit(report)

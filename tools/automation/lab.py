@@ -339,23 +339,39 @@ def ready_preview(p, kind=None):
     return min(choices, key=lambda x: (order.index(x["kind"]), x["index"]))
 
 
+def map_edges(m):
+    """One-step destinations keyed by native type and node index. No pathfinding."""
+    check(m.get("direct_status") == "observed", "unobserved_map_edges", "INCONCLUSIVE")
+    full = "direct_other" in m or "direct_count" in m
+    check(type(m.get("count")) is int and type(m.get("at")) is int
+          and 0 <= m["at"] < m["count"] <= 512, "invalid_map_edges", "FAIL")
+    ids, edges = set(), {}
+    for field in (("direct_combat", "direct_other") if full else ("direct_combat",)):
+        rows = m.get(field)
+        check(type(rows) is list and len(rows)+len(ids) <= 16, "invalid_map_edges", "FAIL")
+        for row in rows:
+            check(type(row) is dict and type(row.get("index")) is int
+                  and 0 <= row["index"] < m["count"] and row["index"] != m["at"] and row["index"] not in ids
+                  and type(row.get("type")) is int and 0 <= row["type"] < 2**32
+                  and (5 <= row["type"] <= 8) == (field == "direct_combat")
+                  and row.get("ready") is (row.get("reason") == "available")
+                  and row.get("reason") in ("available", "wrong_map", "bad_incoming", "not_adjacent",
+                                            "closed_node", "unbound_button", "wrong_clip", "inactive",
+                                            "unsupported_trigger", "disabled", "blocked", "cooldown"),
+                  "invalid_map_edges", "FAIL")
+            ids.add(row["index"])
+            edges[row["type"], row["index"]] = row["reason"]
+    if full:
+        check(type(m.get("direct_count")) is int and len(edges) == m["direct_count"],
+              "invalid_map_edges", "FAIL")
+    return edges
+
+
 def combat_nodes(m):
-    """Direct selectable combat edges only. This never computes a game path."""
+    """Only combat buttons can be selected. Older stations show just that subset."""
     if m.get("direct_status") != "observed":
         return []
-    rows = m.get("direct_combat")
-    check(type(rows) is list and len(rows) <= 16 and type(m.get("count")) is int
-          and type(m.get("at")) is int and 0 <= m["at"] < m["count"] <= 512,
-          "invalid_map_edges", "FAIL")
-    ids = set()
-    for row in rows:
-        check(type(row) is dict and type(row.get("index")) is int
-              and 0 <= row["index"] < m["count"] and row["index"] != m["at"] and row["index"] not in ids
-              and type(row.get("type")) is int and 5 <= row["type"] <= 8
-              and row.get("ready") is (row.get("reason") == "available")
-              and row.get("reason") in (*MAP_EVIDENCE, *BUTTON_EVIDENCE), "invalid_map_edges", "FAIL")
-        ids.add(row["index"])
-    return sorted((r["type"], r["index"]) for r in rows if r["ready"])
+    return sorted(k for k, reason in map_edges(m).items() if 5 <= k[0] <= 8 and reason == "available")
 
 
 class Lab:
@@ -712,8 +728,15 @@ class Lab:
                 if previous and previous[0] == key and previous[1] < m["sample_ms"]:
                     self.report.update(launch_checkpoint="Map", map_nodes=m["count"], start_callbacks=1)
                     self.mark("native_single_map")
+                    if (previous[2].get("direct_status") == m.get("direct_status") == "observed"
+                            and all("direct_count" in point for point in (previous[2], m))):
+                        first, last = map_edges(previous[2]), map_edges(m)
+                        check(first.keys() == last.keys(), "map_edges_changed", "FAIL")
+                        self.report["direct_exits"] = [
+                            dict(type=t, index=i, combat=5 <= t <= 8, reason=last[t, i],
+                                 stable=first[t, i] == last[t, i]) for t, i in sorted(first)]
                     return
-                previous = (key, m["sample_ms"])
+                previous = (key, m["sample_ms"], m)
             else:
                 previous = None
             time.sleep(.1)

@@ -382,6 +382,23 @@ class EntryChecks(unittest.TestCase):
         views['guest']['map']['direct_status'] = 'unobserved'
         self.assertIsNone(paired.direct_target(views))
 
+    def test_other_exits_are_compared_but_can_never_win_a_combat_selection(self):
+        views = self.sample()
+        for side in paired.SIDES:
+            views[side]['map'].update(direct_count=3, direct_other=[
+                dict(index=3, type=2, ready=side == 'host', reason='available' if side == 'host' else 'disabled')])
+        self.assertEqual(paired.direct_target(views), dict(node=2, at=0, type=5))
+        for side in paired.SIDES:
+            views[side]['map'].update(direct_count=1, direct_combat=[])
+        self.assertIsNone(paired.direct_target(views))
+        guest = views['guest']['map']
+        guest['direct_other'][0]['type'] = 12
+        with self.assertRaisesRegex(lab.Stop, 'joint_map_edges_mismatch'):
+            paired.direct_target(views)
+        del guest['direct_count'], guest['direct_other']
+        with self.assertRaisesRegex(lab.Stop, 'mixed_map_evidence'):
+            paired.direct_target(views)
+
     def test_changed_or_invalid_guest_stops_before_dispatch(self):
         for change in (dict(index=False), dict(type=9), dict(reason='closed_node'),
                        dict(reason='bad_incoming'), dict(reason='not_adjacent'), dict(ready=True)):

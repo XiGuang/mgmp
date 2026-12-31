@@ -201,6 +201,11 @@ struct Route {
         marker.put(kMarker_Selected,pointers[1]);
         tick=true;
     }
+    void other(unsigned source) {
+        nodes[2].put(kNode_Map,screen.data);
+        nodes[2].put(kNode_InData,pointers+source);
+        nodes[2].put(kNode_InCount,1u);
+    }
     void bind(const std::string& name) {
         start();
         bound=true;
@@ -209,7 +214,10 @@ struct Route {
         nodes[0].put(kNode_Map,screen.data);
         nodes[0].put(kNode_Complete,uint8_t(name!="path-incomplete"));
         nodes[0].put(kNode_OutData,pointers+1);
-        nodes[0].put(kNode_OutCount,name=="path-overflow"?17u:1u);
+        const bool branch=name=="path-paired" || name=="path-disabled" || name=="path-branch";
+        nodes[0].put(kNode_OutCount,name=="path-overflow"?17u:branch?2u:1u);
+        if (branch) other(0);
+        if (name=="path-observe") nodes[1].put(kNode_Type,12u);
         nodes[1].put(kNode_Map,screen.data);
         nodes[1].put(kNode_InData,pointers+(name=="path-wrong"?2:0));
         nodes[1].put(kNode_InCount,1u);
@@ -411,6 +419,9 @@ bool battle_scene(const std::string& name) {
         route.marker.put(kMarker_Selected,static_cast<void*>(nullptr));
         route.nodes[1].put(kNode_Map,route.screen.data);
         route.nodes[1].put(kNode_Complete,uint8_t(1));
+        route.nodes[1].put(kNode_OutData,route.pointers+2);
+        route.nodes[1].put(kNode_OutCount,1u);
+        route.other(1);
         scene("Map",false,false);
         return true;
     }

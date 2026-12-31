@@ -614,6 +614,8 @@ class Return(ReturnBase):
         guest = driver.end_turn(point['end_point'])
         proof = driver.end_turn(guest['end_point'])
         self.assertEqual((proof['status'], proof['reason']), ('PASS', 'common_map_return'))
+        self.assertEqual(proof['direct_exits'], [dict(index=2, type=12, combat=False, host='unbound_button',
+                                                    guest='unbound_button', stable=True)])
         self.assertEqual((proof['host_actions'], proof['guest_actions'], proof['compared_turns']), (1, 1, 3))
         self.assertEqual((proof['last_player']['owner'], proof['turn']), ('guest', 2))
         self.assertEqual(len(snapshots), 1)
@@ -937,6 +939,8 @@ class Journey(PairFixture):
             m = self.request(side, 153, 'map inspect')['map']
             self.assertEqual(m['direct_status'], 'observed')
             edge, = m['direct_combat']
+            self.assertEqual(m['direct_count'], 2)
+            self.assertEqual(m['direct_other'], [dict(index=2, type=12, ready=False, reason='unbound_button')])
             self.assertIs(edge['ready'], side == 'host')
             params = dict(node=1, at=0, type=5, frame=m['frame'])
             if side == 'host':

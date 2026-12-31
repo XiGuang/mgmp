@@ -120,7 +120,9 @@ python tools/live_check.py pair build/host.json build/guest.json
 
 第 11 版起，诊断快照的地图和 `last_entry_request` 都提供 `entry_sequence`。它是进程内观察到的原版入场请求累计次数，选点前后应恰好增加一次。即使系统时钟的两次读数相同，也可以判断请求顺序。工作站还要核验时间范围、节点、地图和共同战斗输入。该计数仅供本地核对，不能跨进程直接比较。
 
-`state.map.direct_combat` 是可检测的相邻战斗节点子集。只有标记静止、起点已完成、起点到终点与终点回指起点的记录均可核实，才会检查战斗类节点的原版按钮。每项包括 `index`、`type`、`ready` 和受限的 `reason`。必须同时满足 `direct_status=observed` 和该项 `ready=true`。空列表不说明整张地图没有战斗，观察过程不调用游戏寻路。
+地图静止、起点完成且出边可枚举时，`state.map.direct_count` 为直接相邻节点总数，最多 16 个。`direct_combat` 保留战斗类节点（类型 5 至 8），`direct_other` 列出其余类型。只读取原生出边、回指和按钮，不发起寻路。只有 `direct_status=observed` 且 `direct_count=0` 才能说当前没有直连节点。仅有旧版战斗列表时，其他出口未知。
+
+每项包括 `index`、`type`、`ready` 和受限的 `reason`。回指无效、节点关闭、按钮未绑定、禁用或冷却等都有独立原因。`ready` 表示本机按钮状态。其他类型即使显示可用也只能观察，`map select` 仍限定战斗类节点。
 
 ## 独立测试操作
 
@@ -335,7 +337,7 @@ Steam 25143593 在正常地图和战斗中也保留 Tutorial、PauseMenu 等常�
 
 目标必须是当下相邻且可用的战斗节点。游戏线程在对应按钮的原生更新回调中核对场景、地图摘要、当前节点、相邻关系、绑定对象、禁用状态和冷却，仅向原版按钮发起一次点击。没有传送、手工赋值或直接调用进入节点。若同一次出发的同一位置已派发，不因请求编号变化重试。原版进入回调须是新发生的事件并匹配节点和地图，否则失败或超时。`node_entry_observed` 仍需配合后续战斗场景核验。
 
-配对模式下，先用两端 `map inspect` 检查 `map.direct_status`、`map.direct_combat`。仅房主可选点。参数使用刚刚读取的房主 `map.frame`，不能传入自选摘要、路径或种子。工作站取本机的原始观察，复核地图、出发信息和队伍后生成本地命令。尝试后必须重新观察。下例仅展示 `--pair --side host --batch` 的字段。
+配对模式下，先用两端 `map inspect` 检查 `map.direct_status`、`map.direct_count`、`map.direct_combat` 和 `map.direct_other`。仅房主可选点。参数使用刚刚读取的房主 `map.frame`，不能传入自选摘要、路径或种子。工作站取本机的原始观察，复核地图、出发信息和队伍后生成本地命令。尝试后必须重新观察。下例仅展示 `--pair --side host --batch` 的字段。
 
 ```json
 {"id":31,"command":"map select","at":0,"node":1,"type":5,"frame":9}

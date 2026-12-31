@@ -128,14 +128,12 @@ def direct_target(views):
     h, g = (views[s]['map'] for s in SIDES)
     if any(m.get('direct_status') != 'observed' for m in (h, g)):
         return None
-    choices = lab.combat_nodes(h)
-    lab.combat_nodes(g)
-    edges = [{(e['type'], e['index']): e['reason'] for e in m['direct_combat']} for m in (h, g)]
-    check(edges[0].keys() == edges[1].keys(), 'joint_map_edges_mismatch', 'FAIL')
+    edges = battle_return.joint_edges(views)
+    choices = sorted(k for k, (host, _) in edges.items() if 5 <= k[0] <= 8 and host == 'available')
     if not choices:
         return None
     kind, node = choices[0]
-    reason = edges[1][kind, node]
+    reason = edges[kind, node][1]
     check(reason not in ('wrong_map', 'bad_incoming', 'not_adjacent', 'closed_node'),
           'guest_edge_unconfirmed', 'INCONCLUSIVE')
     return dict(node=node, type=kind, at=h['at'])
@@ -449,6 +447,8 @@ class Driver:
         self.entry = None
         self.joint_key = key
         self.map_summary = dict(count=key[0], at=key[1], act=key[2], samples=2)
+        if 'direct_exits' in proof:
+            self.map_summary['direct_exits'] = proof['direct_exits']
         self.mark('joint_map_return')
         return proof
 
@@ -832,9 +832,15 @@ class Driver:
                 if all(a < b for a, b in zip(previous[1], frames, strict=True)):
                     self.joint_key = key
                     self.map_summary = dict(count=key[0], at=key[1], act=key[2], samples=2)
+                    samples = [previous[2], views]
+                    if all(row['map'].get('direct_status') == 'observed'
+                           for replies in samples for row in replies.values()):
+                        exits = battle_return.stable_edges(samples)
+                        if exits is not None:
+                            self.map_summary['direct_exits'] = exits
                     self.mark('joint_map_verified')
                     return
-            previous = current
+            previous = (*current, views) if current else None
             time.sleep(.1)
         raise lab.Stop('joint_map_unconfirmed', 'INCONCLUSIVE')
 
@@ -866,6 +872,7 @@ class Driver:
             choice = direct_target(views)
             if (choice and previous and choice == previous[0] and
                     all(a < b for a, b in zip(previous[1], frames, strict=True))):
+                battle_return.stable_edges([previous[2], views])
                 self._map = dict(choice, frame=frames[0])
                 result = self.call('host', 'map select', **self._map)
                 check(result['reason'] == 'node_entry_observed' and not self.frozen,

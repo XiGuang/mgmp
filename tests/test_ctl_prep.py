@@ -32,6 +32,28 @@ class Preparation(unittest.TestCase):
         self.control(p, 10, 'adventure launch')
         return p
 
+    def test_other_exits_are_observation_only_even_with_a_ready_button(self):
+        p = self.map_fixture()
+        self.drive(p, 'scene path-branch')
+        m = self.query(p, 'map inspect')['state']['map']
+        self.assertEqual(m['direct_count'], 2)
+        self.assertEqual(m['direct_other'], [dict(index=2, type=12, ready=False, reason='unbound_button')])
+        self.assertEqual([v['index'] for v in m['direct_combat']], [1])
+        self.drive(p, 'scene path-observe')
+        m = self.query(p, 'map inspect')['state']['map']
+        self.assertEqual((m['direct_count'], m['direct_combat']), (1, []))
+        self.assertEqual(m['direct_other'], [dict(index=1, type=12, ready=True, reason='available')])
+        args = dict(at=0, node=1, type=12, fingerprint=m['fingerprint'])
+        invalid = self.control(p, 11, 'map select', 'refused', **args)
+        self.assertEqual(invalid['reason'], 'invalid_map_choice')
+        self.assertNotIn('dispatched', invalid)  # rejected by the CLI parser, before the pipe
+        spoof = self.control(p, 12, 'map select', 'refused', **dict(args, type=5))
+        self.assertFalse(spoof['dispatched'])
+        self.assertEqual(self.query(p, 'map inspect')['state']['map']['entry_sequence'], 0)
+        self.drive(p, 'scene path-overflow')
+        m = self.query(p, 'map inspect')['state']['map']
+        self.assertEqual((m['direct_status'], m['direct_count'], m['direct_other']), ('bad_outgoing', None, []))
+
     def test_select_only_a_direct_native_combat_node(self):
         p = self.map_fixture()
         initial = self.query(p, 'map inspect')['state']['map']

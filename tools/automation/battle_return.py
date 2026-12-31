@@ -127,6 +127,34 @@ def verify(before, entry, states, diagnostics, expected=None, *, upgrading=False
                 returned=True, outcome='unknown', settlement='NOT_RUN')
 
 
+def joint_edges(views):
+    """Compare destinations, not local button readiness. Old kits only knew combat edges."""
+    maps = [views[side]['map'] for side in sync.SIDES]
+    host, guest = (lab.map_edges(m) for m in maps)
+    measured(('direct_count' in maps[0]) == ('direct_count' in maps[1]), 'mixed_map_evidence')
+    require(host.keys() == guest.keys(), 'joint_map_edges_mismatch')
+    return {k: (host[k], guest[k]) for k in host}
+
+
+def stable_edges(readings):
+    # A legacy encounter with an empty combat list says nothing about
+    # outgoing non-combat edges. Never convert that into a terminal node.
+    first, last = (joint_edges(pair) for pair in readings)
+    require(first.keys() == last.keys(), 'map_edges_changed')
+    complete = ['direct_count' in pair['host']['map'] for pair in readings]
+    measured(complete[0] == complete[1], 'mixed_map_evidence')
+    if not complete[0]:
+        return None
+    result = []
+    for kind, node in sorted(first):
+        before, after = first[kind, node], last[kind, node]
+        measured(not any(r in ('wrong_map', 'bad_incoming', 'not_adjacent') for r in before+after),
+                 'unconfirmed_adjacency')
+        result.append(dict(index=node, type=kind, combat=5 <= kind <= 8,
+                           host=after[0], guest=after[1], stable=before == after))
+    return result
+
+
 def map_boundary(origin, entry, key, views):
     measured(len(origin) == len(key) == 7 and sync.digest(origin[6], 32)
              and sync.digest(key[6], 32), 'missing_journey')
@@ -163,6 +191,9 @@ def confirm(packet, steps=()):
     else:
         import level_choice
     level_choice.replay(packet, steps)
+    exits = stable_edges(readings)
+    if exits is not None:
+        result['direct_exits'] = exits
     if steps:
         result['level_choices'] = len(steps)
     return result
@@ -211,6 +242,7 @@ def replay_maps(packet, checkpoint, direct):
             if destination:
                 require(key == destination, 'map_changed_during_comparison')
             destination = key
+    stable_edges(packet['entry_maps'])
     return params
 
 
@@ -246,6 +278,10 @@ def replay(summary, checkpoint, direct):
              and binding['started'] and binding['mode'] in ('fixture', 'two_real_steam')
              and all(same(binding[k], summary[k]) for k in ('generation', 'kit_commit', 'started', 'mode')),
              'invalid_round_evidence')
+    if sync.number(summary.get('station_serial')) and summary['station_serial'] >= 12:
+        measured(all('direct_count' in pair[side]['map'] and 'direct_other' in pair[side]['map']
+                     for pair in packet['entry_maps'] + packet['readings'] for side in sync.SIDES),
+                 'missing_map_edges')
     params = replay_maps(packet, checkpoint, direct)
     prior = packet['before']
     check = prior['event']

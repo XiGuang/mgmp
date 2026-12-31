@@ -251,6 +251,20 @@ class LabTests(unittest.TestCase):
             self.assertEqual(run.report["launch_checkpoint"], "Map")
             self.assertEqual(run.report["map_nodes"], 14)
             self.assertNotIn("0123456789abcdef", json.dumps(run.report))
+        self.assertNotIn("direct_exits", run.report)
+        a, b = sample(200), sample(201)
+        for row in (a, b):
+            row["state"]["map"].update(direct_status="observed", direct_count=1, direct_combat=[],
+                                       direct_other=[dict(index=2, type=12, ready=True, reason="available")])
+        with patch.object(run, "read", side_effect=[storage, b]), patch.object(run, "act", return_value=a), \
+                patch.object(lab.time, "sleep"):
+            run.depart()
+        self.assertEqual(run.report["direct_exits"], [
+            dict(index=2, type=12, combat=False, reason="available", stable=True)])
+        b["state"]["map"]["direct_other"][0]["type"] = 13
+        with patch.object(run, "read", side_effect=[storage, b]), patch.object(run, "act", return_value=a), \
+                patch.object(lab.time, "sleep"), self.assertRaisesRegex(lab.Stop, "map_edges_changed"):
+            run.depart()
         with patch.object(run, "read", return_value=storage), patch.object(run, "act", return_value=sample(101, 2)):
             with self.assertRaisesRegex(lab.Stop, "multiple_starts"):
                 run.depart()
@@ -266,6 +280,22 @@ class LabTests(unittest.TestCase):
                        dict(ready=1), dict(reason="disabled"), dict(reason="private")):
             with self.assertRaisesRegex(lab.Stop, "invalid_map_edges"):
                 lab.combat_nodes(dict(m, direct_combat=[rows[0], dict(rows[1], **change)]))
+
+    def test_joint_exit_budget_and_non_combat_partition(self):
+        row = dict(index=1, type=5, ready=True, reason="available")
+        other = dict(row, index=2, type=12)
+        m = dict(direct_status="observed", at=0, count=64, direct_count=2, direct_combat=[row], direct_other=[other])
+        self.assertEqual(lab.combat_nodes(m), [(5, 1)])
+        self.assertEqual(lab.map_edges(m), {(5, 1): "available", (12, 2): "available"})
+        for change in (dict(index=1), dict(index=False), dict(type=6), dict(type=2**32),
+                       dict(type=-1), dict(type=False), dict(ready=1), dict(reason='throttle')):
+            with self.assertRaisesRegex(lab.Stop, "invalid_map_edges"):
+                lab.combat_nodes(dict(m, direct_other=[dict(other, **change)]))
+        over = [dict(other, index=i) for i in range(2, 18)]
+        for change in (dict(direct_other=None), dict(direct_count=True), dict(direct_count=3),
+                       dict(direct_other=over, direct_count=17)):
+            with self.assertRaisesRegex(lab.Stop, "invalid_map_edges"):
+                lab.map_edges(dict(m, **change))
 
     def test_preview_waits_for_stable_binding_and_checks_result_without_action_credit(self):
         attack = dict(kind="attack", index=0)

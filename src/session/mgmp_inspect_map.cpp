@@ -17,6 +17,7 @@ namespace mgmp::inspect {
 namespace {
 constexpr unsigned limit=512;
 constexpr unsigned branch_limit=16;
+constexpr bool combat(uint32_t type) {return type>=5 && type<=8;}
 struct Exit {uint32_t index=0;const char* blocked=nullptr;bool press=false;};
 struct MapCopy {
     uint64_t tick=0,digest=0,entry_sequence=0;
@@ -25,7 +26,7 @@ struct MapCopy {
     bool marker=false;
     const char* path="unobserved";
     unsigned exits=0;
-    Exit combat[branch_limit]{};
+    Exit edges[branch_limit]{};
 };
 MapCopy current,entry;
 uint64_t serial=0;
@@ -94,8 +95,7 @@ const char* exits(MapCopy& m,const void* map,const void* const* nodes) noexcept 
             index=j;
         }
         if (index==m.count) return "unknown_node";
-        if (m.types[index]<5 || m.types[index]>8) continue;
-        auto& e=m.combat[m.exits++];
+        auto& e=m.edges[m.exits++];
         e.index=index;
         e.blocked=available(map,source,target,e.press);
     }
@@ -136,10 +136,12 @@ bool copy(MapCopy& m,const void* map,const void* entering) noexcept {
 }
 
 const Exit* choice(const MapCopy& m,const MapChoice& q) noexcept {
-    if (m.path || m.at<0 || m.digest!=q.fingerprint || unsigned(m.at)!=q.at || q.node>=m.count ||
+    // Additional edges are read-only observations. Even a ready button
+    // cannot grant an operation outside the existing combat allowlist.
+    if (!combat(q.type) || m.path || m.at<0 || m.digest!=q.fingerprint || unsigned(m.at)!=q.at || q.node>=m.count ||
         m.types[q.node]!=q.type) return nullptr;
     for (unsigned i=0;i<m.exits;++i)
-        if (m.combat[i].index==q.node && !m.combat[i].blocked) return &m.combat[i];
+        if (m.edges[i].index==q.node && !m.edges[i].blocked) return &m.edges[i];
     return nullptr;
 }
 
@@ -227,16 +229,19 @@ Json map_snapshot(bool on_map,bool in_node,uint64_t now) {
     out["next"]=position(m.marker?m.next:-1);
     out["reachable"]=nullptr;
     out["direct_status"]=m.path?m.path:"observed";
-    auto& adjacent=out["direct_combat"]=Json::array();
+    out["direct_combat"]=Json::array();
+    out["direct_other"]=Json::array();
+    out["direct_count"]=m.path?Json(nullptr):Json(m.exits);
     if (!m.path) for (unsigned i=0;i<m.exits;++i) {
-        const auto& e=m.combat[i];
+        const auto& e=m.edges[i];
+        auto& adjacent=out[combat(m.types[e.index])?"direct_combat":"direct_other"];
         adjacent.push_back({{"index",e.index},{"type",m.types[e.index]},
                             {"ready",!e.blocked},{"reason",e.blocked?e.blocked:"available"}});
     }
     auto& nodes=out["nodes"]=Json::array();
     for (uint32_t i=0;i<m.count;++i) {
         const auto type=m.types[i];
-        nodes.push_back({{"index",i},{"type",type},{"combat",type>=5 && type<=8}});
+        nodes.push_back({{"index",i},{"type",type},{"combat",combat(type)}});
     }
     return out;
 }
