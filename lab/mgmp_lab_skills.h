@@ -3,7 +3,7 @@
 // actor word for battle commands. Select uses 8 bits for the actor and
 // 1..67 for the skill. Confirm also identifies one observed tile or
 // direction. No button ids, screen coordinates or addresses.
-#include "../determinism/mgmp_ability.h"
+#include "../src/determinism/mgmp_ability.h"
 #include <string_view>
 
 namespace mgmp::lab {

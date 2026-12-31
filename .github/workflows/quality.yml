@@ -1,0 +1,36 @@
+name: Quality
+
+on:
+  pull_request:
+  push:
+    branches: [main, test/p57-live-inspect, chore/quality-gates]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Windows x64 Release
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - name: Check boundaries, build and test
+        shell: pwsh
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          $base = $env:BASE
+          if (!$base -or $base -match '^0+$') { $base = 'HEAD^' }
+          $mode = if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') { '--full' } else { '--release' }
+          python -B -u tools/quality.py --base $base $mode
+      - name: Build paired diagnostics and run offline fixtures
+        if: github.event_name != 'push'
+        run: python -B -u tools/quality.py --lab

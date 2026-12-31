@@ -20,6 +20,7 @@ Shared-run co-op multiplayer for Mewgenics (2–4 players, direct-IP TCP, inject
   - Meta: `mgmp_session.*`, `mgmp_follow.*`, `mgmp_choice.*`, `mgmp_catsync.*`, `mgmp_invsync.*`, `mgmp_runhist.*`, `mgmp_savefile.*`, `mgmp_nodehash.*`, `mgmp_leave.*`, `mgmp_bytestream.*`.
   - House & UI overlay: `mgmp_house.*`, `mgmp_overlay.*` (GL 3.2 core screen-space cursors/pings across all screens).
 - `src/ui/` — ImGui panel (`mgmp_ui.*`) and game UI helpers (`mgmp_gameui.*`).
+- `lab/` — opt-in DLL inspection, control, paired transport and shared diagnostic headers. Only diagnostic targets and offline fixtures may add this include directory. Keep `MGMP_LIVE_INSPECT`, `MGMP_LIVE_CONTROL` and `MGMP_LAB_PAIR` off for shipping builds.
 - `tools/` — `diff_desync.py`, `verify_sigs.py`, `gpak.py`, `net_test.ps1`, `save_snapshot.ps1`, `ida/gen_sigs.py`, `ida/recover_symbols.py`.
 
 ## Build, Verify & Debug Workflow
@@ -31,6 +32,15 @@ Shared-run co-op multiplayer for Mewgenics (2–4 players, direct-IP TCP, inject
 - **Local 2-instance test (`tools/net_test.ps1`):**
   - Derives `build_host/` and `build_client/` configs from `build\Release\mgmp.json` (not `build\mgmp.json`).
   - Both instances share `%APPDATA%` saves — run `save_snapshot.ps1 -Snapshot` first.
+
+## Quality checks and maintenance
+
+- Run `python -B tools/quality.py` for working changes. Add `--base <ref>` to include commits since the merge base. Checks cover tracked and non-ignored untracked files.
+- Run `python -B tools/quality.py --release` before integration. It builds x64 in `build_quality/`, checks DLL and loader dependencies for lab sources and flags, and requires every named core test to run and pass. Use `--full` for all registered Release tests. Report skips and live coverage separately.
+- Run `python -B tools/quality.py --lab` for paired diagnostics and station changes. It builds separately in `build_quality_lab/` and runs the offline fixtures. Never distribute that DLL as a regular release.
+- Keep direct dependencies on networking, session, UI and lab code out of `src/determinism/`. Keep saves, private configuration, logs, game assets and build outputs out of Git.
+- Treat growth, repeated blocks and frequently edited files as review prompts. Reassess responsibilities above roughly 800 code lines and explain growth above 1200. Avoid mechanical splits and keep file moves separate from behavior changes.
+- Before adding a command, RPC or test helper, check existing consumers and alternatives. Record the user, purpose and retirement condition in the change description. When replacing a path, check released stations, historical evidence and manual diagnostics before removal. Preserve save protection, authorization and sync checks.
 
 ## Adding a Hook / Updating for a New Game Build
 

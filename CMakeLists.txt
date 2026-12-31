@@ -147,25 +147,27 @@ target_include_directories(mgmp PRIVATE
 )
 target_link_libraries(mgmp PRIVATE minhook kernel32 user32 shell32 mgmp_expedition)
 if(MGMP_LIVE_INSPECT)
+    target_include_directories(mgmp PRIVATE lab)
+    target_include_directories(mgmp_expedition PRIVATE lab)
     target_compile_definitions(mgmp_expedition PUBLIC MGMP_GEAR_EVIDENCE)
-    target_sources(mgmp PRIVATE src/session/mgmp_inspect.cpp src/session/mgmp_inspect_battle.cpp
-        src/session/mgmp_inspect_bar.cpp
-        src/session/mgmp_inspect_level.cpp
-        src/session/mgmp_inspect_targets.cpp
-        src/session/mgmp_inspect_map.cpp
-        src/session/mgmp_inspect_prep.cpp)
+    target_sources(mgmp PRIVATE lab/mgmp_inspect.cpp lab/mgmp_inspect_battle.cpp
+        lab/mgmp_inspect_bar.cpp
+        lab/mgmp_inspect_level.cpp
+        lab/mgmp_inspect_targets.cpp
+        lab/mgmp_inspect_map.cpp
+        lab/mgmp_inspect_prep.cpp)
     target_compile_definitions(mgmp PRIVATE MGMP_LIVE_INSPECT)
     target_link_libraries(mgmp PRIVATE advapi32)
 endif()
 if(MGMP_LIVE_CONTROL)
-    target_sources(mgmp PRIVATE src/session/mgmp_control.cpp src/session/mgmp_control_box.cpp
-        src/session/mgmp_control_prep.cpp src/session/mgmp_control_battle.cpp
-        src/session/mgmp_control_targets.cpp)
+    target_sources(mgmp PRIVATE lab/mgmp_control.cpp lab/mgmp_control_box.cpp
+        lab/mgmp_control_prep.cpp lab/mgmp_control_battle.cpp
+        lab/mgmp_control_targets.cpp)
     target_compile_definitions(mgmp PRIVATE MGMP_LIVE_CONTROL)
 endif()
 
 if(MGMP_LAB_PAIR)
-    target_sources(mgmp PRIVATE src/session/mgmp_pair.cpp)
+    target_sources(mgmp PRIVATE lab/mgmp_pair.cpp)
     target_compile_definitions(mgmp PRIVATE MGMP_LAB_PAIR)
 endif()
 
@@ -206,7 +208,7 @@ if(MGMP_BUILD_TESTS)
         add_executable(mgmp_station WIN32 tools/mgmp_preflight.cpp tools/mgmp_ctl_live.cpp)
         target_compile_definitions(mgmp_station PRIVATE MGMP_LAB_STATION UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
         target_compile_options(mgmp_station PRIVATE /utf-8 /W3)
-        target_include_directories(mgmp_station PRIVATE third_party src/session src/core)
+        target_include_directories(mgmp_station PRIVATE third_party src/session src/core lab)
         target_link_libraries(mgmp_station PRIVATE mgmp_expedition bcrypt advapi32 user32 shell32)
         add_library(mgmp_station_update STATIC tools/mgmp_station_update.cpp tools/mgmp_station_download.cpp)
         target_include_directories(mgmp_station_update PUBLIC tools PRIVATE third_party src/core)
