@@ -71,6 +71,7 @@ class LocalMenuTests(unittest.TestCase):
         menu = dict(intro, scene="MainMenu", scene_controllable=True, scenes=[])
         info = {}
         with patch.object(local_menu, "game_window", return_value=42), \
+                patch.object(lab, "foreground_window", return_value=42), \
                 patch.object(local_menu, "window_key", return_value=True) as key:
             hold = local_menu.IntroHold("host", info, True)
             for state in (dict(intro, role="guest"), dict(intro, switching=True),
@@ -89,11 +90,47 @@ class LocalMenuTests(unittest.TestCase):
             key.assert_called_with(42, 11, False)
         self.assertEqual(info["hold"], "released")
         self.assertIn("menu_ms", info)
+        self.assertEqual(info["skip"], "short_transition")
+
+    def test_intro_uses_actual_foreground_and_releases_on_lost_focus(self):
+        film = dict(pid=12, role="guest", switching=False, scene="Cutscene",
+                    scenes=[dict(name="Cutscene", suspended=False, controllable=True)])
+        menu = dict(film, scene="MainMenu", scene_controllable=True, scenes=[])
+        info = {}
+        with patch.object(local_menu, "game_window", return_value=77), \
+                patch.object(lab, "foreground_window", return_value=51) as active, \
+                patch.object(local_menu, "window_key", return_value=True) as key:
+            hold = local_menu.IntroHold("guest", info, True)
+            hold.observe(film)
+            key.assert_not_called()
+            active.return_value = 77
+            hold.observe(film)
+            key.assert_called_once_with(77, 12, True)
+            active.return_value = 51
+            hold.observe(film)
+            key.assert_called_with(77, 12, False)
+            active.return_value = 77
+            hold.observe(film)
+            hold.observe(menu)
+            hold.observe(film)
+            self.assertEqual(key.call_count, 4)
+            self.assertEqual(info["skip"], "short_transition")
+            self.assertEqual(info["holds"], 2)
+            active.return_value = 51
+            report = {}
+            waiting = local_menu.IntroHold("guest", report, True)
+            waiting.observe(film)
+            waiting.observe(menu)
+            active.return_value = 77
+            waiting.observe(film)
+            self.assertEqual(report["skip"], "background")
+            self.assertEqual(key.call_count, 4)
 
     def test_skip_releases_after_deadline_even_if_film_continues(self):
         state = dict(pid=12, role="guest", switching=False, scene="Cutscene",
                      scenes=[dict(name="Cutscene", suspended=False, controllable=True)])
         with patch.object(local_menu, "game_window", return_value=77), \
+                patch.object(lab, "foreground_window", return_value=77), \
                 patch.object(local_menu, "window_key", return_value=True) as key, \
                 patch.object(time, "monotonic", side_effect=[0, 1, 5, 5, 6]):
             hold = local_menu.IntroHold("guest", {}, True)
@@ -101,6 +138,7 @@ class LocalMenuTests(unittest.TestCase):
                 hold.observe(state)
             self.assertEqual(key.call_count, 2)
             key.assert_called_with(77, 12, False)
+            self.assertEqual(hold.report["skip"], "hold_expired")
 
     def test_pause_key_is_checked_in_each_private_profile(self):
         valid = (b"zcontrolbinding_pause_numbindings 1\r\nzcontrolbinding_pause_0_buttonid 41\r\n"
