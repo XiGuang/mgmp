@@ -2,21 +2,35 @@
 from contextlib import ExitStack
 import json
 import os
+import re
 import secrets
 import subprocess
 import tempfile
 import time
 
 if __package__:
-    from . import battle_player, duo, encounter_report, lab, pair_summary, paired, policy_replay
+    from . import battle_player, duo, encounter_report, lab, local_profiles, pair_summary, paired, policy_replay
 else:
     import battle_player
     import duo
     import encounter_report
     import lab
+    import local_profiles
     import pair_summary
     import paired
     import policy_replay
+
+
+def pause_binding(settings):
+    """A new profile uses game defaults. Never overwrite a customized pause action."""
+    if b"zcontrolbinding_pause_" not in settings:
+        return True
+    pairs = re.findall(rb"(?m)^zcontrolbinding_pause_(\w+) (\d+)\r?$", settings)
+    fields = dict(pairs)
+    count = fields.get(b"numbindings")
+    return (count in (b"1", b"2", b"3") and len(fields) == len(pairs) and
+            any(fields.get(b"%d_buttonid" % i) == b"41" and fields.get(b"%d_type" % i) == b"1"
+                and fields.get(b"%d_direction" % i) == b"0" for i in range(int(count))))
 
 
 def preflight(probe, issues):
@@ -41,11 +55,18 @@ def preflight(probe, issues):
                 "class select", "class confirm", "adventure launch", "map select", "battle select",
                 "battle confirm", "battle end-turn", "level select", "local_levels", "session suspend")
     required = {"mgmp_ctl.exe": commands, "mgmp_loader.exe": (),
-                "mgmp.dll": ("LOCAL CONTROL PROBE:", "local_levels", "level_choice_observed",
+                "mgmp.dll": ("LOCAL CONTROL PROBE:", "local_levels", "open_pause", "level_choice_observed",
                              "node_entry_observed", "skill_preview_observed", "ability_applied",
                              "end_turn_observed", "suspend_proposed", "suspend_committed")}
     for side in duo.SIDES:
         folder = probe.root / side
+        if side in probe.accounts:
+            try:
+                settings = local_profiles.private(probe.accounts[side] / "settings.txt")
+                if not pause_binding(settings.read_bytes()):
+                    issues.append(side + ".pause_binding")
+            except (lab.Stop, OSError):
+                issues.append(side + ".settings")
         for name, markers in required.items():
             try:
                 path = folder / name
@@ -193,13 +214,19 @@ def suspend(probe):
         row = probe.report["operations"][-1]
         lab.check(row["reason"] == ("suspend_proposed" if side == "host" else "suspend_committed")
                   and not row["confirmation_dispatched"], "invalid_suspend_receipt", "FAIL")
+    opened = set()
     until = time.monotonic() + 15
     while time.monotonic() < until:
-        states = [probe.read(side)["state"] for side in duo.SIDES]
-        if all(s["scene"] in ("MainMenu", "SaveSelectionScreen") and s["connected"] is False
-               and s["switching"] is False for s in states):
+        states = {side: probe.read(side)["state"] for side in duo.SIDES}
+        if all(s["connected"] is False and s["switching"] is False and any(
+                page["name"] in ("MainMenu", "SaveSelectionScreen") and page["suspended"] is False
+                for page in s["scenes"]) for s in states.values()):
             probe.mark("both_at_menu")
             return
+        for side, state in states.items():
+            if (side not in opened and state.get("pair", {}).get("open_pause") is True
+                    and probe.open_pause(side)):
+                opened.add(side)
         time.sleep(.1)
     raise lab.Stop("native_quit_unconfirmed", "INCONCLUSIVE")
 
@@ -208,13 +235,25 @@ def verify_closed(probe):
     """Require a fresh policy replay and both final log files after native shutdown."""
     row = probe.report
     proof = row["policy_audit"] = policy_replay.audit(row)
-    summary = row["verified_encounter"] = dict(replay={})
-    expected = encounter_report.verify_actions(row, summary, True, proof)
+    row["two_raw_logs"] = "BLOCKED"
     logs = []
     for side in duo.SIDES:
         files = list((probe.root / side).glob("mgmp_trace_*.log"))
+        if len(files) != 1 and row["status"] != "PASS":
+            return
         lab.check(len(files) == 1, "missing_trace", "INCONCLUSIVE")
         logs.append(files[0])
+    if row["status"] != "PASS":
+        # Keep the original failure and separately diagnose both unmodified
+        # log tails even when a native exit was never confirmed.
+        trace = encounter_report.compare_logs(logs)
+        row.update(two_raw_logs=trace["status"], trace_issues=trace["issues"])
+        if trace["status"] == "FAIL":
+            row["first_divergence"] = trace["first_divergence"]
+            raise lab.Stop(trace["issues"][0]["code"], "FAIL")
+        return
+    summary = row["verified_encounter"] = dict(replay={})
+    expected = encounter_report.verify_actions(row, summary, True, proof)
     try:
         trace = encounter_report.verify_logs(logs, expected, summary)
         if not trace["joint_suspend"] or "both_at_menu" not in row["checks"]:

@@ -100,6 +100,8 @@ class LocalEncounter(unittest.TestCase):
             local_adventure.suspend(probe)
         except lab.Stop as exc:
             self.fail((str(exc), probe.report.get('operations')))
+        for side in duo.SIDES:
+            self.assertEqual(probe.report['checks'].count(side+'_pause_key'), 1)
         for game in peers.values():
             game.stdin.close()
             self.assertEqual(game.wait(6), 0)
@@ -119,6 +121,11 @@ class LocalEncounter(unittest.TestCase):
         logs['host'].write_bytes(logs['host'].read_bytes().split(b'000053')[0])
         with self.assertRaisesRegex(lab.Stop, 'missing_agreement_total'):
             local_adventure.verify_closed(probe)
+        row.update(status='INCONCLUSIVE', reason='native_quit_unconfirmed')
+        local_adventure.verify_closed(probe)
+        self.assertEqual(row['reason'], 'native_quit_unconfirmed')
+        self.assertEqual(row['two_raw_logs'], 'INCONCLUSIVE')
+        self.assertEqual(row['trace_issues'][0]['code'], 'missing_agreement_total')
 
 
 if __name__ == '__main__':

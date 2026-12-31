@@ -230,6 +230,11 @@ class StrictTrace(unittest.TestCase):
         self.assertEqual(result["status"], "PASS", result)
         self.assertTrue(result["joint_suspend"])
         self.assertFalse(compare(self.h, self.g)["joint_suspend"])
+        def last_vote(lines, point):
+            return [*lines[:-4], f"000059 0000 RESUME checkpoint confirmed gen=3 id={point} target=0",
+                    *replace(lines[-4:], "gen=2", "gen=3")]
+        self.assert_issue(compare(last_vote(h, "aaa"), last_vote(g, "aab")), "unconfirmed_suspend",
+                          "INCONCLUSIVE")
         gap = compare(h, [line for line in g if "turn 1 hash" not in line])
         self.assert_issue(gap, "agreement_total")
         self.assertEqual(gap["first_divergence"]["turn"], 1)

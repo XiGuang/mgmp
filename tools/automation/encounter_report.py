@@ -188,12 +188,16 @@ def verify_session(root, report):
     return battle
 
 
-def verify_logs(logs, battle, report):
-    report['two_raw_logs'] = 'BLOCKED'
+def compare_logs(logs, battle=None):
     need(len(logs) == 2, 'need_two_logs', 'BLOCKED')
     with logs[0].open(encoding='utf-8-sig', errors='replace') as host, \
             logs[1].open(encoding='utf-8-sig', errors='replace') as guest:
-        trace = strict_trace.compare(host, guest, expected_encounter=battle)
+        return strict_trace.compare(host, guest, expected_encounter=battle)
+
+
+def verify_logs(logs, battle, report):
+    report['two_raw_logs'] = 'BLOCKED'
+    trace = compare_logs(logs, battle)
     if trace['status'] != 'PASS':
         report['two_raw_logs'] = trace['status']
         first = trace['first_divergence']

@@ -71,7 +71,7 @@ class LocalMenuTests(unittest.TestCase):
         menu = dict(intro, scene="MainMenu", scene_controllable=True, scenes=[])
         info = {}
         with patch.object(local_menu, "game_window", return_value=42), \
-                patch.object(local_menu, "skip_key", return_value=True) as key:
+                patch.object(local_menu, "window_key", return_value=True) as key:
             hold = local_menu.IntroHold("host", info, True)
             for state in (dict(intro, role="guest"), dict(intro, switching=True),
                           dict(intro, scenes=[dict(film, suspended=True)]),
@@ -94,13 +94,44 @@ class LocalMenuTests(unittest.TestCase):
         state = dict(pid=12, role="guest", switching=False, scene="Cutscene",
                      scenes=[dict(name="Cutscene", suspended=False, controllable=True)])
         with patch.object(local_menu, "game_window", return_value=77), \
-                patch.object(local_menu, "skip_key", return_value=True) as key, \
+                patch.object(local_menu, "window_key", return_value=True) as key, \
                 patch.object(time, "monotonic", side_effect=[0, 1, 5, 5, 6]):
             hold = local_menu.IntroHold("guest", {}, True)
             for _ in range(3):
                 hold.observe(state)
             self.assertEqual(key.call_count, 2)
             key.assert_called_with(77, 12, False)
+
+    def test_pause_key_is_checked_in_each_private_profile(self):
+        valid = (b"zcontrolbinding_pause_numbindings 1\r\nzcontrolbinding_pause_0_buttonid 41\r\n"
+                 b"zcontrolbinding_pause_0_type 1\r\nzcontrolbinding_pause_0_direction 0\r\n")
+        check = local_menu.local_adventure.pause_binding
+        self.assertTrue(check(valid))
+        self.assertTrue(check(b"screen_mode windowed\n"))
+        for bad in (valid*2, valid.replace(b"41", b"42"), valid.replace(b"type 1", b"type 3"),
+                    valid.replace(b"direction 0", b"direction 1"), valid.replace(b"bindings 1", b"bindings 0")):
+            self.assertFalse(check(bad))
+
+    def test_pause_needs_fresh_owner_and_open_request_and_releases_on_error(self):
+        probe = local_menu.LocalBox(self.game, self.root, "encounter")
+        probe.connected_run = "7"
+        state = dict(pid=12, role="guest", connected=True, run="7", switching=False, pair={"open_pause": True})
+        with patch.object(probe, "controller", return_value=(self.root, 12)), \
+                patch.object(probe, "read", return_value={"state": state}), \
+                patch.object(local_menu, "game_window", return_value=77), \
+                patch.object(local_menu, "window_key", return_value=True) as key:
+            for changed in (dict(run="8"), dict(role="host"), dict(pid=13), dict(connected=False),
+                            dict(switching=True)):
+                with patch.dict(state, changed), self.assertRaisesRegex(lab.Stop, "pause_session_changed"):
+                    probe.open_pause("guest")
+            for pair in ({}, {"open_pause": 1}, {"open_pause": False}):
+                with patch.dict(state, pair=pair):
+                    self.assertFalse(probe.open_pause("guest"))
+            key.assert_not_called()
+            with patch.object(time, "sleep", side_effect=OSError), self.assertRaises(OSError):
+                probe.open_pause("guest")
+            self.assertEqual(key.call_count, 2)
+            key.assert_called_with(77, 12, False, pause=True)
 
     def test_private_settings_restored_after_probe_failure(self):
         probe = local_menu.LocalHome(self.game, self.root)

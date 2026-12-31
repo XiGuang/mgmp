@@ -4,6 +4,7 @@
 #include "mgmp_inspect_components.h"
 #if defined(MGMP_LOCAL_HOME_PROBE) && defined(MGMP_LIVE_CONTROL)
 #include "mgmp_control.h"
+#include "mgmp_continuity.h"
 #endif
 #ifdef MGMP_LOCAL_HOME_PROBE
 #include "mgmp_resolve.h"
@@ -263,7 +264,8 @@ Json snapshot() {
     if (config().live_control) {
         const bool linked=control::local_pair();
         out["pair"]={{"ready",linked},{"hosting",net_role()==NetRole::Host},
-                     {"matched",linked},{"frozen",!linked},{"local_levels",control::local_levels()}};
+                     {"matched",linked},{"frozen",!linked},{"local_levels",control::local_levels()},
+                     {"open_pause",linked && continuity::should_open_pause() && !continuity::manual_exit()}};
     }
 #endif
 #ifdef MGMP_SESSION_TEST

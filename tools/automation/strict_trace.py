@@ -95,6 +95,7 @@ class Trace:
         self.current = None
         self.unbound = False
         self.last_checkpoint = 0
+        self.checkpoint_id = None
         self.pending_entry = None
         self.roster = None
         self.actors = {}
@@ -134,7 +135,7 @@ class Trace:
                 if (self.suspend or self.done or not 0 < ticket < 2**64 or gen != self.last_checkpoint
                         or not b or not b.returned or self.pending_entry):
                     self.note("invalid_suspend", False)
-                self.suspend = ticket, gen
+                self.suspend = ticket, gen, self.checkpoint_id
             elif msg == "returned to menu via native quit":
                 if self.at_menu or not self.suspend:
                     self.note("unexpected_menu", False)
@@ -146,6 +147,7 @@ class Trace:
                 if not self.last_checkpoint < gen < 2**64 or not int(m[2], 16):
                     self.note("invalid_checkpoint", False)
                 else:
+                    self.checkpoint_id = m[2]
                     if b and not b.returned:
                         b.returned = m.groups()
                     self.pending_entry = m.groups() if m[3] == "1" else None

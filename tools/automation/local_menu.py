@@ -64,16 +64,17 @@ def skip_binding(original):
     return re.sub(key, binding, original)
 
 
-def skip_key(hwnd, pid, down):
-    """Post F7 only to the game window associated with the live observer."""
+def window_key(hwnd, pid, down, *, pause=False):
+    """Only the intro binding or Escape, only on this observer's window."""
     import ctypes
+    key, scan = (0x1b, 0x00010001) if pause else (0x76, 0x00410001)
     user = ctypes.windll.user32
     owner = ctypes.c_ulong()
     user.GetWindowThreadProcessId(ctypes.c_void_p(hwnd), ctypes.byref(owner))
-    if owner.value != pid or (down and user.GetAsyncKeyState(0x76) & 0x8000):
+    if owner.value != pid or (down and user.GetAsyncKeyState(key) & 0x8000):
         return False
-    return bool(user.PostMessageW(ctypes.c_void_p(hwnd), 0x100 if down else 0x101, 0x76,
-                                  ctypes.c_ssize_t(0x00410001 if down else 0xc0410001)))
+    return bool(user.PostMessageW(ctypes.c_void_p(hwnd), 0x100 if down else 0x101, key,
+                                  ctypes.c_ssize_t(scan if down else scan | 0xc0000000)))
 
 
 class IntroHold:
@@ -101,7 +102,7 @@ class IntroHold:
         elif intro and self.report["hold"] == "waiting":
             self.pid = state["pid"]
             window = game_window(self.pid)
-            if window and skip_key(window, self.pid, True):
+            if window and window_key(window, self.pid, True):
                 self.hwnd = window
                 self.pressed = now
                 self.report["hold"] = "pressed"
@@ -112,7 +113,7 @@ class IntroHold:
         if self.hwnd:
             window, self.hwnd = self.hwnd, None
             self.report["hold_ms"] = int((time.monotonic() - self.pressed) * 1000)
-            lab.check(skip_key(window, self.pid, False), self.role + "_release_failed", "FAIL")
+            lab.check(window_key(window, self.pid, False), self.role + "_release_failed", "FAIL")
             self.report["hold"] = "released"
 
 
@@ -492,6 +493,25 @@ class LocalBox(LocalHome):
         self.verify_fixtures()
         return folder, self.clients[role]["pid"]
 
+    def open_pause(self, side):
+        # The legacy build has no overlay to open the native sidebar.
+        # The mod still owns its Quit to Menu button, including the receipt.
+        _, pid = self.controller(side)
+        state = self.read(side)["state"]
+        lab.check(state["pid"] == pid and state["role"] == side and state["connected"] is True
+                  and state.get("run") == self.connected_run and state["switching"] is False,
+                  "pause_session_changed", "FAIL")
+        if state.get("pair", {}).get("open_pause") is not True:
+            return False
+        window = game_window(pid)
+        lab.check(window and window_key(window, pid, True, pause=True), "pause_key_unavailable")
+        try:
+            time.sleep(.09)
+        finally:
+            lab.check(window_key(window, pid, False, pause=True), "pause_release_failed", "FAIL")
+        self.mark(side + "_pause_key")
+        return True
+
     def boxes(self):
         views = {side: self.read(side) for side in duo.SIDES}
         duo.verify_session(views, self.connected_run)
@@ -578,7 +598,7 @@ class LocalBox(LocalHome):
 
     def cleanup(self):
         super().cleanup()
-        if self.goal == "encounter" and self.report["status"] == "PASS":
+        if self.goal == "encounter" and "joint_map_return" in self.report["checks"]:
             local_adventure.verify_closed(self)
 
 

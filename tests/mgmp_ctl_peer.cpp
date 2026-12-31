@@ -319,7 +319,19 @@ struct Sim {
         }
 #endif
 #ifdef MGMP_LOCAL_HOME_PROBE
-        if (continuity::leaving() && !leave_scene_attached(kScene_SaveSelect)) enter_menu();
+        // Local clients have no foreground UI pump. Do not synthesize a pause
+        // button until a complete targeted Escape arrives at this peer.
+        static HWND window=CreateWindowW(L"STATIC",L"Mewgenics!",WS_POPUP,0,0,1,1,
+                                         nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        CHECK(window);
+        static bool held=false;
+        MSG msg{};
+        while (PeekMessageW(&msg,window,WM_KEYDOWN,WM_KEYUP,PM_REMOVE)) {
+            CHECK(continuity::should_open_pause() && !continuity::manual_exit());
+            CHECK(msg.wParam==VK_ESCAPE && held==(msg.message==WM_KEYUP));
+            held=!held;
+            if (!held) enter_menu();
+        }
 #endif
         poll_battle_fixture();
         inspect::tick();
