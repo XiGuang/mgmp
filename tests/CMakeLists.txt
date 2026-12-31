@@ -226,6 +226,7 @@ if(MGMP_LAB_PAIR)
     target_compile_definitions(mgmp_link_fixture PRIVATE MGMP_LAB_PAIR)
     target_compile_definitions(test_ctl_observer PRIVATE MGMP_LAB_PAIR)
     target_sources(test_ctl_observer PRIVATE ${CMAKE_SOURCE_DIR}/src/session/mgmp_pair.cpp)
+    target_link_libraries(test_ctl_observer PRIVATE winmm)
 endif()
 set(tcp_outcomes box_bonus box_inventory_wait box_event_wait box_busy box_pause_map box_disconnect box_failed box_rng box_timeout box_moved box_unlock
                  box box_solo box_lost_ack box_abort box_mismatch box_change success fail halt drop drop_review drop_draft wrong_turn no_loot slot_changed stage_fail changed_mirror

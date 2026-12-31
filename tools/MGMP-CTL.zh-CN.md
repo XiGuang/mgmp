@@ -116,6 +116,8 @@ python tools/live_check.py pair build/host.json build/guest.json
 
 `mgmp_ctl --live --pid 1234 --json map inspect` 返回 `state.map` 和节点列表 `data`。`snapshot` 将列表放在 `data.nodes`。标记的所在位置 `at`、移动目标 `next` 和选择 `selected` 采用从零开始的索引，`marker_read=false` 时都不可用。超过 512 个节点、地图暂停或连续 250 毫秒没有更新时拒绝提供节点列表。`combat` 只标识战斗类节点，`reachable=null` 表示可达性未知。节点内的 `last_entry_request` 只证明观察到原版入口，进入成功需要另看场景和战斗证据。
 
+第 11 版起，诊断快照的地图和 `last_entry_request` 都提供 `entry_sequence`。它是进程内观察到的原版入场请求累计次数，选点前后应恰好增加一次。即使系统时钟的两次读数相同，也可以判断请求顺序。工作站还要核验时间范围、节点、地图和共同战斗输入。该计数仅供本地核对，不能跨进程直接比较。
+
 `state.map.direct_combat` 是可检测的相邻战斗节点子集。只有标记静止、起点已完成、起点到终点与终点回指起点的记录均可核实，才会检查战斗类节点的原版按钮。每项包括 `index`、`type`、`ready` 和受限的 `reason`。必须同时满足 `direct_status=observed` 和该项 `ready=true`。空列表不说明整张地图没有战斗，观察过程不调用游戏寻路。
 
 ## 独立测试操作

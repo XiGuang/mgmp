@@ -6,6 +6,16 @@
 #include <cstdio>
 #include <iostream>
 
+namespace {
+constexpr lab_rpc::MapBoundary prior{100,3};
+static_assert(prior.follows(100,4,100) && prior.follows(110,4,120));
+static_assert(!prior.follows(100,3,100) && !prior.follows(110,3,120)); // stale
+static_assert(!prior.follows(110,5,120) && !prior.follows(110,2,120)); // skipped or earlier
+static_assert(!prior.follows(99,4,120) && !prior.follows(121,4,120)); // outside the window
+static_assert(!lab_rpc::MapBoundary{}.follows(100,1,120));
+static_assert(!lab_rpc::MapBoundary{100,UINT64_MAX}.follows(100,0,120));
+}
+
 int main(int argc,char** argv) {
     if (argc!=2) return 2;
     using namespace lab_rpc;

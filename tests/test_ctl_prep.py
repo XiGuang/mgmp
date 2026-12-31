@@ -34,7 +34,9 @@ class Preparation(unittest.TestCase):
 
     def test_select_only_a_direct_native_combat_node(self):
         p = self.map_fixture()
-        fp = self.query(p, 'map inspect')['state']['map']['fingerprint']
+        initial = self.query(p, 'map inspect')['state']['map']
+        self.assertEqual(initial['entry_sequence'], 0)
+        fp = initial['fingerprint']
         args = dict(at=0, node=1, type=5, fingerprint=fp)
         for bad in [dict(at=True), dict(node=512), dict(node=0), dict(type=4), dict(type=9),
                     dict(type=2**32+5), dict(fingerprint='X'*16), dict(fingerprint='0'*16)]:
@@ -69,6 +71,9 @@ class Preparation(unittest.TestCase):
         self.assertTrue(self.control(p, n, 'map select', **args)['replayed'])
         entry = self.query(p, 'snapshot')['state']['map']['last_entry_request']
         self.assertEqual((entry['fingerprint'], entry['index'], entry['type']), (fp, 1, 5))
+        self.assertEqual(entry['entry_sequence'], 1)
+        self.drive(p, 'scene return-map')
+        self.assertEqual(self.query(p, 'map inspect')['state']['map']['entry_sequence'], 1)
 
     def test_adventure_layers_require_the_underlying_live_scene(self):
         p = self.map_fixture()

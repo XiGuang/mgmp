@@ -338,12 +338,13 @@ void Station::sample(const Json& frame) {
     }
     if (s.at("scene")!="Map" || !map_host(s)) observed_map_=nullptr;
     if (s.at("scene")!="LevelUp" || !latest_.contains("level")) level_poll_=nullptr;
-    if (map_tick_ && (s.at("scene")=="Battle" || s.at("scene")=="LevelUp") && s.contains("map") &&
+    if (map_.tick && (s.at("scene")=="Battle" || s.at("scene")=="LevelUp") && s.contains("map") &&
         s["map"].contains("last_entry_request") && s.at("tick_ms").is_number_unsigned()) {
         const auto& e=s["map"].at("last_entry_request");
         const auto id=count(e,"index"),type=count(e,"type"),size=count(e,"count"),hash=digest(e,"fingerprint");
         if (e.contains("sample_ms") && e["sample_ms"].is_number_unsigned() &&
-            e["sample_ms"]>map_tick_ && e["sample_ms"]<=s["tick_ms"] &&
+            e.contains("entry_sequence") && e.at("entry_sequence").is_number_unsigned() &&
+            map_.follows(e["sample_ms"],e["entry_sequence"],s["tick_ms"]) &&
             !id.is_null() && !size.is_null() && id<size && size<=512 &&
             !type.is_null() && type>=5 && type<=8 && !hash.is_null() && hash!="0000000000000000")
             latest_["entry"]={{"index",id},{"type",type},{"count",size},{"fingerprint",hash}};
@@ -474,13 +475,16 @@ Json Station::shared_map(const Json& s,const Json& d) {
         !m.at("at").is_number_unsigned() || !m.at("count").is_number_unsigned() ||
         m["count"]==0 || m["count"]>512 || m["at"]>=m["count"] ||
         !m.at("sample_ms").is_number_unsigned() || !s.at("tick_ms").is_number_unsigned() ||
+        !m.contains("entry_sequence") || !m.at("entry_sequence").is_number_unsigned() ||
         !d.contains("nodes") || !d.at("nodes").is_array() || d["nodes"].size()!=m.at("count") ||
         !s.contains("actual") || !s.contains("peer_chapter") || s["actual"]!=s["peer_chapter"] ||
         !s.contains("last_start") || s.at("start_callbacks")!=1 || !s["last_start"].contains("after_ms") ||
         s["last_start"].at("sequence")!=1) return nullptr;
     const auto sample=m["sample_ms"].get<uint64_t>(), now=s["tick_ms"].get<uint64_t>();
     auto hash=digest(m,"fingerprint");
-    if (!sample || sample>now || now-sample>=250 || sample<map_tick_ || hash.is_null() ||
+    auto sequence=m["entry_sequence"].get<uint64_t>();
+    if (!sample || sample>now || now-sample>=250 || sample<map_.tick || sequence<map_.sequence ||
+        hash.is_null() ||
         hash=="0000000000000000") return nullptr;
     auto r=vote(s.at("route"));
     auto a=r["act"].get<std::string>();
@@ -519,7 +523,7 @@ Json Station::shared_map(const Json& s,const Json& d) {
     encoded=material.dump();
     const auto journey=label_bytes(group_,encoded.data(),ULONG(encoded.size()));
     if (receipt.is_null() || journey.is_null()) return nullptr;
-    if (sample!=map_tick_) {map_tick_=sample;++map_sequence_;}
+    if (sample!=map_.tick || sequence!=map_.sequence) {map_={sample,sequence};++map_sequence_;}
     Json point={{"observed",true},{"frame",map_sequence_},{"receipt",receipt},{"journey",journey},{"party",group},
             {"act",a},{"round",r["round"]},{"preference",r["preference"]},
             {"count",m["count"]},{"at",m["at"]},{"fingerprint",hash}};
@@ -679,8 +683,10 @@ Json Station::execute(const Call& q,uint64_t deadline) {
         if (!map_host(s)) return failure(q.id,"wrong_role");
         if (observed.is_null() || observed.at("frame")!=q.level || observed.at("at")!=q.round)
             return failure(q.id,"stale_map_choice");
+        const auto sequence=map_.sequence;
         const auto current=shared_map(s,d);
-        if (current.is_null() || current.at("frame")<q.level) return failure(q.id,"stale_map_choice");
+        if (current.is_null() || current.at("frame")<q.level || sequence!=map_.sequence)
+            return failure(q.id,"stale_map_choice");
         for (auto k:{"receipt","fingerprint","at","count","party","act","round","preference"})
             if (current.at(k)!=observed.at(k)) return failure(q.id,"stale_map_choice");
         if (!available(observed,q) || !available(current,q)) return failure(q.id,"map_choice_unavailable");

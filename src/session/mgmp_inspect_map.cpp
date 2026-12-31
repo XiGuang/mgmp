@@ -19,7 +19,7 @@ constexpr unsigned limit=512;
 constexpr unsigned branch_limit=16;
 struct Exit {uint32_t index=0;const char* blocked=nullptr;bool press=false;};
 struct MapCopy {
-    uint64_t tick=0,digest=0;
+    uint64_t tick=0,digest=0,entry_sequence=0;
     int at=-1,next=-1,selected=-1,entered=-1;
     uint32_t count=0,types[limit]{};
     bool marker=false;
@@ -147,7 +147,7 @@ Json position(int index) { return index<0?Json(nullptr):Json(index); }
 Json summary(const MapCopy& m) {
     char buf[17]{};
     std::snprintf(buf,sizeof(buf),"%016llx",static_cast<unsigned long long>(m.digest));
-    return {{"sample_ms",m.tick},{"fingerprint",buf},{"count",m.count}};
+    return {{"sample_ms",m.tick},{"entry_sequence",m.entry_sequence},{"fingerprint",buf},{"count",m.count}};
 }
 } // namespace
 
@@ -157,8 +157,11 @@ void map_updated(const void* map,const void* entering) noexcept {
     MapCopy m;
     if (!copy(m,map,entering)) m={};
     AcquireSRWLockExclusive(&guard);
+    // Use the same sequence as the native selection receipt. Two updates
+    // can land within a single GetTickCount64 tick.
+    if (entering) ++serial;
+    m.entry_sequence=serial;
     if (entering) {
-        ++serial;
         entry=m;
         current={};
     } else current=m;

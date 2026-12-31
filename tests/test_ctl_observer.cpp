@@ -5,6 +5,9 @@
 #include "mgmp_resolve.h"
 #include "mgmp_leave.h"
 #include <cstring>
+#ifdef MGMP_LAB_PAIR
+#include <timeapi.h>
+#endif
 namespace fixture {
 using namespace mgmp;
 extern void (*place_in_fixture)(void*,void*);
@@ -299,5 +302,13 @@ bool inspect_solo_box(uint64_t (&ids)[4],size_t& count) {
 }
 int main(int argc,char** argv) {
     if (argc!=2 && argc!=3) return 2;
+#ifdef MGMP_LAB_PAIR
+    // The fixture advances a single pipe phase per frame. Keep the peer's
+    // existing Sleep(2) close to 2 ms even on coarse-tick Windows systems.
+    struct PairClock {
+        bool active;
+        ~PairClock() { if (active) timeEndPeriod(1); }
+    } clock{std::strncmp(argv[1],"control-pair",12)==0 && timeBeginPeriod(1)==TIMERR_NOERROR};
+#endif
     return ctl::peer(argc==3,argv[1],argc==3?unsigned(std::stoul(argv[2])):0);
 }

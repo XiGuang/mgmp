@@ -15,6 +15,15 @@ const char* name(Kind);
 bool parse(const std::string& line,Call& out);
 Json failure(uint64_t id,const char* reason,const char* result="refused");
 
+// Local to the paired station. Bind an observed node request to exactly the
+// next native entry after the accepted map, even on a coarse Windows clock.
+struct MapBoundary {
+    uint64_t tick=0,sequence=0;
+    constexpr bool follows(uint64_t at,uint64_t next,uint64_t now) const {
+        return tick && tick<=at && at<=now && next && next==sequence+1;
+    }
+};
+
 // One instance per verified process for the lifetime of the pairing.
 // State lives in the station, outside the game and any player saves.
 class Station {
@@ -40,7 +49,8 @@ private:
     std::string run_;
     Json battle_poll_,skill_poll_,observed_map_,level_poll_;
     uint64_t skill_tick_=0;
-    uint64_t map_tick_=0,map_sequence_=0;
+    MapBoundary map_;
+    uint64_t map_sequence_=0;
     uint64_t poll_tick_=0,poll_sequence_=0;
     lab_digest::History history_;
     Call last_{};
