@@ -56,7 +56,8 @@ class LabTests(unittest.TestCase):
         self.assertNotIn("live_control", cfg["debug"])
         with self.assertRaises(lab.Stop):
             lab.configuration("host", 40000, "a"*32)
-        with tempfile.TemporaryDirectory() as temp, patch.object(lab, "RESULTS", Path(temp)), \
+        # Match the resolved production root even when TEMP uses a Windows 8.3 alias.
+        with tempfile.TemporaryDirectory() as temp, patch.object(lab, "RESULTS", Path(temp).resolve()), \
                 patch.object(lab.subprocess, "check_output", return_value=b"fixture"), \
                 patch.object(lab, "processes", return_value=[]), patch.object(lab, "control") as act:
             run = lab.Lab("home", Path(temp))
@@ -70,6 +71,7 @@ class LabTests(unittest.TestCase):
             path = d/"mgmp.json"
             path.write_text(json.dumps(lab.configuration("solo", run.port, run.key)))
             run.cleanup()
+            self.assertIn("control_config_retired", run.report["checks"])
             self.assertEqual(json.loads(path.read_text()), cfg)
             self.assertNotIn(run.key, json.dumps(run.report))
 
