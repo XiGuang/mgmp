@@ -53,6 +53,33 @@ def reproduction(row, generation):
     return result
 
 
+def sampled_turns(commands, battle, report):
+    """Use the turn hashes already checked on both peers by policy replay."""
+    turns = {}
+    for command in commands:
+        if command.get('battle_id') != battle:
+            continue
+        if command['command'] == 'battle select':
+            packet = command['preview_evidence']
+        elif command['command'] in ('battle confirm', 'battle end-turn'):
+            packet = command['action_evidence']
+        else:
+            continue
+        samples = [packet['before']['readings'][-1]]
+        if command['command'] != 'battle select':
+            samples.extend(r['readings'] for r in packet.get('resolutions', []))
+        if 'after' in packet:
+            samples.append(packet['after']['readings'][-1])
+        for pair in samples:
+            state = pair['host']
+            turn = state['turn']
+            point = dict(rng=state['rng_hash'], state=state['state_hash'], queue=state['queue_depth'])
+            if turns.setdefault(turn, point) != point:
+                report['replay']['turn'] = turn
+                raise lab.Stop('conflicting_turn_samples', 'FAIL')
+    return turns
+
+
 def verify_encounter(row, report, last):
     paired.require_goal_version('encounter', row['binding'])
     proof = policy_replay.audit(row)  # Includes command windows, turn resolutions, upgrades and map return.
@@ -83,10 +110,12 @@ def verify_encounter(row, report, last):
         verified = row['last_return_evidence']['diagnostics'][side]['trace']
         need(all(same(final[k], verified[k]) for k in (
             'source', 'backlog', 'partial', 'oversized', 'first_fault', 'combat')), 'changed_final_trace')
+    turns = sampled_turns(commands, proof['battle_id'], report)
+    need(turns and max(turns) < proof['compared_turns'], 'turn_outside_trace', 'FAIL')
     if not last:
         return
     report.update(battles=1, verified_actions=proof['verified_actions'], last_verified_turn=proof['last_verified_turn'],
-                  compared_turns=proof['compared_turns'], coverage=proof['coverage'],
+                  compared_turns=proof['compared_turns'], sampled_turns=len(turns), coverage=proof['coverage'],
                   battle_actions=counts, confirmed_upgrades=totals['confirmed_upgrades'],
                   player_actions=totals['player_actions'], host_actions=totals['host_actions'],
                   guest_actions=totals['guest_actions'], common_map_return='PASS')
@@ -96,7 +125,7 @@ def verify_encounter(row, report, last):
         skill = receipt.get('skill') or dict(kind='endturn', index=0)
         inputs.append((receipt['turn'], receipt['owner'], receipt['actor'], skill['kind'],
                        skill['index'], receipt.get('target')))
-    return proof['battle_id'], inputs
+    return proof['battle_id'], inputs, turns
 
 
 def verify_session(root, report):
@@ -172,6 +201,8 @@ def review(root, logs=()):
                 first = trace['first_divergence']
                 if first:
                     report['replay']['trace_turn'] = first['turn']
+                    if 'fields' in first:
+                        report['replay']['trace_fields'] = first['fields']
                 raise lab.Stop((first or trace['issues'][0])['code'], trace['status'])
             if (trace['versions'] != [lab.BUILD]*2 or trace['compared_turns'] != report['compared_turns']
                     or any(trace['sides'][s]['coverage'] != report['coverage'][s] for s in sync.SIDES)):

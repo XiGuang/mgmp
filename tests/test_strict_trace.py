@@ -66,14 +66,29 @@ class StrictTrace(unittest.TestCase):
         self.assertEqual(r["sides"]["host"]["coverage"], {"attack": 3})
         self.assertEqual(r["sides"]["guest"]["coverage"], {"endturn": 3})
         self.assertEqual(compare(self.h, self.g)['sides']['guest']['hashes'], 3)
+        self.assert_issue(compare(self.h, self.g, 3), "insufficient_completed_battles", "INCONCLUSIVE")
+
+    def test_archive_binds_the_same_battle_inputs_and_sampled_turns(self):
         expected = [(0, 'host', 0, 'attack', 0, [2, 2]), (1, 'guest', 1, 'endturn', 0, None)]
         key = '000000000000000a'
-        self.assertEqual(compare(self.h, self.g, expected_encounter=(key, expected))['status'], 'PASS')
-        self.assert_issue(compare(self.h, self.g, expected_encounter=('d'*16, expected)),
+        sample = dict(rng='0000000000000abc', state='0000000000000cde', queue=0)
+        evidence = (key, expected, {1: sample, 0: sample})
+        self.assertEqual(compare(self.h, self.g, expected_encounter=evidence)['status'], 'PASS')
+        self.assert_issue(compare(self.h, self.g, expected_encounter=('d'*16, expected, evidence[2])),
                           'unbound_battle', 'INCONCLUSIVE')
-        self.assert_issue(compare(self.h, self.g, expected_encounter=(key, expected[::-1])),
+        self.assert_issue(compare(self.h, self.g, expected_encounter=(key, expected[::-1], evidence[2])),
                           'unbound_inputs', 'INCONCLUSIVE')
-        self.assert_issue(compare(self.h, self.g, 3), "insufficient_completed_battles", "INCONCLUSIVE")
+        self.assert_issue(compare(self.h, self.g, expected_encounter=(key, expected, {0: sample, 1: sample, 3: sample})),
+                          'missing_sampled_turn', 'INCONCLUSIVE')
+        for field, old, new in [('rng', '0abc', '0abd'), ('state', '0cde', '0cdf'), ('queue', 'queue=0', 'queue=2')]:
+            with self.subTest(field=field):
+                host, guest = (replace(log, old, new) for log in (self.h, self.g))
+                self.assertEqual(compare(host, guest)['status'], 'PASS')
+                mismatch = compare(host, guest, expected_encounter=evidence)
+                self.assert_issue(mismatch, 'archive_turn_hash')
+                first = mismatch['first_divergence']
+                self.assertEqual((first['turn'], first['fields']), (0, [field]))
+                self.assert_issue(compare(host, self.g, expected_encounter=evidence), 'turn_hash')
 
     def test_differing_components_and_preceding_action(self):
         for key, old, new in (("state", "0cde", "0cdf"), ("queue", "queue=0", "queue=1"),
