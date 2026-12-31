@@ -647,6 +647,10 @@ Json Station::execute(const Call& q,uint64_t deadline) {
                 if (offset>=rows.size()) return failure(q.id,"unknown_actor_page");
                 auto& page=result["actors"]=Json::array();
                 for (size_t i=offset;i<offset+24 && i<rows.size();++i) page.push_back(rows[i]);
+#ifdef MGMP_LOCAL_HOME_PROBE
+                if (!input.is_null() && !battle::occupants(page,b.at("input"),rows.size(),offset))
+                    return failure(q.id,"invalid_occupants");
+#endif
                 detail["page"]=q.act;
                 detail["more"]=offset+page.size()<rows.size();
             }

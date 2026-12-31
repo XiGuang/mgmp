@@ -272,6 +272,43 @@ class Policy(unittest.TestCase):
         old = dict(attack, reason='available_attack')
         self.assertEqual(battle_player.target(old, dict(origin=origin), [option], 57), option)
 
+    def test_after_a_kill_or_displacement_only_target_current_occupants(self):
+        self.point['skills'] = [dict(kind='spell', index=0)]
+        self.rows[3]['tile'] = [0, 1]
+        for row in self.rows:
+            row['current'] = dict(tile=row['tile'], hp=row['hp'])
+        # The turn hash still contains the victim at [0,1]. A legal direction
+        # at the next poll would hit its corpse or an empty square.
+        self.rows[3]['current'] = None
+        after = battle_player.choose(self.point, self.rows, spell=True)
+        self.assertIsNone(after['skill'])
+        self.assertEqual([r['slot'] for r in after['opponents']], [5])
+        self.rows[0]['current']['tile'] = [2, 1]
+        self.rows[5]['current'] = dict(tile=[2, 2], hp=1)
+        self.rows[1]['current']['tile'] = [1, 1]
+        now = battle_player.choose(self.point, self.rows, spell=True)
+        self.assertEqual(now['opponents'], [dict(slot=5, tile=[2, 2], hp=1)])
+        self.assertEqual(now['allies'], [[1, 1]])
+        self.assertEqual(now['ranking'], dict(boundary=[0, 0], tile=[2, 1], basis='poll'))
+        self.assertEqual(now['skill']['kind'], 'spell')
+        self.assertEqual(self.rows[3]['tile'], [0, 1])
+        with self.assertRaisesRegex(lab.Stop, 'no_safe_native_target'):
+            battle_player.target(now, dict(origin=[2, 1]), [dict(mode=0, x=0, y=1)], 57)
+
+    def test_local_board_does_not_fall_back_to_turn_hash_rows(self):
+        state = samples()['guest']
+        state['battle'].update(count=1, page=0, more=False, last_player=None)
+        state['actor'] = 0
+        driver = Mock(last_agreed=dict(readings=[dict(guest=state)]))
+        row = self.rows[0]
+        driver.call.return_value = dict(dispatched=False, state=state, actors=[row])
+        for invalid in ({}, dict(current=None), dict(current=dict(tile=[0, 0], hp=0)),
+                        dict(current=dict(hp=True, tile=[0, 0])), dict(current=dict(hp=1, tile=[0, -1])),
+                        dict(current=dict(hp=1, tile=[0, 0], owner='host'))):
+            row.update(invalid)
+            with self.assertRaisesRegex(lab.Stop, 'missing_current'):
+                battle_player.actors(driver, self.point, local=True)
+
     def test_move_attack_end_distinguishes_boundary_from_native_origin(self):
         self.point['last_player'] = dict(ability(), target=[0, 2], turn=7, actor=0)
         attack = battle_player.choose(self.point, self.rows)
