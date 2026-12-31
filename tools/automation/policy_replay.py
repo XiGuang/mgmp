@@ -58,6 +58,12 @@ def decision(row, command, start, states):
     ability = command['command'] == 'battle confirm'
     outcome = 'ability_applied_both' if ability else 'end_turn_synchronized'
     require(row['result'] == ('common_map_return' if final else outcome), 'decision_outcome_mismatch')
+    # Original station 10 reports predate the separate ranking hint.
+    if 'ranking' in row:
+        hint = row['ranking']
+        require(sync.vector(hint['boundary']) and all(0 <= n < 1024 for n in hint['boundary'])
+                and same(hint, battle_player.ranking(start, hint['boundary']))
+                and (ability or 'origin' not in row), 'decision_position_mismatch')
     if not ability:
         require(row['reason'] in ('no_attack_or_move', 'no_mobile_ai')
                 and row['skill'] is None and 'goal' not in row and receipt['kind'] == 'endturn',

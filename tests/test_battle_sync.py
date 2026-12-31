@@ -234,6 +234,20 @@ class Policy(unittest.TestCase):
         self.assertIsNone(battle_player.choose(self.point, self.rows)['skill'])
         self.assertEqual(battle_player.choose(self.point, self.rows)['reason'], 'no_mobile_ai')
 
+    def test_move_attack_end_distinguishes_boundary_from_native_origin(self):
+        self.point['last_player'] = dict(ability(), target=[0, 2], turn=7, actor=0)
+        attack = battle_player.choose(self.point, self.rows)
+        self.assertEqual(attack['ranking'], dict(boundary=[0, 0], basis='last_move', tile=[0, 2]))
+        self.assertNotIn('origin', attack)
+        self.point.update(last_player=dict(ability('attack'), target=[0, 2], turn=7, actor=0), skills=[])
+        end = battle_player.choose(self.point, self.rows)
+        self.assertIsNone(end['skill'])
+        self.assertNotIn('origin', end)
+        self.assertEqual(end['ranking'], dict(boundary=[0, 0], basis='boundary', tile=[0, 0]))
+        for change in (dict(actor=2), dict(turn=6)):
+            self.point['last_player'] = dict(dict(ability(), target=[0, 2], turn=7, actor=0), **change)
+            self.assertEqual(battle_player.choose(self.point, self.rows)['ranking'], end['ranking'])
+
     def test_exact_observed_options_and_new_origin_after_move(self):
         plan = battle_player.choose(self.point, self.rows)
         choices = [dict(mode=0, x=1, y=0), dict(mode=0, x=0, y=2), dict(mode=0, x=2, y=1)]
@@ -426,6 +440,8 @@ class Previews(unittest.TestCase):
         self.assertEqual((outcome['reason'], outcome['status']), ('action_limit', 'INCONCLUSIVE'))
         self.assertEqual([e[1]['command'] for e in self.writes], ['battle select', 'battle confirm'])
         self.assertEqual(d.policy[0]['goal'], dict(mode=0, x=5, y=2))
+        self.assertEqual(d.policy[0]['ranking'], dict(boundary=[3, 4], basis='boundary', tile=[3, 4]))
+        self.assertEqual(d.policy[0]['origin'], [3, 4])
         proof = policy_replay.audit(self.report.report)
         self.assertEqual((proof['status'], proof['verified_actions'], proof['reason']),
                          ('INCONCLUSIVE', 1, 'missing_policy_return'), proof)
@@ -1014,6 +1030,20 @@ class ReturnChecks(unittest.TestCase):
                  allies=[], opponents=[dict(slot=6, hp=5, tile=[5, 2])], synchronized=True,
                  result='common_map_return', receipt=report['commands'][-1]['receipt'])]
         return json.loads(json.dumps(report))
+
+    def test_policy_does_not_accept_an_invented_position_or_move(self):
+        report = self.policy_packet()
+        end, spell = report['battle_policy']
+        for row in (end, spell):
+            row['ranking'] = dict(boundary=[3, 1], basis='boundary', tile=[3, 1])
+        self.assertEqual(policy_replay.audit(report)['status'], 'PASS')
+        end['origin'] = [3, 1]
+        self.assertEqual(policy_replay.audit(report)['reason'], 'decision_position_mismatch')
+        del end['origin']
+        spell['ranking']['basis'] = 'last_move'
+        self.assertEqual(policy_replay.audit(report)['reason'], 'decision_position_mismatch')
+        spell['ranking'].update(basis='boundary', tile=[3, True])
+        self.assertEqual(policy_replay.audit(report)['reason'], 'decision_position_mismatch')
 
     def test_policy_recomputes_both_directions_and_requires_return(self):
         report = self.policy_packet()

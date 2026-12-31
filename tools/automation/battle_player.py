@@ -56,13 +56,19 @@ def actors(driver, point):
     return roster
 
 
+def ranking(point, boundary):
+    """This is a targeting hint. Only a fresh native target list supplies an origin."""
+    last = point.get('last_player')
+    moved = (last and last.get('actor') == point['actor'] and last.get('turn') == point['turn']
+             and last.get('kind') == 'ability' and last['skill']['kind'] == 'move')
+    return dict(boundary=boundary, basis='last_move' if moved else 'boundary',
+                tile=last['target'] if moved else boundary)
+
+
 def choose(point, roster, *, spell=False):
     """Pick a button without assuming that pressing it will apply an action."""
-    origin = roster[point['actor']]['tile']
-    last = point.get('last_player')
-    if (last and last.get('actor') == point['actor'] and last.get('turn') == point['turn']
-            and last.get('kind') == 'ability' and last['skill']['kind'] == 'move'):
-        origin = last['target']
+    hint = ranking(point, roster[point['actor']]['tile'])
+    origin = hint['tile']
     foes = [r for r in roster if usable(r) and r.get('owner') == 'ai'
             and r.get('controller') in ('generic', 'pattern')]
     friends = [r['tile'] for r in roster if usable(r) and r.get('owner') in sync.SIDES
@@ -86,7 +92,7 @@ def choose(point, roster, *, spell=False):
                 break
     else:
         why = 'no_mobile_ai'
-    return dict(skill=skill, reason=why, origin=origin, allies=friends,
+    return dict(skill=skill, reason=why, ranking=hint, allies=friends,
                 opponents=[dict(slot=r['slot'], tile=r['tile'], hp=r['hp']) for r in foes])
 
 
