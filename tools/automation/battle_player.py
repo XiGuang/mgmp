@@ -27,7 +27,7 @@ def usable(row):
             and all(0 <= n < 1024 for n in row['tile']))
 
 
-def actors(driver, point):
+def actors(driver, point, *, local=False):
     """Read paged public slots at the same boundary as the paired roster digest."""
     side = point['owner']
     prior = driver.last_agreed['readings'][-1][side]
@@ -53,14 +53,25 @@ def actors(driver, point):
         for row in rows:
             check(type(row) is dict and sync.number(row.get('slot')) and row['slot'] == len(roster),
                   'invalid_actor_page', 'FAIL')
+            if local:
+                here = row.get('current')
+                check('current' in row and (here is None or
+                      (type(here) is dict and set(here) == {'tile', 'hp'} and sync.vector(here.get('tile'))
+                       and all(0 <= n < 1024 for n in here['tile'])
+                       and sync.number(here.get('hp'), 2**31-1) and here['hp'] > 0)),
+                      'missing_current_board', 'INCONCLUSIVE')
             roster.append(row)
     actor = roster[point['actor']]
     check(usable(actor) and actor.get('owner') == side, 'unusable_actor', 'INCONCLUSIVE')
+    if local:
+        check(actor['current'] is not None, 'missing_current_actor', 'INCONCLUSIVE')
     return roster
 
 
-def ranking(point, boundary):
+def ranking(point, boundary, current=None):
     """This is a targeting hint. Only a fresh native target list supplies an origin."""
+    if current is not None:
+        return dict(boundary=boundary, basis='poll', tile=current)
     last = point.get('last_player')
     moved = (last and last.get('actor') == point['actor'] and last.get('turn') == point['turn']
              and last.get('kind') == 'ability' and last['skill']['kind'] == 'move')
@@ -70,7 +81,11 @@ def ranking(point, boundary):
 
 def choose(point, roster, *, spell=False):
     """Pick a button without assuming that pressing it will apply an action."""
-    hint = ranking(point, roster[point['actor']]['tile'])
+    actor = roster[point['actor']]
+    current = actor.get('current')
+    hint = ranking(point, actor['tile'], current and current['tile'])
+    if current:
+        roster = [dict(r, **r['current']) for r in roster if r['current'] is not None]
     origin = hint['tile']
     foes = [r for r in roster if usable(r) and r.get('owner') == 'ai'
             and r.get('controller') in ('generic', 'pattern')]
@@ -83,7 +98,7 @@ def choose(point, roster, *, spell=False):
     if foes:
         near = distance(origin, foes[0]['tile']) == 1
         order = [('attack', 'adjacent_ai')] if near else []
-        if spell:
+        if spell and (not current or near):
             order.append(('spell', 'scenario_spell'))
         if not near:
             order.append(('move', 'approach_ai'))
@@ -156,7 +171,7 @@ def run(driver, limit, seed=57, spells=False, interrupted=lambda: False, *, leve
         check(point['status'] == 'PASS', point['reason'], point['status'])
         check(point['battle_id'] == battle, 'battle_changed', 'INCONCLUSIVE')
         side = point['owner']
-        board = actors(driver, point)
+        board = actors(driver, point, local=levelups and driver.kit is None)
         plan = choose(point, board, spell=spells and side not in used)
         skill = plan['skill']
         check(skill or point.get('end_point'), 'no_ready_input', 'INCONCLUSIVE')
@@ -177,6 +192,9 @@ def run(driver, limit, seed=57, spells=False, interrupted=lambda: False, *, leve
                       and selected.get('confirm_skill') == skill, 'no_ready_target', 'INCONCLUSIVE')
                 poll = driver.last_agreed['readings'][-1][side]['battle']['input']
                 data = sync.local_targets(poll, skill)
+                if plan['ranking']['basis'] == 'poll':
+                    check(data and data['origin'] == plan['ranking']['tile'],
+                          'actor_moved_before_target', 'INCONCLUSIVE')
                 goal = target(plan, data, selected['targets'], seed+record['step'])
                 record.update(goal=goal, origin=data['origin'], candidates=len(selected['targets']))
                 driver.save(driver)

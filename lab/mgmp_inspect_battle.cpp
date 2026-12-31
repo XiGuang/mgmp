@@ -50,6 +50,11 @@ struct Poll {
     Preview preview{};
     Candidate captured{};
     TargetList targets{};
+#ifdef MGMP_LOCAL_HOME_PROBE
+    struct Occupant { TargetPoint tile{}; int hp=0; };
+    Occupant occupants[roster_limit]{};
+    bool board=false;
+#endif
 };
 struct Apply {
     int slot=-1;
@@ -146,14 +151,19 @@ Actor solo_actor(const void* key,uint64_t gen) noexcept {
     return a;
 }
 
+const void* character_list(const void* component) noexcept {
+    static_assert(kComp_Entity==kTC_Scene);
+    const void *entity=nullptr,*scene=nullptr,*holder=nullptr,*list=nullptr;
+    return read(component,kComp_Entity,entity) && read(entity,kScene_Sub,scene) &&
+        read(scene,kSub_Holder,holder) && read(holder,kHolder_List,list)?list:nullptr;
+}
+
 // Solo has no shared hash or authoritative split. Keep starting slots stable
 // through a reorder, death or summon; never follow a missing actor's pointer.
 bool solo_boundary(Battle& s,const void* tc) noexcept {
-    const void *scene=nullptr,*sub=nullptr,*holder=nullptr,*list=nullptr,*data=nullptr;
+    const void *list=character_list(tc),*data=nullptr;
     uint32_t count=0;
-    if (!read(tc,kTC_Scene,scene) || !read(scene,kScene_Sub,sub) ||
-        !read(sub,kSub_Holder,holder) || !read(holder,kHolder_List,list) ||
-        !read(list,kList_Count,count) || !count || count>roster_limit || !read(list,kList_Data,data))
+    if (!read(list,kList_Count,count) || !count || count>roster_limit || !read(list,kList_Data,data))
         return false;
     const bool fresh=s.online || !s.ordinal || s.list!=list;
     if (fresh) {
@@ -247,6 +257,33 @@ bool origin_of(const void* actor,TargetPoint& tile) noexcept {
     return read(actor,kChar_TObj,object) && read(object,kTObj_Owner,owner) && owner==actor &&
            read(object,kTObj_Tile,tile) && tile.x>=0 && tile.x<1024 && tile.y>=0 && tile.y<1024;
 }
+
+#ifdef MGMP_LOCAL_HOME_PROBE
+// A second input within a turn can follow movement, a kill or knockback.
+// Walk the requesting actor's current scene, never a stored object. Keep
+// the hashed NextTurn rows unchanged even when a slot has disappeared.
+bool occupants(Poll& p,const void* actor) noexcept {
+    const void *list=character_list(actor),*data=nullptr;
+    uint32_t count=0;
+    if (!list || list!=sample.list || !read(list,kList_Count,count) || !count ||
+        count>roster_limit || !read(list,kList_Data,data)) return false;
+    bool seen[roster_limit]{};
+    for (unsigned i=0;i<count;++i) {
+        const void* key=nullptr;
+        if (!read(data,sizeof(void*)*i,key) || !key) return false;
+        const int slot=match(sample.boundary,key);
+        if (slot<0) continue; // no public slot for a summon or a reused address
+        if (seen[slot]) return false;
+        seen[slot]=true;
+        uint8_t dead=0;
+        int hp=0;
+        if (!read(key,kChar_Dead,dead) || !read(key,kChar_HP,hp)) return false;
+        auto& row=p.occupants[slot];
+        if (!dead && hp>0 && origin_of(key,row.tile)) row.hp=hp;
+    }
+    return p.occupants[p.slot].hp>0;
+}
+#endif
 
 Json hex64(uint64_t v) {
     if (!v) return nullptr;
@@ -409,6 +446,9 @@ void battle_boundary(const void* tc,bool online) noexcept {
         }
         sample.online=true;
         sample.boundary=b;
+#ifdef MGMP_LOCAL_HOME_PROBE
+        sample.list=character_list(tc);
+#endif
     } else if (!solo_boundary(sample,tc)) {sample={};return;}
     // NextTurn only. Even scenery occupies AI slots. A controller type
     // is evidence of behaviour, never proof of faction or hostility.
@@ -489,6 +529,9 @@ void battle_poll(const void* brain,const void* result,bool intercepted) noexcept
         p.waiting=true;
         p.intercepted=intercepted;
         skills(p,actor);
+#ifdef MGMP_LOCAL_HOME_PROBE
+        if (sample.online && !intercepted) p.board=occupants(p,actor);
+#endif
     }
     // The selected ability or hovered tile can change without a new request.
     p.preview=preview(p,brain,actor);
@@ -744,6 +787,16 @@ Json battle_snapshot(bool in_battle,bool can_play,uint64_t now,bool show_previou
         input={{"actor",p.slot},{"owner",owner(a.owner)},{"local_poll",!p.intercepted},
                {"request",p.request},{"poll_ms",p.tick},{"slots_read",p.complete},
                {"slots",Json::array()},{"legal_targets",nullptr}};
+#ifdef MGMP_LOCAL_HOME_PROBE
+        if (p.board) {
+            auto& board=input["occupants"]=Json::array();
+            for (unsigned i=0;i<b.count;++i) {
+                const auto& row=p.occupants[i];
+                if (row.hp>0) board.push_back({{"tile",{row.tile.x,row.tile.y}},{"hp",row.hp}});
+                else board.push_back(nullptr);
+            }
+        }
+#endif
         {
             const auto* reason=p.intercepted?"not_local":
                 (!p.button_tick || now<p.button_tick || now-p.button_tick>max_poll_age)?"unobserved":

@@ -100,6 +100,8 @@ class LocalEncounter(unittest.TestCase):
             self.assertTrue(result['returned'])
             self.assertEqual(probe.report['synchronized_battle_actions'], dict(host=1, guest=1))
             self.assertEqual(probe.report['confirmed_upgrades'], dict(host=1, guest=1))
+            self.assertEqual([row['ranking'] for row in probe.report['battle_policy']],
+                             [dict(boundary=[x, 1], basis='poll', tile=[3, 4]) for x in (2, 3)])
             self.assertTrue(json.loads((probe.root / 'last-agreed.json').read_bytes())['last_agreed'])
         else:
             self.assertIn('joint_map_verified', probe.report['checks'])
