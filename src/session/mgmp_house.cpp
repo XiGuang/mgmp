@@ -345,7 +345,9 @@ void house_set_base(uintptr_t base) {
     g.base            = base;
     g.director_slot   = (const void**)addr_of_data(D_MewDirectorPtr);
     g.app_base_slot   = (const void**)addr_of_data(D_ApplicationBase);
+#ifndef MGMP_LOCAL_MENU_PROBE
     g.screen_bounds   = (const float*)(base + kRva_ScreenBounds);
+#endif
     g.update_cached   = (FnSceneUpdateCachedList)addr_of_call(C_SceneUpdateCachedList);
     g.loc_under_point = (FnHouseLocUnderPoint)addr_of_call(C_HouseLocationUnderPoint);
     g.place_cat       = (FnPlaceCat)addr_of_call(C_CatPlacementPlaceCat);

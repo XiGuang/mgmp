@@ -4,14 +4,16 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import socket
 import sqlite3
 import time
 
 if __package__:
-    from . import lab, local_profiles
+    from . import duo, lab, local_profiles
 else:
+    import duo
     import lab
     import local_profiles
 
@@ -283,8 +285,10 @@ class LocalMenu(LocalPair):
         super().prepare()
         lab.check((self.bin / "mgmp_loader.exe").is_file(), "local_loader_unavailable")
         cache = (self.bin.parent / "CMakeCache.txt").read_text(encoding="utf-8").splitlines()
+        control = "ON" if self.keys else "OFF"
         lab.check({"MGMP_LOCAL_MENU_PROBE:BOOL=ON", "MGMP_LIVE_INSPECT:BOOL=ON",
-                   "MGMP_LIVE_CONTROL:BOOL=OFF"}.issubset(cache)
+                   "MGMP_LAB_PAIR:BOOL=OFF", "MGMP_LIVE_CONTROL:BOOL=" + control}.issubset(cache)
+                  and (not self.keys or "MGMP_LOCAL_HOME_PROBE:BOOL=ON" in cache)
                   and self.marker in (self.bin / "mgmp.dll").read_bytes(),
                   "requires_local_menu_build")
         self.prepare_profiles()
@@ -436,22 +440,124 @@ class LocalHome(LocalMenu):
         raise lab.Stop("home_unconfirmed", "INCONCLUSIVE")
 
 
+class LocalBox(LocalHome):
+    marker = b"LOCAL CONTROL PROBE:"
+    run_prefix = "local-box-"
+
+    def __init__(self, game, build):
+        super().__init__(game, build)
+        self.keys = {side: secrets.token_hex(16) for side in duo.SIDES}
+        self.report.update(scenario="local-box", box_counts={}, box_roundtrip={})
+
+    def profile(self, role):
+        cfg = lab.configuration(role, self.port)
+        cfg["debug"].update(live_control=True, control_key=self.keys[role])
+        return cfg
+
+    def check_control(self, role, command):
+        lab.check(command in ("box add", "box remove") and role in self.keys
+                  and set(self.clients) == set(self.keys)
+                  and lab.processes_match(lab.processes(), self.clients), "control_process_changed")
+        folder = self.root / role
+        lab.check(lab.sha(folder / "mgmp_ctl.exe") == lab.sha(self.bin / "mgmp_ctl.exe")
+                  and json.loads((folder / "mgmp.json").read_bytes()) == self.profile(role),
+                  "deployment_changed")
+        lab.check(lab.campaign_files() == self.before, "campaign_changed", "FAIL")
+        self.verify_fixtures()
+        return folder, self.clients[role]["pid"]
+
+    def boxes(self):
+        views = {side: self.read(side) for side in duo.SIDES}
+        duo.verify_session(views, self.connected_run)
+        for view in views.values():
+            s = view["state"]
+            lab.check(s["scene"] == "House" and s["scene_controllable"] is True
+                      and s["stage"] == "home" and s["switching"] is False
+                      and s.get("home_source") == "session_home" and s.get("lab_mirror_live") is True
+                      and s.get("app_layout") is True and s.get("save_idle") is True
+                      and not s.get("cats_truncated") and s["local"]["ready"] is False
+                      and s["remote"]["ready"] is False, "box_scene_changed", "FAIL")
+        return views
+
+    def move(self, side, action, cat, roster, views):
+        peer = "guest" if side == "host" else "host"
+        previous = views[side]["state"]["local"]
+        self.dispatch(side, "box " + action, cat=cat[0])
+        updated = {owner: list(cats) for owner, cats in roster.items()}
+        if action == "add":
+            updated[side].append(cat)
+        else:
+            updated[side].remove(cat)
+        # A native receipt is local. Only the immediately preceding remote
+        # revision is allowed to lag while the peer applies this placement.
+        until = time.monotonic() + 10
+        while time.monotonic() < until:
+            current = self.boxes()
+            local = current[side]["state"]["local"]
+            remote = current[peer]["state"]["remote"]
+            duo.verify_party(current[side], side, updated)
+            lab.check(local["revision"] > previous["revision"]
+                      and current[side]["state"]["remote"] == current[peer]["state"]["local"]
+                      and remote in (previous, local), "box_revision_changed", "FAIL")
+            duo.verify_party(current[peer], peer, updated if remote == local else roster)
+            if remote == local:
+                self.report["box_counts"].setdefault(side, []).append(len(local["ids"]))
+                return updated, current
+            time.sleep(.08)
+        raise lab.Stop("box_replication_timeout", "INCONCLUSIVE")
+
+    def pack(self):
+        views = self.boxes()
+        roster = {side: [] for side in duo.SIDES}
+        for side, view in views.items():
+            duo.verify_party(view, side, roster)
+            lab.check(view["state"].get("empty_box_verified") is True, "box_already_in_use")
+        selected = duo.distinct_party(*(duo.residents(views[side]) for side in duo.SIDES))
+        for side, cats in selected.items():
+            indoor = {c["id"] for c in views[side]["data"]["cats"]
+                      if c.get("saved_outdoor") is False and c.get("live_location") == "assigned"}
+            for cat in cats:
+                roster, views = self.move(side, "add", cat, roster, views)
+            # Only the exact original room can receive a returning resident.
+            move = next((cat for cat in cats if cat[0] in indoor), None)
+            if move:
+                for action in ("remove", "add"):
+                    roster, views = self.move(side, action, move, roster, views)
+            else:
+                self.report["uncovered"].append(side + "_box_removal")
+            self.report["box_roundtrip"][side] = "PASS" if move else "NOT_RUN"
+        for side, view in views.items():
+            duo.verify_party(view, side, selected)
+        self.mark("four_paired_identities")
+        lab.check("PASS" in self.report["box_roundtrip"].values(), "no_indoor_roundtrip", "INCONCLUSIVE")
+        return selected
+
+    def finish_session(self, last_tick, peer_port):
+        super().finish_session(last_tick, peer_port)
+        self.roster = self.pack()
+        lab.check(self.peer_port() == peer_port, "loopback_connection_changed", "FAIL")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game", type=Path, help="Path to the game directory or executable")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--mod", action="store_true", help="Use the separate local menu probe build")
     mode.add_argument("--home", action="store_true", help="Open two distinct backed-up homes in lab mirrors")
+    mode.add_argument("--box", action="store_true", help="Verify native placement and both owners over loopback")
     mode.add_argument("--interactive", action="store_true", help="Wait for both native test games to exit")
     parser.add_argument("--build", type=Path)
     parser.add_argument("--skip-intro", action=argparse.BooleanOptionalAction,
-                        help="Hold to skip the opening with --mod or --home (default on)")
+                        help="Hold to skip the opening in mod scenarios (default on)")
     args = parser.parse_args()
-    if args.skip_intro is not None and not (args.mod or args.home):
-        parser.error("--skip-intro requires --mod or --home")
+    if args.skip_intro is not None and not (args.mod or args.home or args.box):
+        parser.error("--skip-intro requires --mod, --home or --box")
     game = args.game / "Mewgenics.exe" if args.game.is_dir() else args.game
-    build = args.build or lab.ROOT / ("build_local_home" if args.home else "build_local_menu")
-    if args.home:
+    default = "build_local_control" if args.box else "build_local_home" if args.home else "build_local_menu"
+    build = args.build or lab.ROOT / default
+    if args.box:
+        probe = LocalBox(game, build)
+    elif args.home:
         probe = LocalHome(game, build)
     else:
         probe = LocalMenu(game, build) if args.mod else NativePair(game, build, args.interactive)

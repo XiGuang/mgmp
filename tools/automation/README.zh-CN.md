@@ -11,7 +11,7 @@ python -B tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --interactive
 
 第一条是冒烟测试，检查三次窗口响应后自动请求关闭。第二条保留两个原生窗口，允许分别使用测试槽，手动退出两个窗口后再核对结果。两条都不加载模组。仅适用于本次验证的旧版离线目录及其已有配置，登记版 Steam 安装请用下一节。
 
-**自动跳过开场**　下文的 `--mod` 和 `--home` 测试默认自动跳过。需要完整播放时追加 `--no-skip-intro`。两个原生窗口模式无法确认开场场景，保留原有行为。
+**自动跳过开场**　下文的模组测试默认自动跳过。需要完整播放时追加 `--no-skip-intro`。两个原生窗口模式无法确认开场场景，保留原有行为。
 
 脚本只在对应的隔离测试档临时添加 F7 跳过绑定。若已有 F7 绑定或三个跳过绑定，会等待正常播放。脚本按两端各自的进程号找到游戏窗口，在可操作的开场 `Cutscene` 上长按一次，场景切换或达到四秒时松开。不移动鼠标或切换前台。报告的 `intro.host`、`intro.guest` 记录按键状态、长按时长和从启动加载器到菜单的毫秒数。
 
@@ -49,6 +49,17 @@ python -B tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --home
 两端握手并通过菜单持续采样后，脚本才把准备好的目录改名为 `mgmp-lab`。实验版核对档案角色、Play 按钮和本地选档列表，预览一号测试槽，再由原有测试存档流程创建各自的 `mx*.sav` 工作副本。原生选档点击仍受限。此模式自动退出，不提供手动游玩。
 
 查看 `build/test-results/local-home-*/report.json`。通过要求同一会话和端口上的两个小屋连续三轮可操作，帧时间戳递增，实时文件名与工作副本一致，数据库空闲，应用对象字段可读，符合条件的猫全部匹配场景实体，冒险箱四个位置均为空。退出后再次核对原战役和两份测试槽的字节。报告不包含存档内容、账号或猫咪编号。工作副本、备份和本机日志只留在本地。
+
+**双端自动装箱**　需要单独构建本地控制版。沿用上面的实机授权、战役备份、游戏版本和双住宅前提。只读 `--home` 不接受这个构建。
+
+```powershell
+cmake -S . -B build_local_control -A x64 -DMGMP_BUILD_TESTS=ON -DMGMP_LIVE_INSPECT=ON -DMGMP_LIVE_CONTROL=ON -DMGMP_LAB_PAIR=OFF -DMGMP_LOCAL_MENU_PROBE=ON -DMGMP_LOCAL_HOME_PROBE=ON
+cmake --build build_local_control --config Release --target mgmp mgmp_ctl mgmp_loader test_resolve_legacy
+ctest --test-dir build_local_control -C Release -R '^test_resolve_legacy$' -V --no-tests=error
+python -B tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --box
+```
+
+两端通过进家检查后，用各自 PID 和本轮独立密钥操作本地管道。选择四个不同身份，每方装入两只猫，仅对有明确原房间的猫执行移出再放回。每步要求原版操作回执、双端名单版本、身份和归属一致。查看 `build/test-results/local-box-*/report.json` 的 `box_counts`、`box_roundtrip` 和 `operations`。没有可移出成员的一侧记为 `NOT_RUN`，双方都无法验证移出则整轮为 `INCONCLUSIVE`。结束后检查存档并注销控制配置。该流程止于装箱，未覆盖准备和出发。
 
 单独验证启动配置与 TCP 握手可运行下列回归。它创建两个独立的测试进程，用同一个配置生成函数指定两端角色。只接受回环监听、双方 Ready、相同非零会话编号及正常关闭。游戏场景、资源索引及存档使用测试数据。
 

@@ -512,6 +512,7 @@ class Lab:
         check(processes_match(all_games, self.clients), "unexpected_process")
         self.mark(role + "_module_and_pid")
         history = self.report.setdefault("startup", {}).setdefault(role, [])
+        expected_role = {"off": "solo", "client": "guest", "host": "host"}[self.profile(role)["net"]["role"]]
         until = time.monotonic() + self.menu_timeout
         while time.monotonic() < until:
             try:
@@ -523,7 +524,7 @@ class Lab:
                 continue
             if on_startup:
                 on_startup(s)
-            if startup(history, s) and s["role"] == ("solo" if role in self.keys else role):
+            if startup(history, s) and s["role"] == expected_role:
                 check(len(list(folder.glob("mgmp_trace_*.log"))) == 1, "missing_trace")
                 self.mark(role + "_menu_and_trace")
                 check(s.get("battle") == {"observed": False, "reason": "outside_battle"},
@@ -579,6 +580,9 @@ class Lab:
         check(result["ok"], "command_" + result["result"],
               {"timeout": "INCONCLUSIVE", "refused": "BLOCKED"}.get(result["result"], "FAIL"))
         check(record["dispatched"] and result["replayed"] is False, "invalid_receipt", "FAIL")
+        if command in ("box add", "box remove"):
+            check(record["reason"] == command.replace(" ", "_") + "_observed"
+                  and not record["confirmation_dispatched"], "invalid_box_receipt", "FAIL")
         if command == "battle select":
             check(record["reason"] == "skill_preview_observed" and not record["confirmation_dispatched"],
                   "invalid_preview_receipt", "FAIL")
