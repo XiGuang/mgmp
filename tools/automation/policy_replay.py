@@ -41,6 +41,8 @@ def decision(row, command, start, states):
     skill = row['skill']
     require(sync.valid_skill(skill) and same(skill, receipt['skill']) and receipt['kind'] == 'ability',
             'decision_skill_mismatch')
+    if skill['kind'] == 'spell' and row.get('ranking', {}).get('basis') == 'poll':
+        require(row.get('spell_name') in battle_player.CONTACT_SPELLS, 'unexpected_contact_spell')
     require(row['reason'] in {'move': ('approach_ai',), 'attack': ('adjacent_ai', 'available_attack'),
                               'spell': ('scenario_spell',)}.get(skill['kind'], ()), 'decision_reason_mismatch')
     data = sync.local_targets(states[row['owner']]['battle']['input'], skill)

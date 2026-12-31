@@ -150,6 +150,23 @@ class LocalEndpoint:
         except (OSError, ValueError, TypeError) as exc:
             raise lab.Stop("local_controller_unavailable", "INCONCLUSIVE") from exc
 
+    def spell_names(self, prior):
+        """Bind existing local-only slot labels to the agreed input, without exposing them over RPC."""
+        side = prior["owner"]
+        state = self.probe.read(side)["state"]
+        battle = state.get("battle") or {}
+        poll = battle.get("input") or {}
+        expected = prior["battle"]["input"]
+        lab.check(state.get("role") == side and state.get("scene") == "Battle"
+                  and battle.get("waiting_input") is True and poll.get("local_poll") is True
+                  and poll.get("slots_read") is True and poll.get("owner") == side
+                  and poll.get("actor") == prior["actor"] and poll.get("request") == expected["request"]
+                  and battle.get("native_applies") == prior["battle"]["native_applies"]
+                  and all(battle.get(k) == prior[k] for k in ("battle_id", "turn"))
+                  and lab.local_bar(poll).get("slots") == expected["slots"],
+                  "spell_input_changed", "INCONCLUSIVE")
+        return {s["index"]: s.get("name") for s in poll["slots"] if s["kind"] == "spell"}
+
 
 def run(probe):
     report = probe.report

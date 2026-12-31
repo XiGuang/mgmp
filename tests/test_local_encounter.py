@@ -150,7 +150,15 @@ class LocalEncounter(unittest.TestCase):
 
         def request(endpoint, side, packet):
             route = self.upgrade_chain(logs, lambda s, p: send(endpoint, s, p))
-            return route(side, packet)
+            reply = route(side, packet)
+            if packet['command'] == 'battle actors':
+                prior = reply['state']
+                self.assertEqual(list(endpoint.spell_names(prior)), [1])
+                stale = json.loads(json.dumps(prior))
+                stale['battle']['input']['request'] += 1
+                with self.assertRaisesRegex(lab.Stop, 'spell_input_changed'):
+                    endpoint.spell_names(stale)
+            return reply
 
         with patch.object(paired.Driver, 'enter_battle', enter), patch.object(
                 local_adventure.LocalEndpoint, 'request', request):

@@ -15,6 +15,9 @@ check = lab.check
 
 ENCOUNTER_SEED = 57
 ENCOUNTER_STAGES = ((1, False), (3, True), (2, False), (58, True))
+# Local previews consume the input request. Only try known melee or
+# directional spells here. The resulting native target list is still final.
+CONTACT_SPELLS = ('Swat', 'Shatter', 'FreezeRay')
 
 
 def distance(a, b):
@@ -79,7 +82,7 @@ def ranking(point, boundary, current=None):
                 tile=last['target'] if moved else boundary)
 
 
-def choose(point, roster, *, spell=False):
+def choose(point, roster, *, spell=False, names=None):
     """Pick a button without assuming that pressing it will apply an action."""
     actor = roster[point['actor']]
     current = actor.get('current')
@@ -104,14 +107,19 @@ def choose(point, roster, *, spell=False):
             order.append(('move', 'approach_ai'))
         for kind, reason in order:
             matches = [k for k in choices if sync.valid_skill(k) and k['kind'] == kind]
+            if current and kind == 'spell':
+                matches = [k for k in matches if (names or {}).get(k['index']) in CONTACT_SPELLS]
             if matches:
                 skill = min(matches, key=lambda k: k['index'])
                 why = reason
                 break
     else:
         why = 'no_mobile_ai'
-    return dict(skill=skill, reason=why, ranking=hint, allies=friends,
+    plan = dict(skill=skill, reason=why, ranking=hint, allies=friends,
                 opponents=[dict(slot=r['slot'], tile=r['tile'], hp=r['hp']) for r in foes])
+    if current and skill and skill['kind'] == 'spell':
+        plan['spell_name'] = names[skill['index']]
+    return plan
 
 
 def target(plan, data, options, seed):
@@ -171,8 +179,14 @@ def run(driver, limit, seed=57, spells=False, interrupted=lambda: False, *, leve
         check(point['status'] == 'PASS', point['reason'], point['status'])
         check(point['battle_id'] == battle, 'battle_changed', 'INCONCLUSIVE')
         side = point['owner']
-        board = actors(driver, point, local=levelups and driver.kit is None)
-        plan = choose(point, board, spell=spells and side not in used)
+        local = levelups and driver.kit is None
+        board = actors(driver, point, local=local)
+        cast = spells and side not in used
+        names = None
+        kinds = {s['kind'] for s in point.get('skills', [])}
+        if local and cast and 'spell' in kinds and 'attack' not in kinds:
+            names = driver.endpoint.spell_names(driver.last_agreed['readings'][-1][side])
+        plan = choose(point, board, spell=cast, names=names)
         skill = plan['skill']
         check(skill or point.get('end_point'), 'no_ready_input', 'INCONCLUSIVE')
         if interrupted():
