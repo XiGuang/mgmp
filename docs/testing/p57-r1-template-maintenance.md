@@ -5,7 +5,7 @@
 ## 实际调用链
 
 - [单机入口](../../tools/automation/template_run.py) 以 `MGMP_LAB_PAIR=OFF` 运行。`TemplateRun.prepare_copy` 从当前预检副本复算模板，独立部署后再预检。[Lab](../../tools/automation/lab.py) 经 `home → box → classes → depart` 推进，按模式提前结束。`act → dispatch → check_control` 通过后才调用 `mgmp_ctl --control --pid`，另用 `--live snapshot` 取证。
-- [本机命令](../../tools/mgmp_ctl_control.cpp) 通过按 PID 核对的本地管道进入诊断 DLL 的 [mgmp_control](../../src/session/mgmp_control.cpp)，装箱与整备分别使用 `mgmp_control_box.cpp`、`mgmp_control_prep.cpp`。[mgmp_inspect](../../src/session/mgmp_inspect.cpp) 从同一份已提交住宅镜像返回名单和摘要。装箱每步验证成员，最后重新读取并核对持久身份与归属。
+- [本机命令](../../tools/mgmp_ctl_control.cpp) 通过按 PID 核对的本地管道进入诊断 DLL 的 [mgmp_control](../../lab/mgmp_control.cpp)，装箱与整备分别使用 `mgmp_control_box.cpp`、`mgmp_control_prep.cpp`。[mgmp_inspect](../../lab/mgmp_inspect.cpp) 从同一份已提交住宅镜像返回名单和摘要。装箱每步验证成员，最后重新读取并核对持久身份与归属。
 - [双机驱动](../../tools/automation/paired.py) 通过工作站和 [固定 RPC](../../tools/mgmp_lab_rpc.cpp) 复用本地观察与控制。已核对第 11 版清单 `4400ed3` 及对应 ZIP 的 9 个条目，未打包 Python 脚本或存档探针。[双机首战](p57-r1-station-11-encounter.json)独立使用这些游戏操作。单机模板不经 RPC 传输，配对端没有住宅摘要或单机位置字段。
 - 关停后与历史回放均由 [save_templates.launch](../../tools/automation/save_templates.py) 调用 [save_lab.project](../../tools/automation/save_lab.py) 和 [mgmp_save_probe](../../tools/mgmp_save_probe.cpp)。`--compare` 在同一调用内关联两份存档的身份，`--launch` 经 [Peer.departure](../../tools/mgmp_save_pair.h) 复核原版出发与装备来源。双端 `pair --starts` 另用 `--pair` 复核共同地图和归属。
 

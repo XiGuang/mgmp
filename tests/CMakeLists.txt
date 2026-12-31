@@ -124,6 +124,7 @@ add_test(NAME test_journal_native_first_use COMMAND test_journal --native-first-
 add_test(NAME test_journal_native_bag_use COMMAND test_journal --native-bag-use)
 add_test(NAME test_journal_bonus COMMAND test_journal --bonus)
 if(MGMP_LIVE_INSPECT)
+    target_include_directories(test_journal PRIVATE ${CMAKE_SOURCE_DIR}/lab)
     add_test(NAME test_journal_gear_diagnostics COMMAND test_journal --gear-diagnostics)
 endif()
 add_test(NAME test_journal_prior_review COMMAND test_journal --prior-review)
@@ -151,7 +152,7 @@ target_link_libraries(test_expedition_loot PRIVATE mgmp_expedition)
 add_test(NAME test_expedition_loot COMMAND test_expedition_loot)
 
 add_executable(test_pair_link test_pair_link.cpp)
-target_include_directories(test_pair_link PRIVATE ${CMAKE_SOURCE_DIR}/src/session ${CMAKE_SOURCE_DIR}/src/net)
+target_include_directories(test_pair_link PRIVATE ${CMAKE_SOURCE_DIR}/lab ${CMAKE_SOURCE_DIR}/src/net)
 add_test(NAME test_pair_link COMMAND test_pair_link)
 add_executable(test_expedition_wire test_expedition_wire.cpp)
 target_include_directories(test_expedition_wire PRIVATE ${CMAKE_SOURCE_DIR}/src/net)
@@ -175,7 +176,7 @@ add_library(mgmp_link_fixture OBJECT
     ${CMAKE_SOURCE_DIR}/src/net/mgmp_net.cpp
     ${CMAKE_SOURCE_DIR}/src/net/mgmp_steam.cpp)
 target_include_directories(mgmp_link_fixture PUBLIC ${CMAKE_SOURCE_DIR}/src/core
-    ${CMAKE_SOURCE_DIR}/src/determinism ${CMAKE_SOURCE_DIR}/third_party)
+    ${CMAKE_SOURCE_DIR}/src/determinism ${CMAKE_SOURCE_DIR}/third_party ${CMAKE_SOURCE_DIR}/lab)
 target_compile_definitions(mgmp_link_fixture PUBLIC
     WIN32_LEAN_AND_MEAN NOMINMAX MGMP_SESSION_TEST MGMP_STEAM_TEST _CRT_SECURE_NO_WARNINGS)
 target_link_libraries(mgmp_link_fixture PUBLIC mgmp_expedition ws2_32 bcrypt)
@@ -194,6 +195,7 @@ set_target_properties(mgmp_ctl PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINA
 add_executable(mgmp_save_probe ${CMAKE_SOURCE_DIR}/tools/mgmp_save_probe.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_expedition_progress.cpp)
 target_compile_definitions(mgmp_save_probe PRIVATE MGMP_OFFLINE_PROGRESS_VIEW)
+target_include_directories(mgmp_save_probe PRIVATE ${CMAKE_SOURCE_DIR}/lab)
 set_target_properties(mgmp_save_probe PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_executable(test_save_images test_save_images.cpp)
 foreach(target IN ITEMS mgmp_save_probe test_save_images)
@@ -204,28 +206,28 @@ foreach(target IN ITEMS mgmp_save_probe test_save_images)
 endforeach()
 
 add_executable(test_ctl_observer test_ctl_observer.cpp mgmp_ctl_peer.cpp observer_battle.cpp observer_level.cpp
-    ${CMAKE_SOURCE_DIR}/src/session/mgmp_control.cpp
-    ${CMAKE_SOURCE_DIR}/src/session/mgmp_control_box.cpp
-    ${CMAKE_SOURCE_DIR}/src/session/mgmp_control_prep.cpp
-    ${CMAKE_SOURCE_DIR}/src/session/mgmp_control_battle.cpp
-    ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect.cpp
-    ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect_battle.cpp
-    ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect_bar.cpp
-    ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect_level.cpp
-    ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect_map.cpp
-    ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect_prep.cpp
+    ${CMAKE_SOURCE_DIR}/lab/mgmp_control.cpp
+    ${CMAKE_SOURCE_DIR}/lab/mgmp_control_box.cpp
+    ${CMAKE_SOURCE_DIR}/lab/mgmp_control_prep.cpp
+    ${CMAKE_SOURCE_DIR}/lab/mgmp_control_battle.cpp
+    ${CMAKE_SOURCE_DIR}/lab/mgmp_inspect.cpp
+    ${CMAKE_SOURCE_DIR}/lab/mgmp_inspect_battle.cpp
+    ${CMAKE_SOURCE_DIR}/lab/mgmp_inspect_bar.cpp
+    ${CMAKE_SOURCE_DIR}/lab/mgmp_inspect_level.cpp
+    ${CMAKE_SOURCE_DIR}/lab/mgmp_inspect_map.cpp
+    ${CMAKE_SOURCE_DIR}/lab/mgmp_inspect_prep.cpp
     ${CMAKE_SOURCE_DIR}/src/determinism/mgmp_ability.cpp
     ${CMAKE_SOURCE_DIR}/src/core/mgmp_rtti.cpp)
 target_compile_definitions(test_ctl_observer PRIVATE MGMP_OBSERVER_FIXTURE)
 target_link_libraries(test_ctl_observer PRIVATE mgmp_link_fixture advapi32)
 if(MGMP_LAB_PAIR)
     target_compile_definitions(test_steam PRIVATE MGMP_LAB_PAIR)
-    target_include_directories(test_steam PRIVATE ${CMAKE_SOURCE_DIR}/src/session)
+    target_include_directories(test_steam PRIVATE ${CMAKE_SOURCE_DIR}/src/session ${CMAKE_SOURCE_DIR}/lab)
     add_test(NAME test_pair_transport COMMAND test_steam --paired-start)
     set_tests_properties(test_pair_transport PROPERTIES LABELS steam_mock)
     target_compile_definitions(mgmp_link_fixture PRIVATE MGMP_LAB_PAIR)
     target_compile_definitions(test_ctl_observer PRIVATE MGMP_LAB_PAIR)
-    target_sources(test_ctl_observer PRIVATE ${CMAKE_SOURCE_DIR}/src/session/mgmp_pair.cpp)
+    target_sources(test_ctl_observer PRIVATE ${CMAKE_SOURCE_DIR}/lab/mgmp_pair.cpp)
     target_link_libraries(test_ctl_observer PRIVATE winmm)
 endif()
 set(tcp_outcomes box_bonus box_inventory_wait box_event_wait box_busy box_pause_map box_disconnect box_failed box_rng box_timeout box_moved box_unlock
@@ -363,7 +365,7 @@ if(MGMP_TEST_PYTHON)
         ${CMAKE_SOURCE_DIR}/tools/mgmp_lab_rpc.cpp
         ${CMAKE_SOURCE_DIR}/tools/mgmp_ctl_control.cpp
         ${CMAKE_SOURCE_DIR}/tools/mgmp_ctl_live.cpp)
-    target_include_directories(test_station_rpc PRIVATE ${CMAKE_SOURCE_DIR}/tools)
+    target_include_directories(test_station_rpc PRIVATE ${CMAKE_SOURCE_DIR}/tools ${CMAKE_SOURCE_DIR}/lab)
     target_compile_options(test_station_rpc PRIVATE /utf-8 /W3)
     target_compile_definitions(test_station_rpc PRIVATE MGMP_RPC_FIXTURE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_include_directories(test_station_rpc PRIVATE ${CMAKE_SOURCE_DIR}/src/core ${CMAKE_SOURCE_DIR}/third_party)

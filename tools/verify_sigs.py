@@ -51,7 +51,7 @@ def to_regex(pat):
     return out
 
 src = open(HDR, "r", encoding="utf-8").read()
-with open(os.path.join(os.path.dirname(HDR), "mgmp_lab_sigs.h"), encoding="utf-8") as lab:
+with open(os.path.join(HERE, "..", "lab", "mgmp_lab_sigs.h"), encoding="utf-8") as lab:
     src += "\n" + lab.read()
 
 code = re.findall(r'\{\s*0x([0-9A-Fa-f]{8})\s*,\s*"([^"]+)"\s*,\s*"([0-9A-Fa-f? ]+)"\s*\}', src)

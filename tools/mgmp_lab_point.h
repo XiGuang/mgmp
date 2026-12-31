@@ -1,5 +1,5 @@
 #pragma once
-#include "../src/session/mgmp_lab_skills.h"
+#include "mgmp_lab_skills.h"
 #include "json.hpp"
 namespace lab_rpc {
 // The two CLIs share the exact same integer grammar. Never narrow an

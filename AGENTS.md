@@ -20,6 +20,7 @@ Shared-run co-op multiplayer for Mewgenics (2–4 players, direct-IP TCP, inject
   - Meta: `mgmp_session.*`, `mgmp_follow.*`, `mgmp_choice.*`, `mgmp_catsync.*`, `mgmp_invsync.*`, `mgmp_runhist.*`, `mgmp_savefile.*`, `mgmp_nodehash.*`, `mgmp_leave.*`, `mgmp_bytestream.*`.
   - House & UI overlay: `mgmp_house.*`, `mgmp_overlay.*` (GL 3.2 core screen-space cursors/pings across all screens).
 - `src/ui/` — ImGui panel (`mgmp_ui.*`) and game UI helpers (`mgmp_gameui.*`).
+- `lab/` — opt-in DLL inspection, control, paired transport and shared diagnostic headers. Only diagnostic targets and offline fixtures may add this include directory. Keep `MGMP_LIVE_INSPECT`, `MGMP_LIVE_CONTROL` and `MGMP_LAB_PAIR` off for shipping builds.
 - `tools/` — `diff_desync.py`, `verify_sigs.py`, `gpak.py`, `net_test.ps1`, `save_snapshot.ps1`, `ida/gen_sigs.py`, `ida/recover_symbols.py`.
 
 ## Build, Verify & Debug Workflow
