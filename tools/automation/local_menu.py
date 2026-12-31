@@ -8,13 +8,15 @@ import secrets
 import shutil
 import socket
 import sqlite3
+import subprocess
 import time
 
 if __package__:
-    from . import duo, lab, local_profiles
+    from . import duo, lab, local_adventure, local_profiles
 else:
     import duo
     import lab
+    import local_adventure
     import local_profiles
 
 
@@ -457,8 +459,26 @@ class LocalBox(LocalHome):
         cfg["debug"].update(live_control=True, control_key=self.keys[role])
         return cfg
 
+    def prepare(self):
+        if self.goal != "encounter":
+            return super().prepare()
+        issues = self.report["preflight_issues"] = []
+        try:
+            super().prepare()
+        except lab.Stop as exc:
+            issues.append(str(exc))
+            if exc.status == "FAIL":
+                raise
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            issues.append(type(exc).__name__)
+        local_adventure.preflight(self, issues)
+        lab.check(not issues, "encounter_preflight")
+        self.mark("encounter_preflight_verified")
+
     def check_control(self, role, command):
-        lab.check(command in ("box add", "box remove"), "control_process_changed")
+        lab.check(command in ("box add", "box remove") or
+                  (self.goal == "encounter" and command == "session suspend" and
+                   "joint_map_return" in self.report["checks"]), "control_process_changed")
         return self.controller(role)
 
     def controller(self, role):
@@ -514,6 +534,9 @@ class LocalBox(LocalHome):
 
     def pack(self):
         views = self.boxes()
+        if self.goal == "encounter":
+            lab.check(all(v["state"].get("pair", {}).get("local_levels") is True for v in views.values()),
+                      "local_level_controls_required")
         roster = {side: [] for side in duo.SIDES}
         for side, view in views.items():
             duo.verify_party(view, side, roster)
@@ -547,12 +570,16 @@ class LocalBox(LocalHome):
         self.roster = self.pack()
         lab.check(self.peer_port() == peer_port, "loopback_connection_changed", "FAIL")
         if self.goal != "box":
-            if __package__:
-                from . import local_adventure
-            else:
-                import local_adventure
-            local_adventure.run(self)
+            result = local_adventure.run(self)
             lab.check(self.peer_port() == peer_port, "loopback_connection_changed", "FAIL")
+            if self.goal == "encounter":
+                local_adventure.suspend(self)
+                self.report["status"] = result["status"]
+
+    def cleanup(self):
+        super().cleanup()
+        if self.goal == "encounter" and self.report["status"] == "PASS":
+            local_adventure.verify_closed(self)
 
 
 def main():
@@ -562,7 +589,8 @@ def main():
     mode.add_argument("--mod", action="store_true", help="Use the separate local menu probe build")
     mode.add_argument("--home", action="store_true", help="Open two distinct backed-up homes in lab mirrors")
     mode.add_argument("--box", action="store_true", help="Verify native placement and both owners over loopback")
-    mode.add_argument("--adventure", choices=("map",), help="Continue from packed homes using the paired driver")
+    mode.add_argument("--adventure", choices=("map", "encounter"),
+                      help="Continue from packed homes to the joint map or one autonomous battle and map return")
     mode.add_argument("--interactive", action="store_true", help="Wait for both native test games to exit")
     parser.add_argument("--build", type=Path)
     parser.add_argument("--skip-intro", action=argparse.BooleanOptionalAction,

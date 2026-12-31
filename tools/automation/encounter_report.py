@@ -83,6 +83,10 @@ def sampled_turns(commands, battle, report):
 def verify_encounter(row, report, last):
     paired.require_goal_version('encounter', row['binding'])
     proof = policy_replay.audit(row)  # Includes command windows, turn resolutions, upgrades and map return.
+    return verify_actions(row, report, last, proof)
+
+
+def verify_actions(row, report, last, proof):
     if proof['status'] != 'PASS':
         report.update(verified_actions=proof['verified_actions'], last_verified_turn=proof.get('last_verified_turn'))
         step = proof['verified_actions']
@@ -184,6 +188,28 @@ def verify_session(root, report):
     return battle
 
 
+def verify_logs(logs, battle, report):
+    report['two_raw_logs'] = 'BLOCKED'
+    need(len(logs) == 2, 'need_two_logs', 'BLOCKED')
+    with logs[0].open(encoding='utf-8-sig', errors='replace') as host, \
+            logs[1].open(encoding='utf-8-sig', errors='replace') as guest:
+        trace = strict_trace.compare(host, guest, expected_encounter=battle)
+    if trace['status'] != 'PASS':
+        report['two_raw_logs'] = trace['status']
+        first = trace['first_divergence']
+        if first:
+            report['replay']['trace_turn'] = first['turn']
+            if 'fields' in first:
+                report['replay']['trace_fields'] = first['fields']
+        raise lab.Stop((first or trace['issues'][0])['code'], trace['status'])
+    if (trace['versions'] != [lab.BUILD]*2 or trace['compared_turns'] != report['compared_turns']
+            or any(trace['sides'][s]['coverage'] != report['coverage'][s] for s in sync.SIDES)):
+        report['two_raw_logs'] = 'FAIL'
+        raise lab.Stop('trace_summary_mismatch', 'FAIL')
+    report['two_raw_logs'] = 'PASS'
+    return trace
+
+
 def review(root, logs=()):
     report = dict(scope='archived_encounter', offline_replay=True, status='INCONCLUSIVE',
                   reason='invalid_archive', two_raw_logs='NOT_RUN', guest_campaign='unknown',
@@ -191,24 +217,7 @@ def review(root, logs=()):
     try:
         battle = verify_session(root, report)
         if logs:
-            report['two_raw_logs'] = 'BLOCKED'
-            need(len(logs) == 2, 'need_two_logs', 'BLOCKED')
-            with logs[0].open(encoding='utf-8-sig', errors='replace') as host, \
-                    logs[1].open(encoding='utf-8-sig', errors='replace') as guest:
-                trace = strict_trace.compare(host, guest, expected_encounter=battle)
-            if trace['status'] != 'PASS':
-                report['two_raw_logs'] = trace['status']
-                first = trace['first_divergence']
-                if first:
-                    report['replay']['trace_turn'] = first['turn']
-                    if 'fields' in first:
-                        report['replay']['trace_fields'] = first['fields']
-                raise lab.Stop((first or trace['issues'][0])['code'], trace['status'])
-            if (trace['versions'] != [lab.BUILD]*2 or trace['compared_turns'] != report['compared_turns']
-                    or any(trace['sides'][s]['coverage'] != report['coverage'][s] for s in sync.SIDES)):
-                report['two_raw_logs'] = 'FAIL'
-                raise lab.Stop('trace_summary_mismatch', 'FAIL')
-            report['two_raw_logs'] = 'PASS'
+            verify_logs(logs, battle, report)
         report.update(status='PASS', reason='closed_encounter')
     except lab.Stop as exc:
         report.update(status=exc.status, reason=str(exc))

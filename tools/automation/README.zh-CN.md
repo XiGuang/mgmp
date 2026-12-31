@@ -69,6 +69,18 @@ python -B tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --adventure map
 
 两端复用现有准备、路线、选职及出发流程。客机先启动，房主看到客机真实装备后再出发。查看同一输出目录中的 `commands`、`checks` 和 `joint_map`。两端必须在不同帧两次确认同一张可操作地图和四猫归属。仅有第一章时记录 `direct_chapter`，未覆盖路线投票。该目标不选择战斗节点。
 
+**本地双端自主首战**　先构建上述本地控制版和仅用于离线验证的模拟双端。在实机前运行下列两个测试，确认旧版定位点和无工作站版号的完整首战流程。不要将测试可执行文件部署为游戏控制器。
+
+```powershell
+cmake --build build_local_control --config Release --target test_local_peer test_local_ctl
+ctest --test-dir build_local_control -C Release -R '^(test_resolve_legacy|test_local_encounter)$' --no-tests=error --output-on-failure
+python -B tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --adventure encounter
+```
+
+启动前检查旧版地址、12 个战斗定位点、升级依赖、两侧构建、命令、存档隔离和日志目录，缺项汇总到 `preflight_issues`。两端还要在实机进家后确认升级控件已挂接。远程工作站仍按发布序号检查。复用配对执行器的首战策略（种子 57，最多 64 次玩家行动），只从相同检查点选择合法目标，要求双方操作、原版回执、对端应用、升级选择及共同回图均已核对。
+
+本地控制命令 `session suspend` 绑定本轮会话，仅允许房主在稳定地图提出暂停、客机同意当前暂停投票。返回菜单后正常退出，重算 `policy_audit`，用两份完整日志核验 `verified_encounter`、投票和退出汇总。只在本机保留原始报告和 `last-agreed.json`（最后一致的读数及操作链）。可用 `battle_sync.py <report.json> --last-policy` 单独复核策略。此目标验证单场战斗及正常暂停，未覆盖冒险返家结算。
+
 单独验证启动配置与 TCP 握手可运行下列回归。它创建两个独立的测试进程，用同一个配置生成函数指定两端角色。只接受回环监听、双方 Ready、相同非零会话编号及正常关闭。游戏场景、资源索引及存档使用测试数据。
 
 ```powershell

@@ -248,6 +248,32 @@ class LocalMenuTests(unittest.TestCase):
             self.assertEqual(lab.sha(slot), probe.before[self.root / name / "saves/campaign01.sav"])
             self.assertEqual(slot.stat().st_nlink, 1)
 
+    def test_local_encounter_collects_static_blockers_before_launch(self):
+        probe = local_menu.LocalBox(self.game, self.root, "encounter")
+        probe.keys["guest"] = probe.keys["host"]
+        for side in probe.keys:
+            folder = probe.root / side
+            folder.mkdir()
+            (folder / "mgmp_ctl.exe").write_bytes(b"old")
+            (folder / "mgmp_trace_old.log").write_bytes(b"old")
+        probe.bin.mkdir()
+        (probe.bin / "mgmp_ctl.exe").write_bytes(b"old")
+        self.run_script.return_value = lab.subprocess.CompletedProcess([], 1, b"", b"")
+        with patch.object(probe, "launch") as launch:
+            result = probe.execute()
+            launch.assert_not_called()
+        self.assertEqual((result["status"], result["reason"]), ("BLOCKED", "encounter_preflight"))
+        issues = result["preflight_issues"]
+        for reason in ("wrong_local_game_build", "legacy_addresses", "legacy_upgrade_sites",
+                       "shared_control_key", "distinct_homes_required"):
+            self.assertIn(reason, issues)
+        for side in probe.keys:
+            for reason in ("mgmp.dll", "mgmp_loader.exe", "level select", "session suspend",
+                           "battle confirm", "configuration", "unavailable_output"):
+                self.assertIn(side + "." + reason, issues)
+            self.assertEqual((probe.root / side / "mgmp_trace_old.log").read_bytes(), b"old")
+        self.assertNotIn(str(self.root), json.dumps(result))
+
     def test_home_requires_live_mirror_and_matching_actors(self):
         probe = local_menu.LocalHome(self.game, self.root)
         probe.connected_run = "456"

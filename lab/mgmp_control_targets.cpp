@@ -79,15 +79,15 @@ void install_target_adapter(uintptr_t base) noexcept {
     const auto& c=config();
     if (!c.test_copy || !c.live_inspect || !c.live_control || !c.control_key[0] || !c.net_native_box) return;
     SigRegion text{};
-    if (!resolve_is_pinned_build() || !sigscan_text_section(base,&text)) return;
-    using inspect::signatures::control_sites;
-    static_assert(sizeof(control_sites)/sizeof(SigTargetDesc)==7);
+    if (!inspect::signatures::supported(base) || !sigscan_text_section(base,&text)) return;
+    using inspect::signatures::controls;
+    static_assert(sizeof(controls)/sizeof(SigTargetDesc)==7);
     constexpr unsigned returns[]={17,20,20,19};
     void* entries[3]{};
     for (unsigned i=0;i<7;++i) {
-        const auto r=sig_resolve(base,text,control_sites[i]);
+        const auto r=sig_resolve(base,text,controls[i]);
         if (!r.ok || !r.from_hint || r.drift) {
-            log_line("CONTROL","unverified input site: %s",control_sites[i].name);
+            log_line("CONTROL","unverified input site: %s",controls[i].name);
             return;
         }
         if (i<3) entries[i]=reinterpret_cast<void*>(r.addr);
@@ -98,7 +98,7 @@ void install_target_adapter(uintptr_t base) noexcept {
                         reinterpret_cast<void**>(&original_edge)};
     for (unsigned i=0;i<3;++i) {
         if (MH_CreateHook(entries[i],hooks[i],originals[i])!=MH_OK || MH_EnableHook(entries[i])!=MH_OK) {
-            log_line("CONTROL","target input unavailable at %s",control_sites[i].name);
+            log_line("CONTROL","target input unavailable at %s",controls[i].name);
             return; // installed handlers are transparent while !ready
         }
     }

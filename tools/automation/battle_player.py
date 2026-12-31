@@ -129,8 +129,14 @@ def run(driver, limit, seed=57, spells=False, interrupted=lambda: False, *, leve
     """Play at most limit decisions in one encounter, only from fresh paired evidence."""
     check(type(limit) is int and 1 <= limit <= 64 and sync.number(seed) and type(spells) is bool
           and type(levelups) is bool, 'invalid_policy')
-    if levelups:
-        serial = (driver.kit or {}).get('serial')
+    if levelups and driver.kit is None:
+        # Direct local controllers have no released station serial. Require
+        # the actual level/update/button hooks on both verified lab peers.
+        check(type(driver.latest) is dict and all(
+            driver.latest.get(side, {}).get('pair', {}).get('local_levels') is True
+            for side in sync.SIDES), 'local_level_controls_required')
+    elif levelups:
+        serial = driver.kit.get('serial')
         check(type(serial) is int and serial >= 11, 'level_kit_required')
     upgrades = interrupted if levelups else None
     check(not driver.frozen and driver.entry and 'joint_battle_input' in driver.marks

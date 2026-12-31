@@ -46,14 +46,14 @@ void install_target_observer(uintptr_t base) noexcept {
     const auto& c=config();
     if (!c.test_copy || !c.live_inspect || !c.net_native_box) return;
     SigRegion text{};
-    if (!resolve_is_pinned_build() || !sigscan_text_section(base,&text)) {
+    if (!signatures::supported(base) || !sigscan_text_section(base,&text)) {
         log_line("INSPECT","target lists unavailable on an unverified build");
         return;
     }
     uintptr_t addresses[5]{};
-    static_assert(sizeof(signatures::target_sites)/sizeof(SigTargetDesc)==5);
+    static_assert(sizeof(signatures::targets)/sizeof(SigTargetDesc)==5);
     for (unsigned i=0;i<5;++i) {
-        const auto& entry=signatures::target_sites[i];
+        const auto& entry=signatures::targets[i];
         const auto result=sig_resolve(base,text,entry);
         SigPattern pattern{};
         char err[128]{};

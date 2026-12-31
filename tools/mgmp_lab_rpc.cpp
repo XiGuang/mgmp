@@ -130,6 +130,9 @@ Json status(const Json& s) {
     if (s.contains("pair")) {
         for (auto key:{"ready","hosting","offer","applicant","matched","frozen"})
             p["pair"][key]=flag(s.at("pair"),key);
+#ifdef MGMP_LOCAL_HOME_PROBE
+        p["pair"]["local_levels"]=flag(s.at("pair"),"local_levels");
+#endif
     }
     const auto& b=s.at("battle");
     if (p["scene"]=="LevelUp" && flag(p,"controllable") && !flag(p,"switching")) {

@@ -263,7 +263,7 @@ Json snapshot() {
     if (config().live_control) {
         const bool linked=control::local_pair();
         out["pair"]={{"ready",linked},{"hosting",net_role()==NetRole::Host},
-                     {"matched",linked},{"frozen",!linked}};
+                     {"matched",linked},{"frozen",!linked},{"local_levels",control::local_levels()}};
     }
 #endif
 #ifdef MGMP_SESSION_TEST

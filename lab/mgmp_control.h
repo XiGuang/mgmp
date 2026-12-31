@@ -2,6 +2,7 @@
 namespace mgmp::control {
 #ifdef MGMP_LOCAL_HOME_PROBE
 bool local_pair() noexcept;
+bool local_levels() noexcept;
 #endif
 void tick() noexcept;
 void level_updated(void* screen) noexcept;

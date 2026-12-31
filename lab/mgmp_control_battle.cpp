@@ -1,6 +1,7 @@
 // Only the native button can end a turn. This file verifies the live
 // poll, current session and actual decision receipt. No actor is retained.
 #include "mgmp_control_battle.h"
+#include "mgmp_control.h"
 #include "mgmp_addresses.h"
 #include "mgmp_continuity.h"
 #include "mgmp_hooks.h"
@@ -84,16 +85,26 @@ bool map_page(uint64_t run) {
     return leave_map_inventory_safe() && adventure_page("Map");
 }
 
+static bool level_hooks() noexcept {
+    return tune::kChoice && hooks_is_live(T_LevelUpdate) &&
+           hooks_is_live(T_LevelSelect) && hooks_is_live(T_ButtonUpdate);
+}
+
+#ifdef MGMP_LOCAL_HOME_PROBE
+bool local_levels() noexcept {return local_pair() && level_hooks();}
+#endif
+
 bool level_page(uint64_t run) {
 #ifdef MGMP_LAB_PAIR
-    return run && config().pair_station && tune::kChoice && pair::writes_allowed() &&
-           pair::room_matches() && combat_session(run) && !lockstep_halted() &&
-           !continuity::blocks_input() && !continuity::block_gameplay() &&
-           hooks_is_live(T_LevelUpdate) && hooks_is_live(T_LevelSelect) &&
-           hooks_is_live(T_ButtonUpdate) && !leave_scene_attached("Battle") && adventure_page("LevelUp");
+    const bool allowed=config().pair_station && pair::writes_allowed() && pair::room_matches();
+#elif defined(MGMP_LOCAL_HOME_PROBE)
+    const bool allowed=local_pair();
 #else
-    return false;
+    constexpr bool allowed=false;
 #endif
+    return allowed && run && level_hooks() && combat_session(run) && !lockstep_halted() &&
+           !continuity::blocks_input() && !continuity::block_gameplay() &&
+           !leave_scene_attached("Battle") && adventure_page("LevelUp");
 }
 
 bool combat_page(uint64_t run) {

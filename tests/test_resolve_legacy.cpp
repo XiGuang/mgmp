@@ -1,5 +1,7 @@
 // Map the legacy PE as data. No game code or imports run in this test.
 #include "mgmp_resolve.h"
+#include "mgmp_lab_sigs.h"
+#include "mgmp_tuning.h"
 #include <windows.h>
 #include <cstdio>
 #include <cstdlib>
@@ -36,6 +38,45 @@ int wmain(int argc, wchar_t** argv) {
         ok = !std::memcmp(reinterpret_cast<const void*>(lea),"\x48\x8d\x05",3)
              && lea+7+displacement == base+0xf0df20;
     }
+    using namespace inspect::signatures;
+#ifdef MGMP_LIVE_CONTROL
+    ok = ok && supported(base);
+#else
+    ok = ok && !supported(base);
+#endif
+    SigRegion text{};
+    if (!sigscan_text_section(base,&text)) return 1;
+    int sites=0;
+    auto unique = [&](const SigTargetDesc& entry) {
+        SigPattern pattern{};
+        char err[128]{};
+        const uint8_t* hit=nullptr;
+        auto address=sig_resolve(base,text,entry);
+        if (address.ok && address.from_hint && !address.drift &&
+            sig_parse(entry.pattern,&pattern,err,sizeof err) &&
+            sig_find_all(text,pattern,&hit)==1 && uintptr_t(hit)==address.addr) ++sites;
+        else std::printf("unverified: %s\n",entry.name);
+    };
+    for (const auto& site:legacy_targets) unique(site);
+    for (const auto& site:legacy_control) unique(site);
+    std::printf("legacy battle: %d unique sites\n",sites);
+    ok = ok && sites==12;
+    // Check the three real cursor queries and the confirm poll all reach
+    // the expected original function, not just a similar call window.
+    constexpr unsigned offsets[]={17,20,20,19};
+    for (unsigned i=0;ok && i<4;++i) {
+        const auto next=base+legacy_control[3+i].rva_hint+offsets[i];
+        int32_t relative=0;
+        std::memcpy(&relative,reinterpret_cast<const void*>(next-4),4);
+        ok = *reinterpret_cast<const uint8_t*>(next-5)==0xe8 &&
+             next+relative==base+legacy_control[i==3?2:1].rva_hint;
+    }
+#ifdef MGMP_LIVE_CONTROL
+    const bool levels=tune::kChoice && addr_of(T_LevelSelect) && addr_of(T_LevelUpdate) &&
+                      addr_of(T_ButtonUpdate) && addr_of_call(C_ButtonClick);
+    std::printf("legacy upgrades: %s\n",levels?"available":"missing");
+    ok = ok && levels;
+#endif
     FreeLibrary(image);
     return ok ? 0 : 1;
 }

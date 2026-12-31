@@ -121,13 +121,22 @@ bool permitted(Op op) {
     if (!enabled() || !redirect_ready() || session_request_pending()) return false;
 #ifdef MGMP_LOCAL_HOME_PROBE
     if (!local_pair()) return false;
+    if (op==Op::Suspend) {
+        const auto v=continuity::view();
+        if (!prepared.valid() || !prepared.run || !combat_session(prepared.run) ||
+            !v.generation || v.target.node.node_count || v.review || v.retry || v.approved ||
+            leave_scene_attached("Battle") || !savefile_stable_map()) return false;
+        return v.guest ? v.panel==continuity::Panel::Vote && !v.mine && v.seconds :
+            v.panel==continuity::Panel::None && continuity::can_suspend() && map_page(prepared.run);
+    }
     if (box_op(op) || op==Op::Ready) {
         const auto& trip=expedition::trip();
         const auto& box=expedition::box();
         const auto* mirror=inspect_solo_home();
         if (trip.stage()!=expedition::Stage::Local || !mirror || *mirror!=trip.baseline() ||
             box.local().ready || (box_op(op) && box.remote().ready)) return false;
-    } else if (!route_op(op) && !prep_op(op)) return false;
+    } else if (!route_op(op) && !prep_op(op) && op!=Op::MapSelect && op!=Op::LevelSelect &&
+               !(battle_op(op) && !solo_battle_op(op))) return false;
 #endif
     if (op==Op::Play || op==Op::LoadLab)
         return solo() && !savefile_local_selected() && page()==(op==Op::Play?Page::Menu:Page::Picker);
@@ -294,6 +303,9 @@ const char* route_refusal(Op op,const Arguments& a) {
 void start(Op op,const Arguments& args) {
     Departure d;
     if (!permitted(op) || (depart_op(op) && !departure(op,d))) return finish("refused","precondition");
+#ifdef MGMP_LOCAL_HOME_PROBE
+    if (op==Op::Suspend && args.run!=prepared.run) return finish("refused","stale_run");
+#endif
 #ifdef MGMP_LAB_PAIR
     std::string code;
     uint64_t attempt=0;
@@ -357,6 +369,10 @@ void start(Op op,const Arguments& args) {
     if (op==Op::Host) session_request_host(config().net_port);
     if (op==Op::Join) session_request_join("127.0.0.1",config().net_port);
     if (op==Op::Disconnect) session_request_disconnect();
+#ifdef MGMP_LOCAL_HOME_PROBE
+    if (op==Op::Suspend) continuity::request(expedition::trip().guest()?
+        continuity::Action::Yes:continuity::Action::Suspend);
+#endif
     if (route_op(op)) expedition::request_route(uint8_t(args.act),uint8_t(args.level));
 }
 
@@ -403,6 +419,17 @@ void advance() {
         return;
     }
     switch (r.op) {
+#ifdef MGMP_LOCAL_HOME_PROBE
+        case Op::Suspend: {
+            const auto v=continuity::view();
+            if (expedition::trip().id()!=r.args.run || v.retry || v.review)
+                return finish("failed","suspend_changed");
+            if (v.guest && continuity::leaving()) finish("success","suspend_committed");
+            else if (!v.guest && v.panel==continuity::Panel::Vote && v.mine && v.approved)
+                finish("success","suspend_proposed");
+            break;
+        }
+#endif
         case Op::LevelSelect:
             if (!combat_session(prepared.run) || !inspect::level::confirmed(upgrade(r.args)))
                 return finish("failed","level_choice_changed");
@@ -710,7 +737,7 @@ bool target_edge(const void* brain,uint64_t id,bool pressed) noexcept {
 }
 
 void level_updated(void* screen) noexcept {
-#ifdef MGMP_LAB_PAIR
+#if defined(MGMP_LAB_PAIR) || defined(MGMP_LOCAL_HOME_PROBE)
     constexpr auto op=Op::LevelSelect;
     if (armed.load()!=op) return;
     try {
@@ -722,8 +749,10 @@ void level_updated(void* screen) noexcept {
         if (!target.button) return finish("refused","level_choice_changed");
         const auto click=reinterpret_cast<void(*)(void*,bool)>(addr_of_call(C_ButtonClick));
         if (!click) return finish("refused","button_unavailable");
+#ifdef MGMP_LAB_PAIR
         if (!pair::link().allows(r.id,rpc::Kind::LevelSelect,GetTickCount64()))
             return finish("refused","safety_gate");
+#endif
         // This is the original owning player's button. The existing
         // LevelSelect hook still performs ownership and network replication.
         if (claim(op,r.id)) click(target.button,target.press);

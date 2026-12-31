@@ -12,6 +12,7 @@
 #include "mgmp_addresses.h"
 #endif
 #include "mgmp_savefile.h"
+#include "mgmp_continuity.h"
 #include "mgmp_leave.h"
 #include "cat_profile_fixture.h"
 #include "../tools/mgmp_ctl.h"
@@ -29,6 +30,7 @@ uintptr_t setup_steam(bool,bool,uintptr_t);
 uint64_t local_account();
 void live_open();
 void live_close();
+void enter_menu();
 void scene(const char*,bool,bool);
 #ifdef MGMP_OBSERVER_FIXTURE
 bool battle_scene(const std::string&);
@@ -222,7 +224,9 @@ struct Sim {
             if (profile=="control-resources") std::ofstream(root/"resources.gpak")<<"different test index";
             init_box_fixture(profile);
             launch_mode=profile;
+#ifndef MGMP_LOCAL_HOME_PROBE
             page=UI::Menu;
+#endif
             port=port?port:available_port();
             cfg["net"]["port"]=port;
             char key[64]{};
@@ -298,15 +302,24 @@ struct Sim {
         if (session_ready() && trip().stage()==Stage::Picking) {
             native_slot(0,config().test_copy);
             scene("House",false,false);
+#if defined(MGMP_LOCAL_HOME_PROBE) && defined(MGMP_OBSERVER_FIXTURE)
+            page=UI::House;
+            mount_box_fixture();
+#endif
         }
         if (in_classes && route_view().phase==RoutePhase::Agreed) agreed=route_view();
 #ifdef MGMP_OBSERVER_FIXTURE
 #ifdef MGMP_LAB_PAIR
         if (config().pair_station) lab_callbacks();
+#endif
+#if defined(MGMP_LAB_PAIR) || defined(MGMP_LOCAL_HOME_PROBE)
         if (storage_clicked && started && trip().stage()==Stage::Adventure && !map_sample) {
             CHECK(battle_scene("stationary"));
             map_sample=true;
         }
+#endif
+#ifdef MGMP_LOCAL_HOME_PROBE
+        if (continuity::leaving() && !leave_scene_attached(kScene_SaveSelect)) enter_menu();
 #endif
         poll_battle_fixture();
         inspect::tick();

@@ -220,6 +220,27 @@ class StrictTrace(unittest.TestCase):
             self.assert_issue(compare(self.h, replace(self.g, "desync(s)", "desync(s)"+marker)),
                               "unconfirmed_summary", "INCONCLUSIVE")
 
+    def test_native_shutdown_requires_one_matching_footer_and_a_joint_vote(self):
+        def closed(lines):
+            return [*lines[:-1], "000060 0000 RESUME joint suspend ticket=7 gen=2",
+                    "000061 0000 RESUME returned to menu via native quit", lines[-1],
+                    "000063 0000 LOCKSTEP    3 turn hash(es) compared and agreed"]
+        h, g = closed(self.h), closed(self.g)
+        result = compare(h, g)
+        self.assertEqual(result["status"], "PASS", result)
+        self.assertTrue(result["joint_suspend"])
+        self.assertFalse(compare(self.h, self.g)["joint_suspend"])
+        gap = compare(h, [line for line in g if "turn 1 hash" not in line])
+        self.assert_issue(gap, "agreement_total")
+        self.assertEqual(gap["first_divergence"]["turn"], 1)
+        for bad in [g[:-1], g + g[-1:], replace(g, "3 turn hash", "4 turn hash"),
+                    replace(g, "ticket=7 gen=2", "ticket=7 gen=3"), replace(g, "ticket=7", "ticket=9"),
+                    replace(g, "returned to menu", "waiting for menu"), self.g,
+                    g[:-3]+["000061 0000 RESUME suspended stage=7 reason=lost"]+g[-3:]]:
+            self.assertNotEqual(compare(h, bad)["status"], "PASS")
+        self.assert_issue(compare(h, g + ["000064 0000 LOCKSTEP battle id now a"]),
+                          "outside_session", "INCONCLUSIVE")
+
     def test_synthetic_long_runs(self):
         for n in (3, 10, 30):
             r = compare(trace(True, n), trace(False, n), n)

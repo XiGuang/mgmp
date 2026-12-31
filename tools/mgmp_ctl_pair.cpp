@@ -13,6 +13,9 @@ namespace {
 using namespace mgmp::pair;
 using lab_rpc::failure;
 constexpr auto help=
+#ifdef MGMP_LOCAL_HOME_PROBE
+    "mgmp_ctl --local-pair --pid N --json --side host|guest --batch (local encounter only)\n"
+#endif
     "mgmp_ctl --pair --pid N --json [--status | --side host|guest [--batch]]\n"
     "Uses the local host game PID and this session's MGMP_LAB_KEY. One JSON request per line.\n";
 Json message(Result result,uint64_t id) {
