@@ -688,6 +688,24 @@ class Turns(unittest.TestCase):
             self.driver.end_turn(self.point)
         self.assertEqual(len(self.writes), 1)
 
+    def test_upgrade_is_a_separate_decision_not_a_return(self):
+        original = self.endpoint.request.side_effect
+
+        def level(side, item):
+            result = original(side, item)
+            if item['command'] == 'game status':
+                result['state'].update(scene='LevelUp', controllable=True, switching=False)
+            return result
+
+        self.endpoint.request.side_effect = level
+        with self.assertRaisesRegex(lab.Stop, 'level_choice_required') as error:
+            self.driver.end_turn(self.point)
+        self.assertEqual(error.exception.status, 'INCONCLUSIVE')
+        self.assertTrue(self.driver.frozen)
+        self.assertEqual(len(self.writes), 1)
+        self.assertNotIn('returned', self.driver.events[-1])
+        self.assertNotIn('last_return_evidence', self.report.report)
+
     def test_no_unbound_write_or_stale_action(self):
         with self.assertRaisesRegex(lab.Stop, 'stable_battle_point_required'):
             self.driver.call('guest', 'battle end-turn', **sync.end_request(ready()))

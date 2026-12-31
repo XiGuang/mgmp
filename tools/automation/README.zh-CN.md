@@ -435,6 +435,10 @@ python -B tools/automation/battle_sync.py before.json after.json --expect expect
 3. 结果写入 `battle_returns`。缺一个方向为 `INCONCLUSIVE`，证据冲突时 `FAIL` 并冻结操作。`completed_battles` 统计已证明回图的场次，`bidirectional_battles` 统计其中双向覆盖的场次。`traced_player_actions` 与驱动直接发出的命令分开，已完成战斗的对比回合按日志计数，避免重复累计输入点。回图后旧操作点失效，可在同一地图选择下一处直接相邻的战斗。
 4. `scope=battle_return` 的 `PASS` 仅证明本场到共同地图的同步和双向覆盖。胜负、返家和私人存档结算仍须额外证据。原始双端读取及本轮标签仅保存在本机。
 
+### 战后升级页
+
+两端 `game status` 的 `scene=LevelUp`、`controllable=true` 表示当前需要处理原版升级选项。当前战斗已经离开且锁步证据仍有效时，`state.previous` 保留最后一场的回执摘要。此时没有可操作地图，不能把它当作 `map.previous` 的回图证明。未启用升级操作时执行器以 `level_choice_required` 停下，旧版本的 `PauseMenu` 不能作为升级依据。
+
 ### 在本机重算已保存的回图结果
 
 ```powershell

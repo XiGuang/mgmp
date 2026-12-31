@@ -395,6 +395,11 @@ bool battle_scene(const std::string& name) {
         };
         return true;
     }
+    if (name=="return-level" || name=="blocked-level") {
+        f.poll=false;
+        adventure_layers("Map",name=="return-level"?"level":"blocked-level");
+        return true;
+    }
     if (name=="return-map") {
         f.poll=false;
         route.start();

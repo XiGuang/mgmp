@@ -587,6 +587,9 @@ class Driver:
                     check(seen['applied'] <= a['applied'] <= seen['applied']+1 and
                           seen[side+'_sent'] <= a['sent'] <= seen[side+'_sent']+int(side == owner),
                           'unexpected_action_count', 'FAIL')
+            if all(s.get('scene') == 'LevelUp' and s.get('controllable') is True
+                   and s.get('switching') is False for s in current.values()):
+                raise lab.Stop('level_choice_required', 'INCONCLUSIVE')
             if all(s.get('scene') == 'Map' for s in current.values()):
                 proof = self.return_check(expected=expected, until=until)
                 check(proof['turn'] >= boundary, 'turn_counter_rewind', 'FAIL')

@@ -646,10 +646,18 @@ class Receipts(PairFixture):
         self.assertEqual(len(driver.battle_checks), 4)
         self.assertFalse(driver.frozen)
         for game in (self.h, self.g):
+            self.drive(game, 'scene return-level')
+        levels = driver.both('game status')
+        for game in (self.h, self.g):
             self.drive(game, 'scene return-map')
         points = driver.both('map inspect')
         for side in paired.SIDES:
             previous = points[side]['map']['previous']
+            state = levels[side]['state']
+            self.assertEqual((state['scene'], state['controllable']), ('LevelUp', True))
+            self.assertNotIn('map', state)
+            self.assertFalse(levels[side]['dispatched'])
+            self.assertEqual(state['previous'], previous)
             self.assertEqual(previous['native_applies'], 3)
             self.assertEqual(previous['actions']['applied'], 3)
             self.assertEqual(previous['actions']['sent'], 3 if side == owner else 0)

@@ -122,6 +122,10 @@ Json status(const Json& s) {
             p["pair"][key]=flag(s.at("pair"),key);
     }
     const auto& b=s.at("battle");
+    if (p["scene"]=="LevelUp" && flag(p,"controllable") && !flag(p,"switching")) {
+        auto previous=battle::previous(b);
+        if (!previous.is_null()) p["previous"]=std::move(previous);
+    }
     for (auto key:{"halted","diverged","waiting_input","lockstep","barrier_open"})
         p[key]=flag(b,key);
     if (flag(b,"waiting_input") && b.contains("input")) {

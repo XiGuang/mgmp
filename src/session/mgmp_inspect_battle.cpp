@@ -298,7 +298,7 @@ Json player_json(const Player& player,bool online) {
         r["skill"]={{"kind",labels[player.skill.kind]},{"index",player.skill.index}};
     return r;
 }
-Json outside_battle(bool on_map) {
+Json outside_battle(bool show_previous) {
     Json out={{"observed",false},{"reason","outside_battle"}};
     {Access lock;if (!sample.ordinal && !terminal.id) return out;}
     const auto link=read_lockstep();
@@ -316,7 +316,7 @@ Json outside_battle(bool on_map) {
         if (!terminal.matches(link)) terminal={};
         saved=terminal;
     }
-    if (on_map && saved.id) {
+    if (show_previous && saved.id) {
         auto& v=out["previous"]={{"battle_id",hex64(saved.id)},{"turn",saved.turn},{"count",saved.count},
             {"player_base",saved.base},{"native_applies",saved.applies},
             {"actions",{{"sent",link.sent},{"applied",link.applied},{"pending",link.pending},
@@ -688,8 +688,8 @@ BattleInput battle_input(const EndButton* current,AbilitySlot desired) noexcept 
     return result;
 }
 
-Json battle_snapshot(bool in_battle,bool can_play,uint64_t now,bool on_map) {
-    if (!in_battle) return outside_battle(on_map);
+Json battle_snapshot(bool in_battle,bool can_play,uint64_t now,bool show_previous) {
+    if (!in_battle) return outside_battle(show_previous);
     Battle s;
     {Access lock;s=sample;}
     const auto link=read_lockstep();

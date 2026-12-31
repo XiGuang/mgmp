@@ -666,8 +666,20 @@ class LiveReader(unittest.TestCase):
         self.drive(p, 'scene peerchoice')
         self.drive(p, 'scene reaction')
         active = self.query(p, 'snapshot')['state']['battle']
+        self.drive(p, 'scene return-level')
+        level = self.query(p, 'snapshot')['state']
+        self.assertEqual((level['scene'], level['scene_controllable']), ('LevelUp', True))
+        self.assertFalse(level['map']['observed'])
+        self.assertFalse(level['battle']['observed'])
+        self.assertEqual(level['battle']['previous']['last_player'], active['last_player'])
+        self.query(p, 'battle actions', False)
+        self.drive(p, 'scene blocked-level')
+        blocked = self.query(p, 'game status')['state']
+        self.assertFalse(blocked['scene_controllable'])
+        self.assertNotIn('previous', blocked['battle'])
         self.drive(p, 'scene return-map')
         v = self.query(p, 'map inspect')['state']['battle']
+        self.assertEqual(v, level['battle'])
         self.assertFalse(v['observed'])
         previous = v['previous']
         self.assertEqual(set(previous), {'battle_id', 'turn', 'count', 'actions', 'native_applies',

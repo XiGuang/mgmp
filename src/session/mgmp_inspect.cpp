@@ -180,7 +180,7 @@ Json snapshot() {
     out["scenes"]=visible(attached);
     bool house=false,battle=false;
     for (const auto& a:attached) if (a.name=="Battle") battle=true;
-    for (const char* name:{"YesNoPrompt","Inventory","ActSelection","StorageItems","ClassChooser","WorldEvent",
+    for (const char* name:{"YesNoPrompt","Inventory","ActSelection","StorageItems","ClassChooser","LevelUp","WorldEvent",
                            "Shop","NPCOffice","Battle","Map","House","SaveSelectionScreen","MainMenu"}) {
         if (std::any_of(attached.begin(),attached.end(),[=](const Scene& s){
             return s.controllable && s.name==name;
@@ -188,7 +188,7 @@ Json snapshot() {
     }
     out["scene_controllable"]=out["scene"]!="unknown";
     for (const char* name:{"YesNoPrompt","PauseMenu","Inventory","ActSelection","StorageItems","ClassChooser",
-                           "WorldEvent","Shop","NPCOffice","Battle","Map","House","Cutscene","Tutorial",
+                           "LevelUp","WorldEvent","Shop","NPCOffice","Battle","Map","House","Cutscene","Tutorial",
                            "SaveSelectionScreen","MainMenu"}) {
         if (std::none_of(attached.begin(),attached.end(),[=](const Scene& s){
             return !s.suspended && s.name==name;
@@ -203,9 +203,10 @@ Json snapshot() {
     const bool accepts=out["scene_controllable"]==true && !savefile_switching();
     out["prep"]=prep_snapshot(out["scene"].get_ref<const std::string&>(),accepts);
     out["battle"]=battle_snapshot(battle,out["scene"]=="Battle" && accepts,GetTickCount64(),
-                                  out["scene"]=="Map" && accepts);
+                                  (out["scene"]=="Map" || out["scene"]=="LevelUp") && accepts);
     out["map"]=map_snapshot(out["scene"]=="Map" && accepts,
-                            battle || out["scene"]=="WorldEvent" || out["scene"]=="Shop",GetTickCount64());
+                            battle || out["scene"]=="WorldEvent" || out["scene"]=="Shop" ||
+                            out["scene"]=="LevelUp",GetTickCount64());
 #ifdef MGMP_GEAR_EVIDENCE
     if (t.stage()==Stage::Aborted && gear::last.cause!=gear::Cause::None) {
         const auto& g=gear::last;

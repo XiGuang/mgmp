@@ -57,7 +57,7 @@ inline Json gear_fault(const Json& g) {
 }
 inline Json point(const Json& s) {
     Json p={{"scene",label(s,"scene",{"MainMenu","SaveSelectionScreen","House","YesNoPrompt",
-        "ActSelection","ClassChooser","StorageItems","Map","Battle","Inventory","WorldEvent",
+        "ActSelection","ClassChooser","StorageItems","Map","Battle","Inventory","LevelUp","WorldEvent",
         "Shop","NPCOffice","Cutscene","Tutorial","PauseMenu"})},
         {"stage",label(s,"stage",{"off","picking","locked","staging","house","home","prep","route",
         "loading","adventure","prepared","confirming","review","applied","aborted"})},

@@ -85,7 +85,8 @@ void scene(const char* name, bool suspended = false, bool dying = false) {
 // LAB-006. PauseMenu and Tutorial are attached even on an interactive map.
 // Model their lifetime separately from the page's own input guards.
 void adventure_layers(const char* page,const std::string& issue) {
-    const char* extra=issue=="prompt"?"YesNoPrompt":issue=="inventory"?"Inventory":
+    const bool level=issue=="level" || issue=="blocked-level";
+    const char* extra=level?"LevelUp":issue=="prompt"?"YesNoPrompt":issue=="inventory"?"Inventory":
                       issue=="cutscene"?"Cutscene":issue=="duplicate"?page:issue=="unknown"?"Other":nullptr;
     const char* names[]={"Shared","Base",page,"Tutorial","PauseMenu","ToolTip",
                          "Transition","PostProcess","DebugOverlay",extra};
@@ -101,7 +102,8 @@ void adventure_layers(const char* page,const std::string& issue) {
         label.set(names[i]);
         std::memcpy(p+kScene_Name,&label,sizeof label);
         p[kScene_Paused]=i==2 && issue=="paused";
-        p[kScene_ControlsPrevented]=i==2 && issue=="blocked";
+        p[kScene_ControlsPrevented]=(i==2 && (level || issue=="blocked")) ||
+                                     (i==9 && issue=="blocked-level");
         p[kScene_Destroying]=i==4 && issue=="closing";
     }
     range[1]=scenes+std::size(names)-(extra?0:1);

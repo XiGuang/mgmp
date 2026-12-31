@@ -31,7 +31,7 @@ RESULTS = ROOT / "build/test-results"
 BINARIES = ("mgmp_loader.exe", "mgmp_preflight.exe", "mgmp_ctl.exe", "mgmp.dll")
 BUILD = "P57-R1"
 STEAM_BUILD = "25143593"
-BOOT_NAMES = ("MainMenu", "SaveSelectionScreen", "House", "Map", "Battle", "Tutorial",
+BOOT_NAMES = ("MainMenu", "SaveSelectionScreen", "House", "Map", "Battle", "LevelUp", "Tutorial",
               "Cutscene", "PauseMenu", "YesNoPrompt", "ClassChooser", "StorageItems", "ActSelection")
 CONFIRM_SCENARIOS = {"confirm-attack": "attack", "confirm-move": "move", "confirm-spell": "spell"}
 TARGET_SCENARIOS = {"targets": "attack", "targets-move": "move", **CONFIRM_SCENARIOS}
