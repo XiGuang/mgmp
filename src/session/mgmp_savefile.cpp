@@ -794,12 +794,18 @@ void savefile_shutdown() {
         const bool failed = !session_own_cats() && g.announced &&
                             (g.is_client ? (!g.applied && !g.refused)
                                          : !g.published);
+        const char* summary =
+#ifdef MGMP_LOCAL_HOME_PROBE
+            // g.applied records scheduling, not a transfer from the host.
+            g.applied ? "local lab mirror scheduled" : "no local lab mirror scheduled";
+#else
+            g.is_client ? (g.applied ? "loaded the host's save" : "never received a save")
+                        : (g.published ? "published our save" : "published nothing");
+#endif
         log_line_lvl(failed ? LogLevel::Error : LogLevel::Trace, "SAVEFILE",
                  "done: %s, %u local pick(s) suppressed, %u save(s) "
                  "declined as already-in-run",
-                 g.is_client ? (g.applied ? "loaded the host's save" : "never received a save")
-                             : (g.published ? "published our save" : "published nothing"),
-                 g.suppressed, g.refused);
+                 summary, g.suppressed, g.refused);
     }
     g.on = false;
     if (g.blob) { free(g.blob); g.blob = nullptr; }
