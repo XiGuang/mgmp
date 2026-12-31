@@ -687,6 +687,9 @@ void __fastcall h_LevelUpdate(void* self) {
 #ifdef MGMP_LIVE_INSPECT
     inspect::level::updated(self);
 #endif
+#ifdef MGMP_LIVE_CONTROL
+    control::level_updated(self);
+#endif
 }
 
 void __fastcall h_LevelReroll(void* self) {

@@ -615,7 +615,7 @@ class Return(PairFixture):
         self.assertFalse(driver.frozen)
 
 
-class LevelChoice(PairFixture):
+class LevelBase(PairFixture):
     def setUp(self):
         super().setUp()
         self.pair()
@@ -645,6 +645,8 @@ class LevelChoice(PairFixture):
         self.assertEqual(value['battle_id'], state['previous']['battle_id'])
         return value
 
+
+class LevelChoice(LevelBase):
     def test_original_callback_and_cross_machine_privacy(self):
         writes = list(self.d.events)
         a = self.read('host', 'host')
@@ -657,6 +659,8 @@ class LevelChoice(PairFixture):
         self.assertIn(a['offer']['subject'], [c['tag'] for c in self.d.selected['host']])
         self.assertTrue(all(c['ready'] for c in a['offer']['choices']))
         self.assertEqual(len(a['offer']['choices']), 4)
+        swapped = self.read('guest', 'reordered')
+        self.assertNotEqual(swapped['offer']['offer_tag'], a['offer']['offer_tag'])
         changed = self.read('guest', 'other')
         self.assertNotEqual(changed['offer']['offer_tag'], a['offer']['offer_tag'])
         self.assertGreater(changed['offer']['request'], b['offer']['request'])
@@ -684,6 +688,49 @@ class LevelChoice(PairFixture):
             self.assertEqual(level['last'], dict(owner='guest', request=offer['request'],
                              subject=offer['subject'], offer_tag=offer['offer_tag'], sequence=1, index=1))
         self.assertEqual(self.d.events, writes)
+
+
+class LevelControl(LevelBase):
+    def send(self, who, view, index, success=False, *, sequence=0, retry=False):
+        if not retry:
+            self.d.sequence[who] += 1
+        return self.request(who, self.d.sequence[who], 'level select', success, index=index,
+                            frame=view['frame'], sequence=sequence, request=view['offer']['request'])
+
+    def test_only_owner_can_click_once_and_only_on_current_page(self):
+        wrong = self.read('guest', 'host')
+        self.assertEqual(self.send('guest', wrong, 1)['reason'], 'wrong_level_owner')
+        self.assertEqual(self.send('guest', wrong, 1)['reason'], 'stale_level_choice')
+        disabled = self.read('host', 'disabled')
+        self.assertEqual(self.send('host', disabled, 1)['reason'], 'level_choice_unavailable')
+        old = self.read('host', 'host')
+        self.drive(self.h, 'scene level-reordered')
+        self.assertEqual(self.send('host', old, 1)['reason'], 'stale_level_choice')
+        view = self.read('host', 'host')
+        self.assertEqual(self.send('host', view, 4)['reason'], 'level_choice_unavailable')
+        self.assertEqual(self.send('host', self.read('host', 'host'), 1, sequence=1)['reason'],
+                         'stale_level_choice')
+        for seq, owner in enumerate(('host', 'guest')):
+            views = {s: self.read(s, owner) for s in paired.SIDES}
+            peer = 'guest' if owner == 'host' else 'host'
+            result = self.send(owner, views[owner], 1, True, sequence=seq)
+            self.assertIs(result['dispatched'], True)
+            self.assertEqual(result['reason'], 'level_choice_observed')
+            self.assertTrue(self.send(owner, views[owner], 1, True, sequence=seq, retry=True)['replayed'])
+            self.assertFalse(self.send(owner, views[owner], 1, sequence=seq)['dispatched'])
+            self.drive(self.h if peer == 'host' else self.g, 'scene level-applied')
+            for s, r in self.d.both().items():
+                v = r['state']['level']
+                self.assertFalse(v['observed'])
+                self.assertEqual(v['last'], dict(owner=owner, sequence=seq+1, index=1,
+                    request=views[s]['offer']['request'], offer_tag=views[s]['offer']['offer_tag'],
+                    subject=views[s]['offer']['subject']))
+        ignored = self.read('host', 'ignored')
+        result = self.send('host', ignored, 0, sequence=2)
+        self.assertTrue(result['dispatched'])
+        self.assertEqual((result['result'], result['reason']), ('failed', 'level_choice_changed'))
+        self.assertTrue(result['frozen'])
+        self.assertFalse(self.send('host', ignored, 1, sequence=2)['dispatched'])
 
 
 class Receipts(PairFixture):

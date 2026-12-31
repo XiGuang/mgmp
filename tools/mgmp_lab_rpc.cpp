@@ -31,7 +31,7 @@ constexpr Label commands[]={
     {Kind::StationCommit,"station commit"},{Kind::BattleActors,"battle actors"},
     {Kind::BattleActions,"battle actions"},{Kind::EndTurn,"battle end-turn"},
     {Kind::MapSelect,"map select"},{Kind::SelectSkill,"battle select"},
-    {Kind::ConfirmTarget,"battle confirm"}
+    {Kind::ConfirmTarget,"battle confirm"},{Kind::LevelSelect,"level select"}
 };
 Json clean_reason(const Json& r) {
     return label(r,"reason",{"precondition","safety_gate","missing_lab_key","invalid_request",
@@ -56,6 +56,8 @@ Json clean_reason(const Json& r) {
         "prep_roster_invalid","prep_controller_unavailable","prep_entries_unavailable",
         "prep_tag_unreadable","prep_item_unreadable","prep_buttons_unavailable",
         "multiple_starts","chapter_page_observed","native_start_returned",
+        "stale_level_choice","wrong_level_owner","level_choice_unavailable","level_choice_spent",
+        "level_choice_changed","level_choice_observed",
         "stale_battle_input","wrong_battle_owner","end_button_unavailable","battle_input_spent",
         "battle_receipt_changed","end_turn_observed","node_entry_observed","map_choice_unavailable",
         "skill_unavailable","skill_already_selected","skill_binding_changed",
@@ -182,7 +184,7 @@ Json level_offer(const Json& v,const Json& members,const Group& group,const Json
     for (const auto& m:members.at("members"))
         if (m.at("owner")==who && m.at("tag")==subject && m.at("source")=="verified_launch") ++matches;
     const auto& options=v.at("options");
-    if (matches!=1 || !options.is_array() || options.empty() || options.size()>8) return nullptr;
+    if (matches!=1 || !options.is_array() || options.empty() || options.size()>mgmp::lab::max_level_options) return nullptr;
     auto material=Json::array({"level-v1",battle_id,who,subject});
     auto choices=Json::array();
     for (const auto& opt:options) {
@@ -291,6 +293,9 @@ bool parse(const std::string& line,Call& out) {
         q.cat=mgmp::lab::selection(q.cat,r["skill"].get_ref<const std::string&>(),index);
         if (confirm) q.cat=read_point(r,q.cat);
     }
+    const bool upgrade=q.kind==Kind::LevelSelect;
+    if (upgrade && (!number("index",q.cat) || !number("sequence",q.round) ||
+                    !number("request",q.act) || !number("frame",q.level))) return false;
     const bool select=q.kind==Kind::MapSelect;
     if (select && (!number("node",q.cat) || !number("at",q.round) ||
                    !number("type",q.act) || !number("frame",q.level))) return false;
@@ -307,7 +312,7 @@ bool parse(const std::string& line,Call& out) {
         while (q.level<4 && r["preference"]!=mgmp::inspect::levels[q.level]) ++q.level;
     }
     if (r.size()!=2u+r.contains("timeout_ms")+has_cat(q.kind)+(q.kind==Kind::ClassSelect)+
-        3u*route(q.kind)+2u*lifecycle(q.kind)+page+4u*battle+2u*skill+3u*confirm+4u*select || !q.valid()) return false;
+        3u*route(q.kind)+2u*lifecycle(q.kind)+page+4u*battle+2u*skill+3u*confirm+4u*(select+upgrade) || !q.valid()) return false;
     out=q;
     return true;
 }
@@ -332,7 +337,8 @@ void Station::sample(const Json& frame) {
         if (!v.is_null()) latest_["level"]=std::move(v);
     }
     if (s.at("scene")!="Map" || !map_host(s)) observed_map_=nullptr;
-    if (map_tick_ && s.at("scene")=="Battle" && s.contains("map") &&
+    if (s.at("scene")!="LevelUp" || !latest_.contains("level")) level_poll_=nullptr;
+    if (map_tick_ && (s.at("scene")=="Battle" || s.at("scene")=="LevelUp") && s.contains("map") &&
         s["map"].contains("last_entry_request") && s.at("tick_ms").is_number_unsigned()) {
         const auto& e=s["map"].at("last_entry_request");
         const auto id=count(e,"index"),type=count(e,"type"),size=count(e,"count"),hash=digest(e,"fingerprint");
@@ -564,6 +570,12 @@ Json Station::execute(const Call& q,uint64_t deadline) {
     if (read(q.kind)) {
         result["state"]=latest_;
         if (q.kind==Kind::Diagnostic) result["diagnostics"]=diagnostics();
+        if (q.kind==Kind::Status) {
+            level_poll_=nullptr;
+            if (!frozen_ && latest_.contains("level") && flag(latest_.at("level"),"observed") &&
+                latest_.contains("previous") && latest_.contains("pair") && flag(latest_.at("pair"),"matched"))
+                level_poll_=latest_;
+        }
         if (q.kind==Kind::Battle) battle_poll_=skill_poll_=nullptr;
         if (q.kind==Kind::Battle || q.kind==Kind::BattleActors || q.kind==Kind::BattleActions) {
             const auto& b=s.at("battle");
@@ -636,6 +648,27 @@ Json Station::execute(const Call& q,uint64_t deadline) {
     if (frozen_) return failure(q.id,"writes_frozen");
     Json expected_origin=nullptr;
     Json local={{"id",q.id},{"command",name(q.kind)}};
+    if (q.kind==Kind::LevelSelect) {
+        auto observed=std::move(level_poll_);
+        level_poll_=nullptr;
+        if (observed.is_null() || !latest_.contains("level") || !latest_.contains("previous") ||
+            !latest_.contains("pair") || !flag(latest_.at("pair"),"matched") ||
+            observed.at("previous")!=latest_.at("previous") || observed.at("role")!=latest_.at("role"))
+            return failure(q.id,"stale_level_choice");
+        const auto& prior=observed.at("level");
+        const auto& v=latest_.at("level");
+        if (!flag(v,"observed") || prior.at("frame")!=q.level || v.at("frame")<=q.level ||
+            prior.at("offer")!=v.at("offer") || prior.at("last")!=v.at("last") ||
+            prior.at("battle_id")!=v.at("battle_id") || v.at("offer").at("request")!=q.act ||
+            (v.at("last").is_null()?q.round!=0:v.at("last").at("sequence")!=q.round))
+            return failure(q.id,"stale_level_choice");
+        const auto& offer=v.at("offer");
+        if (offer.at("owner")!=latest_.at("role")) return failure(q.id,"wrong_level_owner");
+        if (q.cat>=offer.at("choices").size() || !flag(offer.at("choices").at(q.cat),"ready"))
+            return failure(q.id,"level_choice_unavailable");
+        local.update({{"battle_id",v.at("battle_id")},{"index",q.cat},{"sequence",q.round},
+                      {"request",q.act},{"frame",q.level}});
+    }
     if (q.kind==Kind::MapSelect) {
         auto observed=std::move(observed_map_);
         observed_map_=nullptr;

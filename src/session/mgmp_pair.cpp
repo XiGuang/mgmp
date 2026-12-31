@@ -95,6 +95,7 @@ rpc::Kind request_kind(control::Op op) {
         case Op::EndTurn:return Kind::EndTurn;
         case Op::SelectSkill:return Kind::SelectSkill;
         case Op::ConfirmTarget:return Kind::ConfirmTarget;
+        case Op::LevelSelect:return Kind::LevelSelect;
         case Op::MapSelect:return Kind::MapSelect;
         case Op::Propose:return Kind::Propose;
         case Op::Accept:return Kind::Accept;
@@ -130,6 +131,8 @@ bool writes_allowed() noexcept {
 bool authorized(uint32_t caller,const control::Request& q) noexcept {
     if (q.op==control::Op::MapSelect && !bridge.matches_map(q.args.cat,q.args.round,q.args.act))
         return false;
+    if (q.op==control::Op::LevelSelect &&
+        !bridge.matches_level(q.args.cat,q.args.round,q.args.act,q.args.level)) return false;
     if (control::battle_op(q.op) &&
         !bridge.matches_battle(request_kind(q.op),q.args.cat,q.args.round,q.args.act,q.args.level))
         return false;

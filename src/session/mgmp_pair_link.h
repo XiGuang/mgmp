@@ -285,6 +285,11 @@ public:
         const auto& q=local_.call;
         return hosting() && q.kind==rpc::Kind::MapSelect && q.cat==node && q.round==at && q.act==type;
     }
+    bool matches_level(uint64_t index,uint64_t sequence,uint32_t request,uint32_t frame) const {
+        const auto& q=local_.call;
+        return q.kind==rpc::Kind::LevelSelect && q.cat==index && q.round==sequence &&
+               q.act==request && q.level==frame;
+    }
     bool matches_battle(rpc::Kind kind,uint64_t actor,uint64_t turn,uint32_t request,uint32_t applied) const {
         const auto& q=local_.call;
         return (kind==rpc::Kind::EndTurn || kind==rpc::Kind::SelectSkill ||

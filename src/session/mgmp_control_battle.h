@@ -17,6 +17,7 @@ struct BattlePlan {
 };
 bool combat_session(uint64_t run);
 bool map_page(uint64_t run);
+bool level_page(uint64_t run);
 bool combat_page(uint64_t run);
 const char* plan_input(const Arguments&,BattlePlan&,const inspect::EndButton* button=nullptr,
                        bool confirm=false,const void* brain=nullptr,bool edge=false) noexcept;

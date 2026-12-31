@@ -34,6 +34,7 @@ Json error(const char* why,const char* result="refused") {
     return {{"ok",false},{"result",result},{"reason",why}};
 }
 Op parse(const std::string& name) {
+    if (name=="level select") return Op::LevelSelect;
     if (name=="map select") return Op::MapSelect;
     if (name=="battle select") return Op::SelectSkill;
     if (name=="battle confirm") return Op::ConfirmTarget;
@@ -128,6 +129,8 @@ Json control_request(unsigned pid,const std::string& line,uint64_t deadline) {
     for (const auto& item:r.items()) {
         if (confirm_op(op) && (item.key()=="mode" || item.key()=="x" || item.key()=="y")) continue;
         if ((select_op(op) || confirm_op(op)) && (item.key()=="skill" || item.key()=="index")) continue;
+        if (op==Op::LevelSelect && (item.key()=="battle_id" || item.key()=="index" ||
+            item.key()=="sequence" || item.key()=="request" || item.key()=="frame")) continue;
         if (op==Op::MapSelect && (item.key()=="fingerprint" || item.key()=="at" || item.key()=="node" ||
                                  item.key()=="type")) continue;
         if (battle_op(op) && (item.key()=="turn" || item.key()=="actor" || item.key()=="request")) continue;
@@ -147,6 +150,16 @@ Json control_request(unsigned pid,const std::string& line,uint64_t deadline) {
         return v.size()==16 && v.find_first_not_of("0123456789abcdef")==v.npos &&
             std::from_chars(v.data(),v.data()+16,args.run,16).ec==std::errc{};
     };
+    if (op==Op::LevelSelect) {
+        if (!parse_hex("battle_id")) return error("invalid_level_choice");
+        for (auto key:{"index","sequence","request","frame"})
+            if (!r[key].is_number_unsigned() || r[key]>=UINT32_MAX) return error("invalid_level_choice");
+        args.cat=r["index"].get<uint32_t>();
+        args.round=r["sequence"].get<uint32_t>();
+        args.act=r["request"].get<uint32_t>();
+        args.level=r["frame"].get<uint32_t>();
+        if (!allowed(op,args)) return error("invalid_level_choice");
+    }
     if (op==Op::MapSelect) {
         if (!parse_hex("fingerprint")) return error("invalid_map_choice");
         for (auto key:{"at","node","type"})

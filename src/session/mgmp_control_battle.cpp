@@ -4,8 +4,12 @@
 #include "mgmp_addresses.h"
 #include "mgmp_continuity.h"
 #include "mgmp_hooks.h"
+#include "mgmp_config.h"
+#include "mgmp_tuning.h"
+#include <cstring>
 #include "mgmp_inspect.h"
 #include "mgmp_leave.h"
+#include "mgmp_lockstep.h"
 #include "mgmp_net.h"
 #include "mgmp_savefile.h"
 #include "mgmp_session.h"
@@ -26,11 +30,17 @@ inspect::Control self() noexcept {
 // map. Esc blocks the underlying page. Never infer that a page accepts
 // input just from the presence of its overlay or of a native button.
 bool adventure_page(const char* page) {
-    bool found=false,pause=false;
+    bool found=false,pause=false,covered=false;
+    const bool level=!std::strcmp(page,"LevelUp");
     for (const auto& s:inspect::scenes()) {
         if (s.name==page) {
             if (found || s.suspended || !s.controllable) return false;
             found=true;
+            continue;
+        }
+        if (level && s.name=="Map") {
+            if (covered || s.controllable) return false;
+            covered=true;
             continue;
         }
         if (s.name=="PauseMenu") {
@@ -44,7 +54,7 @@ bool adventure_page(const char* page) {
             s.name!="DebugOverlay") return false;
     }
     // scenes() omits dying layers. Wait for sidebar teardown as well.
-    return found && (pause || !leave_scene_attached("PauseMenu"));
+    return found && (!level || covered) && (pause || !leave_scene_attached("PauseMenu"));
 }
 } // namespace
 
@@ -72,6 +82,18 @@ bool map_page(uint64_t run) {
     if (steam::active()) return false;
 #endif
     return leave_map_inventory_safe() && adventure_page("Map");
+}
+
+bool level_page(uint64_t run) {
+#ifdef MGMP_LAB_PAIR
+    return run && config().pair_station && tune::kChoice && pair::writes_allowed() &&
+           pair::room_matches() && combat_session(run) && !lockstep_halted() &&
+           !continuity::blocks_input() && !continuity::block_gameplay() &&
+           hooks_is_live(T_LevelUpdate) && hooks_is_live(T_LevelSelect) &&
+           hooks_is_live(T_ButtonUpdate) && !leave_scene_attached("Battle") && adventure_page("LevelUp");
+#else
+    return false;
+#endif
 }
 
 bool combat_page(uint64_t run) {

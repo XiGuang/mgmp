@@ -98,6 +98,15 @@ class StationRPC(unittest.TestCase):
         for key in target:
             self.assertEqual(call(1, 'battle confirm', 'refused',
                                   **{k: v for k, v in target.items() if k != key})['reason'], 'invalid_request')
+        level = dict(request=7, frame=24, index=1, sequence=0)
+        for change in (dict(index=True), dict(index=-1), dict(index=8), dict(frame=6),
+                       dict(frame=2**32), dict(request=0), dict(sequence=4), dict(subject='a'*32),
+                       dict(battle_id='b'*16), dict(pid=1), dict(button='opt1'), dict(force=True)):
+            self.assertEqual(call(1, 'level select', 'refused', **dict(level, **change))['reason'],
+                             'invalid_request')
+        for key in level:
+            self.assertEqual(call(1, 'level select', 'refused',
+                                  **{k: v for k, v in level.items() if k != key})['reason'], 'invalid_request')
         edge = dict(node=1, at=0, type=5, frame=1)
         for change in [dict(at=1), dict(at=512), dict(node=512), dict(node=True), dict(type=4),
                        dict(type=9), dict(frame=0), dict(frame=2**32), dict(fingerprint='a'*16)]:

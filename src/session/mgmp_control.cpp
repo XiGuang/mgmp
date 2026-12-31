@@ -13,6 +13,7 @@
 #include "mgmp_control_targets.h"
 #include "mgmp_inspect_prep.h"
 #include "mgmp_inspect_map.h"
+#include "mgmp_inspect_level.h"
 #include "mgmp_lab_pipe.h"
 #include "mgmp_addresses.h"
 #include "mgmp_config.h"
@@ -121,6 +122,7 @@ bool permitted(Op op) {
     if (op==Op::Play || op==Op::LoadLab)
         return solo() && !savefile_local_selected() && page()==(op==Op::Play?Page::Menu:Page::Picker);
     if (op==Op::MapSelect) return prepared.valid() && map_page(prepared.run);
+    if (op==Op::LevelSelect) return prepared.valid() && level_page(prepared.run);
     if (battle_op(op)) return prepared.valid() && bool(prepared.run)!=solo_battle_op(op) &&
         combat_page(prepared.run);
     if (op==Op::Launch && (!storage_confirmed || !hooks_is_live(T_StartAdventureCb))) return false;
@@ -181,6 +183,15 @@ bool spent(Op op,const Arguments& a) {
     selected.cat=lab::selected(a.cat);
     return a.act!=spent_request || !(selected==preview_grant);
 }
+inspect::level::Choice upgrade(const Arguments& a) noexcept {
+    return {a.run,a.cat,a.round,a.act,a.level};
+}
+// A lost callback or rebuilt page must not allow a second choice, even
+// when its request serial changes. Only a real native receipt advances it.
+inspect::level::Choice spent_level;
+bool level_spent(const Arguments& a) {
+    return spent_level.battle==a.run && spent_level.sequence>=a.round;
+}
 inspect::MapChoice spent_map;
 bool consumed(const inspect::MapChoice& m) {
     return spent_map.fingerprint==m.fingerprint && spent_map.at==m.at && spent_map.entry==m.entry;
@@ -215,6 +226,7 @@ bool claim(Op op,uint64_t id=0,uint64_t other=0,const inspect::Aim* aim=nullptr)
     if (GetTickCount64()>=latest.deadline) latest.finish("timeout","deadline");
     else if (!valid || (depart_op(op) && !(d==latest.departure)))
         latest.finish("refused","scene_or_profile_changed");
+    else if (op==Op::LevelSelect && level_spent(latest.args)) latest.finish("refused","level_choice_spent");
     else if (op==Op::MapSelect && consumed(latest.map)) latest.finish("refused","map_choice_spent");
     else if (battle_op(op) && spent(op,latest.args))
         latest.finish("refused","battle_input_spent");
@@ -224,6 +236,7 @@ bool claim(Op op,uint64_t id=0,uint64_t other=0,const inspect::Aim* aim=nullptr)
             preview_grant={};
             if (aim) latest.battle.aim=*aim;
         }
+        if (op==Op::LevelSelect) spent_level=upgrade(latest.args);
         if (op==Op::MapSelect) spent_map=latest.map;
         latest.dispatched=true;
         latest.other=other;
@@ -283,6 +296,9 @@ void start(Op op,const Arguments& args) {
     PrepPlan plan;
     BattlePlan battle;
     inspect::MapChoice map;
+    if (op==Op::LevelSelect) {
+        if (auto why=inspect::level::available(upgrade(args))) return finish("refused",why);
+    }
     if (op==Op::MapSelect) {
         map={args.run,0,uint32_t(args.round),uint32_t(args.cat),args.act};
         if (!inspect::map_choice(map)) return finish("refused","map_choice_unavailable");
@@ -304,9 +320,10 @@ void start(Op op,const Arguments& args) {
         Lock lock;
         if (GetTickCount64()>=latest.deadline) return latest.finish("timeout","deadline");
         if (battle_op(op) && spent(op,args)) return latest.finish("refused","battle_input_spent");
+        if (op==Op::LevelSelect && level_spent(args)) return latest.finish("refused","level_choice_spent");
         if (op==Op::MapSelect && consumed(map)) return latest.finish("refused","map_choice_spent");
         if (op==Op::Play || op==Op::LoadLab || box_op(op) || depart_op(op) || prep_op(op) ||
-            battle_op(op) || op==Op::MapSelect) {
+            battle_op(op) || op==Op::MapSelect || op==Op::LevelSelect) {
             latest.map=map;
             latest.battle=battle;
             latest.departure=d;
@@ -354,8 +371,11 @@ void advance() {
     if (!enabled() || lockstep_halted() || savefile_solo_issue())
         return finish("failed","safety_gate");
     if (!r.dispatched) {
-        if ((prep_op(r.op) || battle_op(r.op) || r.op==Op::MapSelect) && !permitted(r.op))
+        if ((prep_op(r.op) || battle_op(r.op) || r.op==Op::MapSelect || r.op==Op::LevelSelect) && !permitted(r.op))
             return finish("refused","scene_or_profile_changed");
+        if (r.op==Op::LevelSelect) {
+            if (auto why=inspect::level::available(upgrade(r.args))) return finish("refused",why);
+        }
         if (r.op==Op::MapSelect) {
             auto current=r.map;
             if (!inspect::map_choice(current) || current.entry!=r.map.entry || current.press!=r.map.press)
@@ -369,6 +389,10 @@ void advance() {
         return;
     }
     switch (r.op) {
+        case Op::LevelSelect:
+            if (!combat_session(prepared.run) || !inspect::level::confirmed(upgrade(r.args)))
+                return finish("failed","level_choice_changed");
+            return finish("success","level_choice_observed");
         case Op::MapSelect: {
             if (!combat_session(prepared.run)) return finish("failed","roster_or_session_changed");
             const auto result=inspect::map_result(r.map);
@@ -659,6 +683,28 @@ bool target_edge(const void* brain,uint64_t id,bool pressed) noexcept {
         if (!target_plan(brain,r,now,true)) return false;
         return claim(r.op,r.id,0,&now.aim);
     } catch (...) {finish("failed","control_error");return false;}
+}
+
+void level_updated(void* screen) noexcept {
+#ifdef MGMP_LAB_PAIR
+    constexpr auto op=Op::LevelSelect;
+    if (armed.load()!=op) return;
+    try {
+        Result r;
+        {Lock lock;r=latest;}
+        if (r.op!=op || r.status || r.dispatched) return;
+        if (!permitted(op)) return finish("refused","scene_or_profile_changed");
+        const auto target=inspect::level::resolve(screen,upgrade(r.args));
+        if (!target.button) return finish("refused","level_choice_changed");
+        const auto click=reinterpret_cast<void(*)(void*,bool)>(addr_of_call(C_ButtonClick));
+        if (!click) return finish("refused","button_unavailable");
+        if (!pair::link().allows(r.id,rpc::Kind::LevelSelect,GetTickCount64()))
+            return finish("refused","safety_gate");
+        // This is the original owning player's button. The existing
+        // LevelSelect hook still performs ownership and network replication.
+        if (claim(op,r.id)) click(target.button,target.press);
+    } catch (...) {finish("failed","control_error");}
+#endif
 }
 
 void button_updated(void* button) {

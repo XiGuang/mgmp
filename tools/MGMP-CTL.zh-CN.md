@@ -303,8 +303,19 @@ ctest --test-dir build -C Release -R '^test_(station_rpc|ctl_live)$' --output-on
 - `battle actors` 额外返回 `actors`，页号 0 至 10，默认 0，每页至多 24 项。根据 `state.battle.more` 决定是否继续。合并页面前应核对同一轮、战斗、回合与 `roster_tag`，不得拼接缺失或过期的页。
 - `roster_tag` 只在本轮配对且角色表完整时生成，覆盖全部起始槽位、归属、在场标记与可读战斗属性。原版动画也会改变朝向，故按锁步实现保留朝向供排查，排除在跨机比较外。位置来自回合边界，不能据此断言刚执行的移动已经生效。
 - 第 10 版起，可读角色的 `controller` 限定为 `player`、`generic`、`pattern`、`inert`、`unknown`。仅在回合边界复核对象代际后读取，配对中计入名单摘要。场景物件也可标为 `owner=ai`。不按 AI 归属推断敌对关系。
-- 战后两端的 `game status` 可读取 `state.level`。仅在可操作的升级页报告 `observed=true`。核对 `offer.owner`、`offer.subject`、`offer.offer_tag` 和 `offer.choices`。对象与有序选项的标签仅在本次配对内可比，原始身份和资源名不经配对通道。请求号及帧号只在本端有效。原版选择函数返回后 `last` 记录对应请求、从 0 开始的选项下标和从 1 开始的本场选择序号。该回执单独不能证明双方已完成升级或回图。
+- 战后可从两端的 `game status` 读取 `state.level`。仅在可操作的升级页报告 `observed=true`。核对 `offer.owner`、`offer.subject`、`offer.offer_tag` 和 `offer.choices`。对象与有序选项的标签仅在本次配对内可比，原始身份和资源名不经配对通道。请求号及帧号只在本端有效。原版选择函数返回后 `last` 记录对应请求、从 0 开始的选项下标和从 1 开始的本场选择序号。该回执单独不能证明双方已完成升级或回图。
 - `battle actions` 在没有新鲜输入请求时拒绝。三个查询均不会执行战斗动作、计算攻击范围或消耗游戏 RNG。
+
+### 选择升级选项
+
+只有明确开启的配对操作版可写。先检查两端 `game status` 的战斗回执、升级对象、归属及选项是否相同。确认两次独立更新后，只向所属端发送一次。下例字段取自该端最后一次读取，不能跨客户端套用。
+
+```json
+{"id":91,"command":"level select","index":1,"sequence":0,"request":2,"frame":35}
+```
+
+- `index` 从 0 开始，限本页最多 8 个选项。`sequence` 为本场已经选择的次数，第一次为 0，最多选择四次。`request` 来自该端的 `level.offer.request`，`frame` 来自同次读取的 `level.frame`。
+- 任意客户端编号、战斗编号、选项字符串、按键或额外字段都会被拒绝。工作站再次观察后，游戏线程核对归属、原版按钮、配对、场景与上一场锁步状态。每次待选机会最多派发一次。只有原版选择回调返回且请求和下标吻合才会报告 `level_choice_observed`。该结果只代表本端，继续操作前须核对双端 `level.last`。禁止把另一个客户端的选择投票当作提交。
 
 ### 诊断地图选点
 

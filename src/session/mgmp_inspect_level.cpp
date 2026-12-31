@@ -66,7 +66,8 @@ bool option_at(const void* native,Option& out) {
     return native && read(native,kLvlOpt_Type,out.type) && out.type<=255 &&
         read(native,kLvlOpt_Name+16,n) && n<sizeof(out.name) &&
         mem_read_std_string(static_cast<const uint8_t*>(native)+kLvlOpt_Name,out.name,sizeof(out.name)) &&
-        n==std::strlen(out.name);
+        n==std::strlen(out.name) &&
+        std::all_of(out.name,out.name+n,[](unsigned char c) {return c>=32 && c<=126;});
 }
 
 const char* capture(const void* screen,Offer& out,const void*& scene) {
@@ -189,6 +190,34 @@ void selected(Selection observed) noexcept {
     if (observed.request && observed.request==current.request && last.sequence!=UINT32_MAX)
         last={current.offer,observed,last.sequence+1};
     invalidate(observed.request?"already_chosen":"unknown_selection");
+}
+
+const char* available(const Choice& q) noexcept {
+    const auto& v=current.offer;
+    if (!enabled() || !lab::level_fields(q.index,q.sequence,q.request,q.frame) ||
+        current.request!=q.request || frame<=q.frame || GetTickCount64()-current.tick>=max_age ||
+        v.run!=expedition::trip().id() || !q.battle || v.battle!=q.battle ||
+        previous_battle_id()!=q.battle || q.sequence!=last.sequence) return "stale_level_choice";
+    if (v.owner!=net_self()) return "wrong_level_owner";
+    if (q.index>=v.count || current.blocked[q.index]) return "level_choice_unavailable";
+    return nullptr;
+}
+
+Binding resolve(void* screen,const Choice& q) {
+    if (available(q)) return {};
+    Offer offer;
+    const void* scene=nullptr;
+    Button live[limit]{};
+    if (capture(screen,offer,scene) || !(offer==current.offer) ||
+        buttons(screen,scene,offer.count,live) || live[q.index].blocked) return {};
+    const auto& now=live[q.index];
+    return {const_cast<void*>(now.address),now.press};
+}
+
+bool confirmed(const Choice& q) noexcept {
+    return last.offer.run==expedition::trip().id() && last.offer.battle==q.battle &&
+        last.offer.owner==net_self() && last.choice.request==q.request &&
+        last.choice.index==q.index && last.sequence==q.sequence+1 && previous_battle_id()==q.battle;
 }
 
 Json snapshot(bool visible) {

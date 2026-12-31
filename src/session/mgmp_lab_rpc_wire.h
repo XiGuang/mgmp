@@ -2,6 +2,7 @@
 // Paired station messages are independent of the game wire and the local
 // control pipe. No strings, Steam identities, save keys, paths or ports.
 #include "mgmp_lab_jobs.h"
+#include "mgmp_lab_levels.h"
 #include "mgmp_lab_skills.h"
 #include <cstdint>
 namespace mgmp::rpc {
@@ -11,7 +12,7 @@ enum class Kind : uint32_t {
     SteamHost, SteamJoin, SteamApprove,
     Prep, PrepFocus, ClassSelect, ClassConfirm, Launch, Map,
     StationStatus, StationPrepare, StationCommit, BattleActors, BattleActions, EndTurn, MapSelect,
-    SelectSkill,ConfirmTarget
+    SelectSkill,ConfirmTarget,LevelSelect
 };
 inline bool read(Kind k) {
     return (k>=Kind::Status && k<=Kind::Battle) || k==Kind::Prep || k==Kind::Map ||
@@ -41,6 +42,7 @@ struct Call {
             return (kind==Kind::EndTurn?cat<254:kind==Kind::ConfirmTarget?
                     lab::valid_confirmation(cat):lab::valid_selection(cat)) &&
                    round<UINT32_MAX && act && act<UINT32_MAX && level<UINT32_MAX;
+        if (kind==Kind::LevelSelect) return lab::level_fields(cat,round,act,level);
         // The caller names the host's observed map frame. The station
         // must still verify the expedition and current map fingerprint.
         if (kind==Kind::MapSelect) return cat<512 && round<512 && cat!=round && act>=5 && act<=8 && level;

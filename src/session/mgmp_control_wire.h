@@ -2,6 +2,7 @@
 // One local message type. No payload strings, filenames, addresses, script
 // text, ports or button identifiers are accepted from the controlling process.
 #include "mgmp_lab_jobs.h"
+#include "mgmp_lab_levels.h"
 #include "mgmp_lab_skills.h"
 #include <cstdint>
 #include <string>
@@ -10,7 +11,7 @@ namespace mgmp::control {
 enum class Op : uint32_t {
     Play=1, LoadLab, Host, Join, Disconnect, BoxAdd, BoxRemove, Prepare, Ready, Propose, Accept,
     SteamHost,SteamJoin,SteamApprove,PrepFocus,ClassSelect,ClassConfirm,Launch,EndTurn,SoloEndTurn,MapSelect,
-    SelectSkill,SoloSelectSkill,ConfirmTarget,SoloConfirmTarget
+    SelectSkill,SoloSelectSkill,ConfirmTarget,SoloConfirmTarget,LevelSelect
 };
 struct Arguments {
     uint64_t cat=0,run=0,round=0;
@@ -39,6 +40,8 @@ inline bool allowed(Op op,const Arguments& a) {
     if (battle_op(op)) return (end_op(op)?a.cat<254:confirm_op(op)?lab::valid_confirmation(a.cat):lab::valid_selection(a.cat)) &&
         a.run && a.round<UINT32_MAX &&
         a.act && a.act<UINT32_MAX && a.level<UINT32_MAX;
+    // LevelSelect: the station supplies the battle id from its own observation.
+    if (op==Op::LevelSelect) return a.run && lab::level_fields(a.cat,a.round,a.act,a.level);
     // MapSelect: cat = node, run = fingerprint, round = current index, act = combat node type.
     if (op==Op::MapSelect) return a.run && a.cat<512 && a.round<512 && a.cat!=a.round &&
         a.act>=5 && a.act<=8 && !a.level;

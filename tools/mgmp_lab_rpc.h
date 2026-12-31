@@ -38,7 +38,7 @@ private:
     struct Cat {uint64_t key,identity;};
     std::vector<Cat> cats_;
     std::string run_;
-    Json battle_poll_,skill_poll_,observed_map_;
+    Json battle_poll_,skill_poll_,observed_map_,level_poll_;
     uint64_t skill_tick_=0;
     uint64_t map_tick_=0,map_sequence_=0;
     uint64_t poll_tick_=0,poll_sequence_=0;

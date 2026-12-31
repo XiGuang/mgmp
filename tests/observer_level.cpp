@@ -1,6 +1,7 @@
 // Native callback boundary for an upgrade over the idle map. The fixture
 // builds only the source button bucket, option records and handler captures.
 #include "mgmp_addresses.h"
+#include "mgmp_control.h"
 #include "mgmp_inspect.h"
 #include "mgmp_inspect_level.h"
 #include "mgmp_leave.h"
@@ -11,13 +12,14 @@
 namespace fixture {
 using namespace mgmp;
 void adventure_layers(const char*,const std::string&);
+extern void (*prep_click_in_fixture)(void*,bool);
 
 namespace {
 template<class T> void put(void* p,unsigned offset,T value) {
     std::memcpy(static_cast<uint8_t*>(p)+offset,&value,sizeof value);
 }
 struct Level {
-    bool visible=false;
+    bool visible=false,clicked=false,ignored=false;
     struct Bucket {uint32_t capacity,count;void** data;} buckets[kCompId_Button+1]{};
     struct Handler {uintptr_t* vt;void* screen;uint32_t index;} handlers[4]{};
     uintptr_t vt[3]{};
@@ -26,6 +28,7 @@ struct Level {
     void* controls[4]{};
     void start(const std::string& mode) {
         visible=true;
+        ignored=mode=="ignored";
         adventure_layers("Map","level");
         const void* layer=nullptr;
         if (!leave_find_scene("LevelUp",&layer,nullptr) || !layer) std::abort();
@@ -44,7 +47,7 @@ struct Level {
             put(options[i],kLvlOpt_Type,1u);
             auto* str=options[i]+kLvlOpt_Name;
             std::memcpy(str,"private_option",14);
-            str[14]=uint8_t(mode=="other" && !i?'x':'0'+(mode=="duplicate"?0:i));
+            str[14]=uint8_t(mode=="other" && !i?'x':'0'+(mode=="duplicate"?0:mode=="reordered"?3-i:i));
             put(str,16,size_t(15));
             put(str,24,size_t(15));
             auto* b=buttons[i];
@@ -77,9 +80,22 @@ bool level_scene(const std::string& name) {
     upgrade={};
     if (name.rfind("level-",0)!=0) return false;
     upgrade.start(name.substr(6));
+    prep_click_in_fixture=[](void* button,bool press) {
+        if (!press || upgrade.clicked || !upgrade.visible) std::abort();
+        upgrade.clicked=true;
+        for (unsigned i=0;i<4;++i) if (button==upgrade.buttons[i]) {
+            if (!upgrade.ignored) upgrade.confirm(i);
+            return;
+        }
+        std::abort();
+    };
     return true;
 }
 void poll_level_fixture() {
-    if (upgrade.visible) inspect::level::updated(upgrade.screen);
+    if (upgrade.visible) {
+        inspect::level::updated(upgrade.screen);
+        control::level_updated(upgrade.screen);
+        control::level_updated(upgrade.screen); // never dispatch twice
+    }
 }
 } // namespace fixture

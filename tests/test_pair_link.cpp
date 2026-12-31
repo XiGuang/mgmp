@@ -159,7 +159,32 @@ void map_select() {
     EXPECT(ask(l.g,Action::Poll,b+312,{},true).call==select);
     EXPECT(!l.g.matches_map(1,0,5));
 }
+void level_select() {
+    Lab l;
+    const Call choose{1,rpc::Kind::LevelSelect,5000,2,1,3,100};
+    EXPECT(choose.valid() && !rpc::read(choose.kind));
+    for (int i=0;i<6;++i) {
+        auto invalid=choose;
+        if (i==0) invalid.cat=8;
+        if (i==1) invalid.round=4;
+        if (i==2) invalid.act=0;
+        if (i==3) invalid.level=0;
+        if (i==4) invalid.level=2;
+        if (i==5) invalid.level=UINT32_MAX;
+        EXPECT(!invalid.valid());
+    }
+    EXPECT(ask(l.h,Action::Remote,a+291,choose).result==Result::Pending);
+    send(l.h,guest,a+292).accept(l.g,host,b+310);
+    EXPECT(ask(l.g,Action::Poll,b+312,{},true).call==choose);
+    EXPECT(l.g.allows(1,choose.kind,b+313) && l.g.matches_level(2,1,3,100));
+    EXPECT(!l.g.matches_level(1,1,3,100) && !l.g.matches_level(2,0,3,100));
+    EXPECT(!l.g.matches_level(2,1,2,100) && !l.g.matches_level(2,1,3,99));
+    EXPECT(!l.g.matches_battle(choose.kind,2,1,3,100));
+    EXPECT(ask(l.g,Action::Complete,b+314,choose,true).result==Result::Available);
+    EXPECT(!l.g.allows(1,choose.kind,b+315));
+}
 void commands() {
+    level_select();
     end_turn();
     select_skill();
     map_select();
