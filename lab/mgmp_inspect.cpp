@@ -288,14 +288,14 @@ Json snapshot() {
     bool house=false,battle=false;
     for (const auto& a:attached) if (a.name=="Battle") battle=true;
     for (const char* name:{"YesNoPrompt","Inventory","ActSelection","StorageItems","ClassChooser","LevelUp","WorldEvent",
-                           "Shop","NPCOffice","Battle","Map","House","SaveSelectionScreen","MainMenu"}) {
+                           "Event","Shop","NPCOffice","Battle","Map","House","SaveSelectionScreen","MainMenu"}) {
         if (std::any_of(attached.begin(),attached.end(),[=](const Scene& s){
             return s.controllable && s.name==name;
         })) {out["scene"]=name;break;}
     }
     out["scene_controllable"]=out["scene"]!="unknown";
     for (const char* name:{"YesNoPrompt","PauseMenu","Inventory","ActSelection","StorageItems","ClassChooser",
-                           "LevelUp","WorldEvent","Shop","NPCOffice","Battle","Map","House","Cutscene","Tutorial",
+                           "LevelUp","WorldEvent","Event","Shop","NPCOffice","Battle","Map","House","Cutscene","Tutorial",
                            "SaveSelectionScreen","MainMenu"}) {
         if (std::none_of(attached.begin(),attached.end(),[=](const Scene& s){
             return !s.suspended && s.name==name;
@@ -316,10 +316,10 @@ Json snapshot() {
         if (!upgrade.is_null()) out["level"]=std::move(upgrade);
     }
     out["map"]=map_snapshot(out["scene"]=="Map" && accepts,
-                            battle || out["scene"]=="WorldEvent" || out["scene"]=="Shop" ||
+                            battle || out["scene"]=="WorldEvent" || out["scene"]=="Event" || out["scene"]=="Shop" ||
                             out["scene"]=="LevelUp",GetTickCount64());
 #if defined(MGMP_LOCAL_HOME_PROBE) && defined(MGMP_LIVE_CONTROL)
-    if (out["scene"]=="WorldEvent" && config().live_control)
+    if (out["scene"]=="Event" && config().live_control)
         out["event"]=control::event_snapshot();
 #endif
 #ifdef MGMP_GEAR_EVIDENCE

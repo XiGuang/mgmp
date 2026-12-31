@@ -9,7 +9,7 @@
 
 namespace fixture {
 using namespace mgmp;
-void scene(const char*,bool,bool);
+void adventure_layers(const char*,const std::string&);
 extern void (*prep_click_in_fixture)(void*,bool);
 
 namespace {
@@ -27,9 +27,11 @@ struct Event {
     void start(const std::string& mode) {
         visible=true;
         ignored=mode=="ignored";
-        scene("WorldEvent",false,false);
+        // The native WorldEvent component lives on Event above a paused Map.
+        // PauseMenu is also attached and controllable throughout the event.
+        adventure_layers("Map","event");
         const void* layer=nullptr;
-        if (!leave_find_scene("WorldEvent",&layer,nullptr) || !layer) std::abort();
+        if (!leave_find_scene("Event",&layer,nullptr) || !layer) std::abort();
         put(const_cast<void*>(layer),kScene_ComponentBuckets,buckets);
         put(screen,kComp_Scene,layer);
         put(screen,kEvt_OptBegin,options+0);

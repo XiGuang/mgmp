@@ -60,7 +60,7 @@ Page page() {
     for (const auto& s:inspect::scenes()) {
         if (!s.controllable) continue;
         const auto& n=s.name;
-        if (n=="Inventory" || n=="Map" || n=="Battle" || n=="Shop" || n=="WorldEvent" ||
+        if (n=="Inventory" || n=="Map" || n=="Battle" || n=="Shop" || n=="WorldEvent" || n=="Event" ||
             n=="NPCOffice") return Page::Other;
         Page found=n=="YesNoPrompt"?Page::Prompt:n=="MainMenu"?Page::Menu:n=="SaveSelectionScreen"?Page::Picker:
                    n=="House"?Page::Home:(n=="ClassChooser" || n=="StorageItems" ||

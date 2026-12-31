@@ -74,7 +74,11 @@ class LocalEncounter(unittest.TestCase):
                 for mode, reason in [('unbound', 'incomplete_event_bindings'), ('unknown', 'unknown_event_subject'),
                                      ('duplicate', 'duplicate_event_button'), ('short', 'bad_event_options')]:
                     self.drive(self.g, 'scene event-'+mode)
-                    self.assertEqual(probe.read('guest')['state']['event'], dict(observed=False, reason=reason))
+                    state = probe.read('guest')['state']
+                    self.assertIn('PauseMenu', [p['name'] for p in state['scenes'] if p['controllable']])
+                    self.assertIn('Map', [p['name'] for p in state['scenes'] if p['suspended']])
+                    self.assertEqual(state['scene'], 'Event')
+                    self.assertEqual(state['event'], dict(observed=False, reason=reason))
                 self.drive(self.g, 'scene event-guest')
                 for s in peers:
                     append(s, 'checkpoint confirmed gen=3 id=000000000000abcd target=1')

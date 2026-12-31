@@ -102,7 +102,7 @@ bool local_events() noexcept {
 bool event_page(uint64_t run) {
     return run && local_events() && combat_session(run) &&
         !continuity::blocks_input() && !continuity::block_gameplay() &&
-        !leave_scene_attached("Battle") && adventure_page("WorldEvent");
+        !leave_scene_attached("Battle") && adventure_page("Event");
 }
 #endif
 

@@ -45,7 +45,7 @@ const char* capture(Event& e) {
     if (!event_page(trip.id())) return "inactive_event";
     const void* scene=nullptr;
     std::vector<const void*> components;
-    if (!leave_find_scene("WorldEvent",&scene,nullptr) ||
+    if (!leave_find_scene("Event",&scene,nullptr) ||
         !inspect::components::active(scene,kCompId_Button,components) || components.size()>128)
         return "missing_buttons";
     const auto entry=inspect::map_snapshot(false,true,GetTickCount64());

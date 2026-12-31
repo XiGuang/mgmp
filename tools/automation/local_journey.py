@@ -50,7 +50,7 @@ def event_point(states, entry):
                   state["pair"]["hosting"] is (side == "host") and state["pair"]["frozen"] is False and
                   state["pair"]["local_events"] is True and state["stage"] == "adventure" and
                   state["switching"] is False, "event_session_changed", "FAIL")
-        if state["scene"] != "WorldEvent" or state["scene_controllable"] is not True:
+        if state["scene"] != "Event" or state["scene_controllable"] is not True:
             return None
         obs = state["map"].get("last_entry_request") or {}
         lab.check(all(obs.get(k) == entry[k] for k in ("index", "type", "count", "fingerprint")),
