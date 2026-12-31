@@ -847,13 +847,24 @@ def main():
     parser.add_argument('repeat', nargs='?', type=Path)
     parser.add_argument('--expect', type=Path, help='Strict JSON action file. Requires two fresh paired reports.')
     parser.add_argument('--last-observation', action='store_true', help='Recheck a saved verify-action result.')
+    parser.add_argument('--last-policy', action='store_true', help='Recompute the last autonomous battle and return.')
     parser.add_argument('--last-return', action='store_true', help='Recheck the last joint map return offline.')
     parser.add_argument('--last-target', action='store_true', help='Recheck the last nonterminal target command.')
     parser.add_argument('--last-selection', action='store_true', help='Recheck the last paired preview.')
     args = parser.parse_args()
     try:
         first = load(args.summary)
-        if args.last_target:
+        if args.last_policy:
+            if (args.repeat or args.expect or args.last_target or args.last_observation
+                    or args.last_return or args.last_selection):
+                raise ValueError
+            if __package__:
+                from . import policy_replay
+            else:
+                import policy_replay
+            report = policy_replay.audit(first)
+            summaries = []
+        elif args.last_target:
             if args.repeat or args.expect or args.last_observation or args.last_return or args.last_selection:
                 raise ValueError
             summaries = [first]
@@ -902,7 +913,7 @@ def main():
             if not gameplay_intact(summary) and report['status'] != 'FAIL':
                 report = dict(scope='battle_input', status='INCONCLUSIVE', reason='station_frozen', compared_turns=0)
     except (KeyError, OSError, ValueError, TypeError, AttributeError, RecursionError):
-        report = dict(scope='battle_return' if args.last_return else 'battle_input',
+        report = dict(scope='battle_policy' if args.last_policy else 'battle_return' if args.last_return else 'battle_input',
                       status='INCONCLUSIVE', reason='invalid_summary', compared_turns=0)
     print(json.dumps(report, separators=(',', ':'), allow_nan=False))
     return {'PASS': 0, 'FAIL': 1, 'INCONCLUSIVE': 2}[report['status']]

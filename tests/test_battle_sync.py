@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from automation import battle_player, battle_return, battle_sync as sync, paired, lab
+from automation import battle_player, battle_return, battle_sync as sync, paired, lab, policy_replay
 
 
 def samples(frame=1):
@@ -426,6 +426,9 @@ class Previews(unittest.TestCase):
         self.assertEqual((outcome['reason'], outcome['status']), ('action_limit', 'INCONCLUSIVE'))
         self.assertEqual([e[1]['command'] for e in self.writes], ['battle select', 'battle confirm'])
         self.assertEqual(d.policy[0]['goal'], dict(mode=0, x=5, y=2))
+        proof = policy_replay.audit(self.report.report)
+        self.assertEqual((proof['status'], proof['verified_actions'], proof['reason']),
+                         ('INCONCLUSIVE', 1, 'missing_policy_return'), proof)
         self.assertEqual(sync.target_audit(self.report.report)['reason'], 'ability_applied_both')
 
     def test_bad_target_never_reaches_station(self):
@@ -941,6 +944,106 @@ class ReturnChecks(unittest.TestCase):
         else:
             d.return_check(point=self.marker, expected=self.expected)
         return json.loads((self.out.out/'summary.json').read_bytes())
+
+    def policy_packet(self):
+        # Start at a known player base. A host end turn, AI, then a guest
+        # target which returns directly to a verified joint map.
+        d = self.driver
+        original = d.endpoint.request.side_effect
+
+        def host_ended(side, item):
+            result = original(side, item)
+            if item['command'] == 'battle status':
+                result['state']['battle']['last_player'] = dict(
+                    kind='endturn', actor=2, turn=3, owner='host', applied=8, request=1)
+            return result
+
+        d.endpoint.request.side_effect = host_ended
+        self.poll = 10
+        d.battle_checks.clear()
+        report = self.replay_packet(preview=True, confirm=True)
+        checks = report['battle_checks']
+        first = report['commands'][1]['preview_evidence']['before']['readings'][-1]
+        before = [ready(1), ready(2)]
+        for sample in before:
+            for side, state in sample.items():
+                host = side == 'host'
+                state.update(actor=2, owner='host', local_poll=host, turn=3)
+                state['actions'].update(applied=7, sent=2 if host else 5)
+                state['battle'].update(native_applies=12, agreements=4, player_base=7,
+                                       last_apply=dict(kind='endturn', turn=2, actor=6))
+                state['battle']['input'].update(actor=2, owner='host', local_poll=host, request=1,
+                    end_turn=dict(ready=host, reason='available' if host else 'not_local'))
+        after = [json.loads(json.dumps(first)) for _ in range(2)]
+        for i, sample in enumerate(after):
+            for side, state in sample.items():
+                state['battle']['input']['frame'] = i+4+(10 if side == 'host' else 0)
+        initial = dict(sync.stable(*before), end_point='9'*16)
+        result = sync.end_confirmed(before[-1], after[-1])
+        self.assertEqual(result['status'], 'PASS', result)
+        checks[:0] = [initial, result]
+        battle = initial['battle_id']
+        report['commands'].insert(1, dict(command='battle end-turn', side='host', result='success',
+            dispatched=True, confirmation_dispatched=False, reason='end_turn_observed',
+            battle_id=battle, parameters=sync.end_request(before[-1]), synchronized=True, next_turn=5,
+            receipt=result['last_player'], action_evidence=dict(before=dict(event=initial, readings=before),
+                after=dict(event=result, readings=after))))
+        report['battle_policy'] = [
+            dict(step=0, seed=57, battle_id=battle, actor=2, owner='host', applied=7, turn=3,
+                 skill=None, reason='no_attack_or_move', synchronized=True, result='end_turn_synchronized', receipt=result['last_player']),
+            dict(step=1, seed=57, battle_id=battle, actor=22, owner='guest', applied=8, turn=5,
+                 skill=self.expected['skill'], reason='scenario_spell', origin=[3, 4], goal=dict(mode=0, x=5, y=2), candidates=1,
+                 allies=[], opponents=[dict(slot=6, hp=5, tile=[5, 2])], synchronized=True,
+                 result='common_map_return', receipt=report['commands'][-1]['receipt'])]
+        return json.loads(json.dumps(report))
+
+    def test_policy_recomputes_both_directions_and_requires_return(self):
+        report = self.policy_packet()
+        proof = policy_replay.audit(report)
+        self.assertEqual((proof['status'], proof['verified_actions'], proof['compared_turns']), ('PASS', 2, 8))
+        self.assertEqual(proof['coverage'], dict(host=dict(endturn=1), guest=dict(spell=1)))
+        self.assertEqual(proof['outcome'], 'unknown')
+        self.assertEqual(proof['settlement'], 'NOT_RUN')
+        path = self.out.out/'policy.json'
+        path.write_text(json.dumps(report))
+        for extra, code in (([], 0), (['--last-return'], 2), (['--last-selection'], 2)):
+            result = subprocess.run([sys.executable, '-B', sync.__file__, path, '--last-policy', *extra],
+                                    text=True, capture_output=True)
+            self.assertEqual((result.returncode, result.stderr), (code, ''), result.stdout)
+            self.assertEqual(json.loads(result.stdout)['scope'], 'battle_policy')
+        for path, changed in [
+                ('commands.1.parameters.request', 2), ('commands.1.receipt.owner', 'guest'),
+                ('commands.1.confirmation_dispatched', True), ('commands.1.receipt.applied', False),
+                ('commands.1.action_evidence.after.readings.0.guest.rng_hash', 'd'*16),
+                ('commands.1.action_evidence.after.readings.0.host.battle.input.frame', 1),
+                ('commands.1.action_evidence.after.readings.1.guest.battle.last_player.request', 99),
+                ('commands.1.action_evidence.after.readings.0.host.actions.pending', 1),
+                ('commands.1.action_evidence.after.readings.1.host.battle.last_player.owner', 'guest'),
+                ('commands.1.next_turn', 4), ('battle_policy.1.origin', [2, 2]),
+                ('battle_policy.1.candidates', True), ('battle_policy.1.synchronized', 1),
+                ('battle_policy.1.goal.x', 3), ('battle_policy.1.step', True), ('battle_policy.1.actor', 2),
+                ('battle_policy.1.receipt.skill.kind', 'move'), ('battle_policy.1.allies', [[5, 2]]),
+                ('battle_policy.1.opponents', []), ('battle_policy.1.seed', -1),
+                ('battle_policy.0.applied', 6), ('last_return_evidence', None),
+                ('diagnostics.guest.trace.first_fault', dict(event='exception'))]:
+            copy = json.loads(json.dumps(report))
+            value = copy
+            *keys, last = path.split('.')
+            for key in keys:
+                value = value[int(key) if key.isdigit() else key]
+            value[last] = changed
+            self.assertNotEqual(policy_replay.audit(copy)['status'], 'PASS', path)
+        for key in ('battle_policy', 'commands', 'battle_checks'):
+            for item in (None, [], [None], {}, 'x'):
+                self.assertNotEqual(policy_replay.audit(dict(report, **{key: item}))['status'], 'PASS')
+        for state in ('BLOCKED', 'FAIL', 'NOT_RUN', 'INCONCLUSIVE'):
+            self.assertNotEqual(policy_replay.audit(dict(report, status=state))['status'], 'PASS')
+        for command in (1, 2, 3):
+            copy = json.loads(json.dumps(report))
+            copy['commands'].pop(command)
+            self.assertNotEqual(policy_replay.audit(copy)['status'], 'PASS')
+        report['battle_policy'].pop(0)
+        self.assertNotEqual(policy_replay.audit(report)['status'], 'PASS')
 
     def test_target_can_return_to_map_without_another_player_poll(self):
         report = self.replay_packet(preview=True, confirm=True)
