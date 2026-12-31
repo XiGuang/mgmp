@@ -942,6 +942,13 @@ class Driver:
         raise lab.Stop('prep_unconfirmed', 'INCONCLUSIVE')
 
     def classes(self):
+        used = {cat['job'] for cats in self.selected.values() for cat in cats if cat['job'] in JOBS}
+        # Spend host-only options first so a guest with fewer unlocks can
+        # still contribute distinct jobs. Re-read every actual selection.
+        guest = set()
+        if any(c['job'] == 'Colorless' for c in self.selected.get('guest', ())):
+            guest = {e['job'] for e in self.prep_view('guest', 'ClassChooser')['jobs']
+                     if e['selectable'] and e['assigned_to'] is None}
         for side in SIDES:
             view = self.prep_view(side, 'ClassChooser')
             original = {c['cat']: c['job'] for c in self.selected[side]}
@@ -964,12 +971,14 @@ class Driver:
                     verified(view)
                 check(view['focus'] == handle, 'prep_focus_changed', 'FAIL')
                 available = [e['job'] for e in view['jobs'] if e['selectable'] and e['assigned_to'] is None]
-                choice = next((j for j in JOBS if available.count(j) == 1 and j not in expected.values()), None)
+                options = [j for j in JOBS if available.count(j) == 1 and j not in expected.values()]
+                choice = min(options, key=lambda j: (j in used, side == 'host' and j in guest), default=None)
                 check(choice is not None, 'class_unavailable')
                 self.call(side, 'class select', cat=handle, job=choice)
                 expected[handle] = choice
                 view = self.prep_view(side, 'ClassChooser')
                 verified(view)
+                used.add(choice)
             self.mark(side+'_classes_confirmed')
             self.call(side, 'class confirm')
             self.prep_view(side, 'StorageItems')

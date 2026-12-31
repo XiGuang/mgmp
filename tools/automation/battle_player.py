@@ -86,7 +86,7 @@ def choose(point, roster, *, spell=False):
         if spell:
             order.append(('spell', 'scenario_spell'))
         if not near:
-            order.extend([('move', 'approach_ai'), ('attack', 'available_attack')])
+            order.append(('move', 'approach_ai'))
         for kind, reason in order:
             matches = [k for k in choices if sync.valid_skill(k) and k['kind'] == kind]
             if matches:
@@ -113,6 +113,10 @@ def target(plan, data, options, seed):
             key = min((distance(tile, e['tile']), e['hp']) for e in plan['opponents'])
             score = (*key, distance(tile, origin))
         else:
+            # Directions are legal even when empty. Ranking the closest miss
+            # is only meaningful when replaying a historical available_attack.
+            if plan['reason'] != 'available_attack' and not any(tile == e['tile'] for e in plan['opponents']):
+                continue
             def rank(enemy):
                 dx, dy = enemy['tile'][0]-origin[0], enemy['tile'][1]-origin[1]
                 along = (x*dy == y*dx and x*dx+y*dy > 0) if option['mode'] else False
