@@ -55,6 +55,7 @@ Get-Content -Encoding UTF8 .\queries.jsonl | .\mgmp_ctl.exe --live --json --pid 
 .\mgmp_ctl.exe --live --json --pid 1234 battle status
 .\mgmp_ctl.exe --live --json --pid 1234 battle actors
 .\mgmp_ctl.exe --live --json --pid 1234 battle actions
+.\mgmp_ctl.exe --live --json --pid 1234 level inspect
 ```
 
 输入文件可写一行 `{"id":1,"command":"game status"}`，也可直接传入 `snapshot`。只有显式构建并开启观察的测试副本才会提供战斗信息。命令行仅筛选本地快照。
@@ -63,6 +64,7 @@ Get-Content -Encoding UTF8 .\queries.jsonl | .\mgmp_ctl.exe --live --json --pid 
 | --- | --- | --- |
 | `game status`、`battle status` | `state.battle` 摘要。观察不到战斗时为 `observed=false` 并说明原因 | 任意场景 |
 | `battle actors` | `data` 为开战槽位、控制方、存活状态、血量、护盾、位置、朝向及可读时的被动摘要 | 当前战斗已观测到回合边界 |
+| `level inspect` | `data.offer` 列出本机升级对象、选项类型、资源名及原版按钮可用性，`data.frame` 表示原版升级更新次数 | 双人独立副本，战后存在有效 `battle.previous`，升级页在最近 250 毫秒内更新 |
 | `battle actions` | `data` 为最近的玩家输入等待、角色槽位、归属、本机是否走原版轮询、技能槽和请求编号 | 前台场景是 Battle，原版玩家输入等待在最近 750 毫秒内有更新 |
 | `snapshot` | 同帧读取 `state.battle`、`data.actors` 和可用时的 `state.battle.input` | 自动化应优先读取此项 |
 
@@ -301,6 +303,7 @@ ctest --test-dir build -C Release -R '^test_(station_rpc|ctl_live)$' --output-on
 - `battle actors` 额外返回 `actors`，页号 0 至 10，默认 0，每页至多 24 项。根据 `state.battle.more` 决定是否继续。合并页面前应核对同一轮、战斗、回合与 `roster_tag`，不得拼接缺失或过期的页。
 - `roster_tag` 只在本轮配对且角色表完整时生成，覆盖全部起始槽位、归属、在场标记与可读战斗属性。原版动画也会改变朝向，故按锁步实现保留朝向供排查，排除在跨机比较外。位置来自回合边界，不能据此断言刚执行的移动已经生效。
 - 第 10 版起，可读角色的 `controller` 限定为 `player`、`generic`、`pattern`、`inert`、`unknown`。仅在回合边界复核对象代际后读取，配对中计入名单摘要。场景物件也可标为 `owner=ai`。不按 AI 归属推断敌对关系。
+- 战后两端的 `game status` 可读取 `state.level`。仅在可操作的升级页报告 `observed=true`。核对 `offer.owner`、`offer.subject`、`offer.offer_tag` 和 `offer.choices`。对象与有序选项的标签仅在本次配对内可比，原始身份和资源名不经配对通道。请求号及帧号只在本端有效。原版选择函数返回后 `last` 记录对应请求、从 0 开始的选项下标和从 1 开始的本场选择序号。该回执单独不能证明双方已完成升级或回图。
 - `battle actions` 在没有新鲜输入请求时拒绝。三个查询均不会执行战斗动作、计算攻击范围或消耗游戏 RNG。
 
 ### 诊断地图选点

@@ -150,6 +150,7 @@ if(MGMP_LIVE_INSPECT)
     target_compile_definitions(mgmp_expedition PUBLIC MGMP_GEAR_EVIDENCE)
     target_sources(mgmp PRIVATE src/session/mgmp_inspect.cpp src/session/mgmp_inspect_battle.cpp
         src/session/mgmp_inspect_bar.cpp
+        src/session/mgmp_inspect_level.cpp
         src/session/mgmp_inspect_targets.cpp
         src/session/mgmp_inspect_map.cpp
         src/session/mgmp_inspect_prep.cpp)

@@ -203,7 +203,7 @@ foreach(target IN ITEMS mgmp_save_probe test_save_images)
     target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR}/third_party)
 endforeach()
 
-add_executable(test_ctl_observer test_ctl_observer.cpp mgmp_ctl_peer.cpp observer_battle.cpp
+add_executable(test_ctl_observer test_ctl_observer.cpp mgmp_ctl_peer.cpp observer_battle.cpp observer_level.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_control.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_control_box.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_control_prep.cpp
@@ -211,6 +211,7 @@ add_executable(test_ctl_observer test_ctl_observer.cpp mgmp_ctl_peer.cpp observe
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect_battle.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect_bar.cpp
+    ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect_level.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect_map.cpp
     ${CMAKE_SOURCE_DIR}/src/session/mgmp_inspect_prep.cpp
     ${CMAKE_SOURCE_DIR}/src/determinism/mgmp_ability.cpp
@@ -400,6 +401,10 @@ if(MGMP_TEST_PYTHON)
             "${CMAKE_CURRENT_SOURCE_DIR}/test_pair_station.py" "$<TARGET_FILE:mgmp_ctl>"
             "$<TARGET_FILE:test_ctl_observer>" "$<TARGET_FILE:test_station_rpc>" Return)
         set_tests_properties(test_pair_return PROPERTIES TIMEOUT 60)
+        add_test(NAME test_pair_level COMMAND "${MGMP_TEST_PYTHON}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_pair_station.py" "$<TARGET_FILE:mgmp_ctl>"
+            "$<TARGET_FILE:test_ctl_observer>" "$<TARGET_FILE:test_station_rpc>" LevelChoice)
+        set_tests_properties(test_pair_level PROPERTIES TIMEOUT 60)
         foreach(side IN ITEMS host guest)
             add_test(NAME test_pair_receipts_${side} COMMAND "${MGMP_TEST_PYTHON}" -B
                 "${CMAKE_CURRENT_SOURCE_DIR}/test_pair_station.py" "$<TARGET_FILE:mgmp_ctl>"

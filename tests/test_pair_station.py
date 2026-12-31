@@ -615,6 +615,77 @@ class Return(PairFixture):
         self.assertFalse(driver.frozen)
 
 
+class LevelChoice(PairFixture):
+    def setUp(self):
+        super().setUp()
+        self.pair()
+        self.d = paired.Driver(paired.Endpoint(live.CLI, self.h.pid, self.hostkey),
+                               dict(act='alley', preference='normal'))
+        self.d.probe('map')
+        for game in (self.h, self.g):
+            self.drive(game, 'scene owner-host')
+        self.assertEqual(self.d.sync_check()['status'], 'PASS')
+        for game in (self.h, self.g):
+            self.drive(game, 'scene played-attack')
+            self.drive(game, 'scene return-level')
+        self.d.both()
+
+    def read(self, who, mode, reason='observed'):
+        game = self.h if who == 'host' else self.g
+        self.drive(game, 'scene level-'+mode)
+        result = self.d.call(who, 'game status')
+        self.assertIs(result['dispatched'], False)
+        self.assertNotIn('private_option', json.dumps(result))
+        state = result['state']
+        self.assertEqual(state['scene'], 'LevelUp')
+        self.assertNotIn('identity', json.dumps(state))
+        value = state['level']
+        self.assertEqual(value['reason'], reason, value)
+        self.assertIs(value['observed'], reason == 'observed')
+        self.assertEqual(value['battle_id'], state['previous']['battle_id'])
+        return value
+
+    def test_original_callback_and_cross_machine_privacy(self):
+        writes = list(self.d.events)
+        a = self.read('host', 'host')
+        b = self.read('guest', 'host')
+        raw = self.query(self.g, 'level inspect')['data']
+        self.assertTrue(raw['offer']['options'][0]['name'].startswith('private_option'))
+        self.assertGreater(raw['frame'], b['frame'])
+        self.assertIsNone(a['last'])
+        self.assertEqual(a['offer']['offer_tag'], b['offer']['offer_tag'])
+        self.assertIn(a['offer']['subject'], [c['tag'] for c in self.d.selected['host']])
+        self.assertTrue(all(c['ready'] for c in a['offer']['choices']))
+        self.assertEqual(len(a['offer']['choices']), 4)
+        changed = self.read('guest', 'other')
+        self.assertNotEqual(changed['offer']['offer_tag'], a['offer']['offer_tag'])
+        self.assertGreater(changed['offer']['request'], b['offer']['request'])
+        for mode, why in [('unknown', 'unknown_owner'), ('short', 'missing_options'),
+                          ('duplicate', 'ambiguous_option'), ('wrong', 'wrong_binding'),
+                          ('repeat', 'duplicate_button'), ('absent', 'missing_binding'),
+                          ('unbound', 'missing_binding'), ('committed', 'already_chosen')]:
+            self.assertNotIn('offer', self.read('guest', mode, why))
+        self.query(self.g, 'level inspect', False)
+        for mode, index, why in [('disabled', 1, 'disabled'), ('pending', 2, 'cooldown')]:
+            choice = self.read('guest', mode)['offer']['choices'][index]
+            self.assertEqual((choice['ready'], choice['reason']), (False, why))
+        a = self.read('host', 'guest')['offer']
+        b = self.read('guest', 'guest')['offer']
+        self.assertEqual(a['owner'], 'guest')
+        self.assertEqual(a['offer_tag'], b['offer_tag'])
+        self.assertIn(a['subject'], [c['tag'] for c in self.d.selected['guest']])
+        for game in (self.h, self.g):
+            self.drive(game, 'scene level-applied')
+            self.drive(game, 'scene return-map')
+        results = self.d.both()
+        for side, offer in (('host', a), ('guest', b)):
+            level = results[side]['state']['level']
+            self.assertFalse(level['observed'])
+            self.assertEqual(level['last'], dict(owner='guest', request=offer['request'],
+                             subject=offer['subject'], offer_tag=offer['offer_tag'], sequence=1, index=1))
+        self.assertEqual(self.d.events, writes)
+
+
 class Receipts(PairFixture):
     def check_abilities(self, owner):
         self.pair()

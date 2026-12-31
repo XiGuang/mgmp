@@ -86,10 +86,11 @@ Json observe(unsigned pid,const std::string& line) {
     const bool snapshot=words==Words{"snapshot"};
     const bool prep=words==Words{"prep","inspect"};
     const bool map=words==Words{"map","inspect"};
+    const bool level=words==Words{"level","inspect"};
     const bool battle=words==Words{"battle","status"};
     const bool actors=words==Words{"battle","actors"};
     const bool actions=words==Words{"battle","actions"};
-    if (!one && !list && !party && !snapshot && !prep && !map && !battle && !actors && !actions &&
+    if (!one && !list && !party && !snapshot && !prep && !map && !level && !battle && !actors && !actions &&
         words!=Words{"status"} && words!=Words{"game","status"} && words!=Words{"route","status"})
         throw std::invalid_argument("read-only mode, use help for supported queries");
     auto s=receive(pid?pid:discover());
@@ -111,6 +112,11 @@ Json observe(unsigned pid,const std::string& line) {
             if (snapshot) result["data"]["prep"][key]=std::move(s["prep"][key]);
             s["prep"].erase(key);
         }
+    }
+    if (level) {
+        if (!s.contains("level") || !s["level"].value("observed",false))
+            throw std::runtime_error("no verified post-combat level offer");
+        result["data"]=s.at("level");
     }
     if (map && (!s.contains("map") || !s["map"].value("observed",false)))
         throw std::runtime_error("no fresh map observation");

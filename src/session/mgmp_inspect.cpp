@@ -204,6 +204,10 @@ Json snapshot() {
     out["prep"]=prep_snapshot(out["scene"].get_ref<const std::string&>(),accepts);
     out["battle"]=battle_snapshot(battle,out["scene"]=="Battle" && accepts,GetTickCount64(),
                                   (out["scene"]=="Map" || out["scene"]=="LevelUp") && accepts);
+    if (out["battle"].contains("previous")) {
+        auto upgrade=level::snapshot(out["scene"]=="LevelUp");
+        if (!upgrade.is_null()) out["level"]=std::move(upgrade);
+    }
     out["map"]=map_snapshot(out["scene"]=="Map" && accepts,
                             battle || out["scene"]=="WorldEvent" || out["scene"]=="Shop" ||
                             out["scene"]=="LevelUp",GetTickCount64());

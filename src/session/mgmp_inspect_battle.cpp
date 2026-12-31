@@ -380,6 +380,12 @@ Json actor_json(const Actor& a,unsigned slot,bool membership) {
 }
 } // namespace
 
+uint64_t previous_battle_id() noexcept {
+    const auto link=read_lockstep();
+    Access lock;
+    return !sample.ordinal && terminal.matches(link)?terminal.id:0;
+}
+
 void forget_battle() noexcept {
     Access lock;
     terminal={};

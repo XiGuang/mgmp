@@ -9,6 +9,7 @@
 #include "mgmp_inspect_json.h"
 #include <bcrypt.h>
 #include <set>
+#include <algorithm>
 #include <charconv>
 
 namespace lab_rpc {
@@ -171,6 +172,79 @@ Json party(const Json& rows,const Group& group) {
     }
     return {{"four",identities.size()==4 && host==2 && guest==2},{"members",members}};
 }
+// Strip native resource strings and subject identities. Bind the ordered list
+// to this invitation, its battle and the verified member of the launch party.
+Json level_offer(const Json& v,const Json& members,const Group& group,const Json& battle_id,bool receipt) {
+    const auto request=count(v,"request"),who=owner(v),subject=tag(v,group);
+    if (request.is_null() || request==0 || (who!="host" && who!="guest") ||
+        subject.is_null() || !flag(members,"four") || !v.contains("options")) return nullptr;
+    unsigned matches=0;
+    for (const auto& m:members.at("members"))
+        if (m.at("owner")==who && m.at("tag")==subject && m.at("source")=="verified_launch") ++matches;
+    const auto& options=v.at("options");
+    if (matches!=1 || !options.is_array() || options.empty() || options.size()>8) return nullptr;
+    auto material=Json::array({"level-v1",battle_id,who,subject});
+    auto choices=Json::array();
+    for (const auto& opt:options) {
+        const auto type=count(opt,"type");
+        if (type.is_null() || type>255 || !opt.contains("name") || !opt["name"].is_string() ||
+            opt["name"].get_ref<const std::string&>().size()>=48) return nullptr;
+        auto key=Json::array({type,opt["name"]});
+        if (std::find(material.begin(),material.end(),key)!=material.end()) return nullptr;
+        material.push_back(std::move(key));
+        if (!receipt) {
+            auto why=label(opt,"reason",{"available","unbound_button","unsupported_trigger","disabled",
+                                          "blocked","cooldown"});
+            if (why=="unknown" || !opt.contains("ready") || opt["ready"]!=(why=="available")) return nullptr;
+            choices.push_back({{"type",type},{"ready",why=="available"},{"reason",why}});
+        }
+    }
+    const auto text=material.dump();
+    const auto key=label_bytes(group,text.data(),ULONG(text.size()));
+    if (key.is_null()) return nullptr;
+    Json result={{"request",request},{"owner",who},{"subject",subject},{"offer_tag",key}};
+    if (receipt) {
+        const auto n=count(v,"sequence"),i=count(v,"index");
+        if (n.is_null() || n==0 || i.is_null() || i>=options.size()) return nullptr;
+        result["sequence"]=n;
+        result["index"]=i;
+    } else result["choices"]=std::move(choices);
+    return result;
+}
+
+Json level_status(const Json& s,const Json& data,const Group& group) {
+    if (!s.contains("level") || (s.at("scene")!="LevelUp" && s.at("scene")!="Map") ||
+        !flag(s,"scene_controllable") || flag(s,"switching") || !flag(s,"connected") ||
+        s.at("stage")!="adventure" || !data.contains("party")) return nullptr;
+    const auto previous=battle::previous(s.at("battle"));
+    if (previous.is_null()) return nullptr;
+    const auto& id=previous.at("battle_id");
+    const auto& v=s.at("level");
+    const auto members=party(data.at("party"),group);
+    auto why=label(v,"reason",{"outside_level","waiting_for_update","inactive","missing_battle","wrong_layer",
+        "already_chosen","unknown_owner","wrong_owner","unknown_subject","missing_options","invalid_option",
+        "ambiguous_option","choice_unavailable","missing_buttons","invalid_handler","wrong_binding",
+        "duplicate_button","missing_binding","level_limit","invalid_level","unknown_selection",
+        "stale_update","observed"});
+    Json result={{"observed",false},{"reason",why},{"battle_id",id},{"last",nullptr}};
+    if (v.contains("last")) {
+        auto last=level_offer(v.at("last"),members,group,id,true);
+        if (last.is_null()) return nullptr;
+        result["last"]=std::move(last);
+    }
+    if (flag(v,"observed")) {
+        auto frame=count(v,"frame");
+        if (s.at("scene")!="LevelUp" || frame.is_null() || frame==0 || why!="observed" ||
+            !v.contains("offer")) return nullptr;
+        auto offer=level_offer(v.at("offer"),members,group,id,false);
+        if (offer.is_null()) return nullptr;
+        result["observed"]=true;
+        result["offer"]=std::move(offer);
+        result["frame"]=frame;
+    }
+    return result;
+}
+
 Json vote(const Json& r) {
     auto choices=Json::array();
     for (auto act:{"alley","desert","lab"}) if (r.contains("available"))
@@ -253,6 +327,10 @@ void Station::sample(const Json& frame) {
         throw std::runtime_error("unexpected observer");
     history_.add(s);
     latest_=status(s);
+    if (s.contains("level")) {
+        auto v=level_status(s,frame.at("data"),group_);
+        if (!v.is_null()) latest_["level"]=std::move(v);
+    }
     if (s.at("scene")!="Map" || !map_host(s)) observed_map_=nullptr;
     if (map_tick_ && s.at("scene")=="Battle" && s.contains("map") &&
         s["map"].contains("last_entry_request") && s.at("tick_ms").is_number_unsigned()) {

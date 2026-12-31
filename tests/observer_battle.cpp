@@ -18,6 +18,8 @@ namespace fixture {
 using namespace mgmp;
 using namespace mgmp::inspect;
 void scene(const char*,bool,bool);
+bool level_scene(const std::string&);
+void poll_level_fixture();
 void adventure_layers(const char*,const std::string&);
 void map_tag(void*,bool);
 void skill_tag(void*,bool);
@@ -320,6 +322,7 @@ void apply_end(bool remote) {
 } // namespace
 
 void poll_battle_fixture() {
+    poll_level_fixture();
     if (route.tick) {
         map_updated(route.screen.data);
         if (route.bound) {
@@ -377,6 +380,7 @@ void poll_battle_fixture() {
 
 bool battle_scene(const std::string& name) {
     auto& f=board;
+    if (level_scene(name)) {f.poll=route.tick=false;return true;}
     if (name.rfind("layers-",0)==0) {
         adventure_layers(route.tick?"Map":"Battle",name.substr(7));
         return true;

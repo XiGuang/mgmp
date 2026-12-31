@@ -37,6 +37,7 @@ void battle_boundary(const void* turn_control,bool online) noexcept;
 void battle_poll(const void* brain,const void* result,bool intercepted) noexcept;
 void battle_apply(const void* turn_control,const void* action) noexcept;
 void forget_battle() noexcept;
+uint64_t previous_battle_id() noexcept;
 
 struct EndButton;
 // The local pipe needs the whole battle identity. Over the smaller station

@@ -51,6 +51,7 @@
 #include "mgmp_inspect.h"
 #include "mgmp_inspect_battle.h"
 #include "mgmp_inspect_bar.h"
+#include "mgmp_inspect_level.h"
 #include "mgmp_inspect_targets.h"
 #endif
 #ifdef MGMP_LIVE_CONTROL
@@ -670,12 +671,22 @@ void __fastcall h_EventUpdate(void* self) {
 }
 
 void __fastcall h_LevelSelect(void* self, void* option) {
-    if (choice_on_level_select(self, option)) o_LevelSelect(self, option);
+    if (!choice_on_level_select(self, option)) return;
+#ifdef MGMP_LIVE_INSPECT
+    const auto observed=inspect::level::selecting(self,option);
+#endif
+    o_LevelSelect(self, option);
+#ifdef MGMP_LIVE_INSPECT
+    inspect::level::selected(observed);
+#endif
 }
 
 void __fastcall h_LevelUpdate(void* self) {
     o_LevelUpdate(self);
     choice_on_level_update(self);
+#ifdef MGMP_LIVE_INSPECT
+    inspect::level::updated(self);
+#endif
 }
 
 void __fastcall h_LevelReroll(void* self) {
