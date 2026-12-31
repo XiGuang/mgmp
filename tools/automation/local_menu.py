@@ -444,10 +444,13 @@ class LocalBox(LocalHome):
     marker = b"LOCAL CONTROL PROBE:"
     run_prefix = "local-box-"
 
-    def __init__(self, game, build):
+    def __init__(self, game, build, goal="box"):
         super().__init__(game, build)
+        self.goal = goal
         self.keys = {side: secrets.token_hex(16) for side in duo.SIDES}
-        self.report.update(scenario="local-box", box_counts={}, box_roundtrip={})
+        self.report.update(scenario="local-" + goal, box_counts={})
+        if goal == "box":
+            self.report["box_roundtrip"] = {}
 
     def profile(self, role):
         cfg = lab.configuration(role, self.port)
@@ -455,8 +458,11 @@ class LocalBox(LocalHome):
         return cfg
 
     def check_control(self, role, command):
-        lab.check(command in ("box add", "box remove") and role in self.keys
-                  and set(self.clients) == set(self.keys)
+        lab.check(command in ("box add", "box remove"), "control_process_changed")
+        return self.controller(role)
+
+    def controller(self, role):
+        lab.check(role in self.keys and set(self.clients) == set(self.keys)
                   and lab.processes_match(lab.processes(), self.clients), "control_process_changed")
         folder = self.root / role
         lab.check(lab.sha(folder / "mgmp_ctl.exe") == lab.sha(self.bin / "mgmp_ctl.exe")
@@ -514,11 +520,14 @@ class LocalBox(LocalHome):
             lab.check(view["state"].get("empty_box_verified") is True, "box_already_in_use")
         selected = duo.distinct_party(*(duo.residents(views[side]) for side in duo.SIDES))
         for side, cats in selected.items():
-            indoor = {c["id"] for c in views[side]["data"]["cats"]
-                      if c.get("saved_outdoor") is False and c.get("live_location") == "assigned"}
+            residents = views[side]["data"]["cats"]
             for cat in cats:
                 roster, views = self.move(side, "add", cat, roster, views)
+            if self.goal != "box":
+                continue
             # Only the exact original room can receive a returning resident.
+            indoor = {c["id"] for c in residents
+                      if c.get("saved_outdoor") is False and c.get("live_location") == "assigned"}
             move = next((cat for cat in cats if cat[0] in indoor), None)
             if move:
                 for action in ("remove", "add"):
@@ -529,13 +538,21 @@ class LocalBox(LocalHome):
         for side, view in views.items():
             duo.verify_party(view, side, selected)
         self.mark("four_paired_identities")
-        lab.check("PASS" in self.report["box_roundtrip"].values(), "no_indoor_roundtrip", "INCONCLUSIVE")
+        if self.goal == "box":
+            lab.check("PASS" in self.report["box_roundtrip"].values(), "no_indoor_roundtrip", "INCONCLUSIVE")
         return selected
 
     def finish_session(self, last_tick, peer_port):
         super().finish_session(last_tick, peer_port)
         self.roster = self.pack()
         lab.check(self.peer_port() == peer_port, "loopback_connection_changed", "FAIL")
+        if self.goal != "box":
+            if __package__:
+                from . import local_adventure
+            else:
+                import local_adventure
+            local_adventure.run(self)
+            lab.check(self.peer_port() == peer_port, "loopback_connection_changed", "FAIL")
 
 
 def main():
@@ -545,18 +562,19 @@ def main():
     mode.add_argument("--mod", action="store_true", help="Use the separate local menu probe build")
     mode.add_argument("--home", action="store_true", help="Open two distinct backed-up homes in lab mirrors")
     mode.add_argument("--box", action="store_true", help="Verify native placement and both owners over loopback")
+    mode.add_argument("--adventure", choices=("map",), help="Continue from packed homes using the paired driver")
     mode.add_argument("--interactive", action="store_true", help="Wait for both native test games to exit")
     parser.add_argument("--build", type=Path)
     parser.add_argument("--skip-intro", action=argparse.BooleanOptionalAction,
                         help="Hold to skip the opening in mod scenarios (default on)")
     args = parser.parse_args()
-    if args.skip_intro is not None and not (args.mod or args.home or args.box):
-        parser.error("--skip-intro requires --mod, --home or --box")
+    if args.skip_intro is not None and not (args.mod or args.home or args.box or args.adventure):
+        parser.error("--skip-intro requires a mod scenario")
     game = args.game / "Mewgenics.exe" if args.game.is_dir() else args.game
-    default = "build_local_control" if args.box else "build_local_home" if args.home else "build_local_menu"
+    default = "build_local_control" if args.box or args.adventure else "build_local_home" if args.home else "build_local_menu"
     build = args.build or lab.ROOT / default
-    if args.box:
-        probe = LocalBox(game, build)
+    if args.box or args.adventure:
+        probe = LocalBox(game, build, args.adventure or "box")
     elif args.home:
         probe = LocalHome(game, build)
     else:

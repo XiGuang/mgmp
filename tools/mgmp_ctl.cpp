@@ -260,6 +260,9 @@ void show(const Json& r) {
 int main(int argc,char** argv) {
     using namespace ctl;
     if (argc>1 && std::string(argv[1])=="--pair") return pair_cli(argc,argv);
+#ifdef MGMP_LOCAL_HOME_PROBE
+    if (argc>1 && std::string(argv[1])=="--local-pair") return pair_cli(argc,argv);
+#endif
     if (argc>1 && std::string(argv[1])=="--control") return control_cli(argc,argv);
     if (argc==5 && std::string(argv[1])=="--peer") {
         unsigned port=0;

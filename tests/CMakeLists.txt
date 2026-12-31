@@ -189,6 +189,9 @@ add_executable(mgmp_ctl ${CMAKE_SOURCE_DIR}/tools/mgmp_ctl.cpp
     ${CMAKE_SOURCE_DIR}/tools/mgmp_ctl_control.cpp
     ${CMAKE_SOURCE_DIR}/tools/mgmp_ctl_live.cpp mgmp_ctl_peer.cpp)
 target_link_libraries(mgmp_ctl PRIVATE mgmp_link_fixture)
+if(MGMP_LOCAL_HOME_PROBE AND MGMP_LIVE_CONTROL)
+    target_compile_definitions(mgmp_ctl PRIVATE MGMP_LOCAL_HOME_PROBE)
+endif()
 target_compile_options(mgmp_ctl PRIVATE /utf-8 /W3)
 set_target_properties(mgmp_ctl PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 # Offline stdin adapter. Never copied into the station or game directory.

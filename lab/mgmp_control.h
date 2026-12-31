@@ -1,5 +1,8 @@
 #pragma once
 namespace mgmp::control {
+#ifdef MGMP_LOCAL_HOME_PROBE
+bool local_pair() noexcept;
+#endif
 void tick() noexcept;
 void level_updated(void* screen) noexcept;
 void button_updated(void* button);

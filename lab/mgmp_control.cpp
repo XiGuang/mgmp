@@ -120,15 +120,14 @@ bool permitted(Op op) {
 #endif
     if (!enabled() || !redirect_ready() || session_request_pending()) return false;
 #ifdef MGMP_LOCAL_HOME_PROBE
-    // Legacy loopback starts connected. Only the two redirected first slots
-    // are eligible, and only while neither owner has committed to departure.
-    const auto& trip=expedition::trip();
-    const auto& box=expedition::box();
-    const auto* mirror=inspect_solo_home();
-    if (!box_op(op) || !session_ready() || !session_native_box() || net_peer_count()!=2 ||
-        !trip.id() || trip.slot()!=0 || trip.stage()!=expedition::Stage::Local ||
-        (net_role()!=(trip.guest()?NetRole::Client:NetRole::Host)) ||
-        box.local().ready || box.remote().ready || !mirror || *mirror!=trip.baseline()) return false;
+    if (!local_pair()) return false;
+    if (box_op(op) || op==Op::Ready) {
+        const auto& trip=expedition::trip();
+        const auto& box=expedition::box();
+        const auto* mirror=inspect_solo_home();
+        if (trip.stage()!=expedition::Stage::Local || !mirror || *mirror!=trip.baseline() ||
+            box.local().ready || (box_op(op) && box.remote().ready)) return false;
+    } else if (!route_op(op) && !prep_op(op)) return false;
 #endif
     if (op==Op::Play || op==Op::LoadLab)
         return solo() && !savefile_local_selected() && page()==(op==Op::Play?Page::Menu:Page::Picker);
@@ -641,6 +640,16 @@ struct Server {
     }
 };
 } // namespace
+
+#ifdef MGMP_LOCAL_HOME_PROBE
+bool local_pair() noexcept {
+    const auto& t=expedition::trip();
+    return enabled() && redirect_ready() && !steam::active() && !session_request_pending() &&
+        session_ready() && session_native_box() && net_peer_count()==2 && t.id() && t.slot()==0 &&
+        t.stage()!=expedition::Stage::Aborted && !lockstep_halted() && !savefile_solo_issue() &&
+        net_role()==(t.guest()?NetRole::Client:NetRole::Host);
+}
+#endif
 
 void tick() noexcept {
     if (!enabled()) return;
