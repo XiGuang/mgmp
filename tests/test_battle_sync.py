@@ -252,6 +252,26 @@ class Policy(unittest.TestCase):
                     battle_player.run(driver, 1, levelups=True)
         driver.call.assert_not_called()
 
+    def test_no_basic_attack_at_empty_adjacent_tiles(self):
+        self.point['skills'] = [dict(kind='attack', index=0)]
+        for tile in ([1, 1], [0, 6], [3, 0]):
+            self.rows[3]['tile'] = tile
+            plan = battle_player.choose(self.point, self.rows)
+            self.assertIsNone(plan['skill'])
+            self.assertEqual(plan['reason'], 'no_attack_or_move')
+        self.rows[3]['tile'] = [0, 1]
+        attack = battle_player.choose(self.point, self.rows)
+        self.assertEqual(attack['reason'], 'adjacent_ai')
+        # A legal direction may point at an empty tile, even on a row with an AI.
+        for origin, option in [([0, 0], dict(mode=1, x=0, y=-1)),
+                               ([0, 0], dict(mode=0, x=0, y=2)),
+                               ([2, 0], dict(mode=2, x=1, y=0))]:
+            with self.subTest(origin=origin, option=option), self.assertRaisesRegex(lab.Stop, 'no_safe_native_target'):
+                battle_player.target(attack, dict(origin=origin), [option], 57)
+        # Preserve the original tie-break for archived pre-fix actions only.
+        old = dict(attack, reason='available_attack')
+        self.assertEqual(battle_player.target(old, dict(origin=origin), [option], 57), option)
+
     def test_move_attack_end_distinguishes_boundary_from_native_origin(self):
         self.point['last_player'] = dict(ability(), target=[0, 2], turn=7, actor=0)
         attack = battle_player.choose(self.point, self.rows)

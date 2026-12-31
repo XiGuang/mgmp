@@ -599,6 +599,38 @@ class DriverChecks(unittest.TestCase):
             driver.classes()
         driver.call.assert_not_called()
 
+    def test_class_selection_shares_the_party_but_respects_each_home(self):
+        # The starting saves may have identical or different collar unlocks.
+        for guest, expected in ((4, ['Fighter', 'Medic', 'Hunter', 'Mage']),
+                                (2, ['Hunter', 'Mage', 'Fighter', 'Medic']),
+                                (3, ['Mage', 'Fighter', 'Medic', 'Hunter'])):
+            with self.subTest(guest=guest):
+                driver = paired.Driver(Mock(), {})
+                driver.selected = {s: [dict(cat=i, job='Colorless') for i in (1, 2)] for s in paired.SIDES}
+                choices = []
+                screens = {s: dict(focus=1, jobs=[dict(job=j, assigned_to=None, selectable=True)
+                                                  for j in paired.JOBS[:n]])
+                           for s, n in [('host', 4), ('guest', guest)]}
+
+                def dispatch(side, name, **args):
+                    page = screens[side]
+                    if name == 'class select':
+                        choices.append(args['job'])
+                        self.assertEqual(page['focus'], args['cat'])
+                        entry, = [e for e in page['jobs'] if e['job'] == args['job']]
+                        self.assertTrue(entry['selectable'] and entry['assigned_to'] is None)
+                        entry.update(assigned_to=args['cat'], selectable=False)
+                    elif name == 'prep focus':
+                        page['focus'] = args['cat']
+                    else:
+                        self.assertEqual(name, 'class confirm')
+
+                driver.call = dispatch
+                driver.wait = Mock()
+                driver.prep_view = lambda s, page: screens[s]
+                driver.classes()
+                self.assertEqual(choices, expected)
+
     def test_refuse_wrong_prep_roster(self):
         driver = paired.Driver(Mock(), {})
         driver.selected = dict(guest=cats(7, 8))
