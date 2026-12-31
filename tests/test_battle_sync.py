@@ -280,15 +280,16 @@ class Previews(unittest.TestCase):
         self.readings = [bar(i, i > 4) for i in range(1, 9)]
         self.writes = []
         self.reply = dict(ok=True, result='success', reason='skill_preview_observed', dispatched=True)
+        self.confirm = dict(ok=True, result='success', reason='ability_applied', dispatched=True, ability=ability())
 
         def request(side, item):
-            if item['command'] == 'battle select':
+            if item['command'] in ('battle select', 'battle confirm'):
                 self.writes.append((side, item))
-                return self.reply
+                return self.reply if item['command'] == 'battle select' else self.confirm
             base = dict(ok=True, result='success', reason='observed', dispatched=False)
             if item['command'] == 'diagnostic summary':
                 return dict(base, diagnostics=dict(frozen=True))
-            self.assertEqual(item['command'], 'battle status')
+            self.assertIn(item['command'], ('battle status', 'game status'))
             row = self.readings[0][side]
             if side == 'guest':
                 self.readings.pop(0)
@@ -297,6 +298,72 @@ class Previews(unittest.TestCase):
         self.driver.endpoint.request.side_effect = request
         self.start = self.driver.sync_check()
         self.point = self.start['select_point']
+
+    def select_target(self):
+        for pair in self.readings[2:]:
+            p = pair['guest']['battle']['input']
+            p['legal_targets'] = dict(skill=self.skill, origin=[3, 4], mode=0, values=[[5, 2], [4, 3]])
+        self.readings.extend(action_views(i, ability(), applied=True) for i in range(9, 12))
+        event = self.driver.select_skill(self.point, self.skill)
+        self.assertEqual(event['targets'], [dict(mode=0, x=5, y=2), dict(mode=0, x=4, y=3)])
+        self.assertNotIn('end_point', event)
+        return event['confirm_point']
+
+    def test_confirm_native_target_both_and_replay(self):
+        point = self.select_target()
+        result = self.driver.confirm_target(point, dict(mode=0, x=5, y=2))
+        self.assertEqual(result['reason'], 'ability_applied_both')
+        self.assertNotIn('confirm_point', result)
+        self.assertEqual([item['command'] for _, item in self.writes], ['battle select', 'battle confirm'])
+        report = self.report.report
+        self.assertEqual(report['player_actions'], 1)
+        self.assertEqual(report['synchronized_battle_actions'], dict(host=0, guest=1))
+        self.assertEqual(sync.target_audit(report)['reason'], 'ability_applied_both')
+        with self.assertRaisesRegex(lab.Stop, 'stable_battle_point_required'):
+            self.driver.confirm_target(point, dict(mode=0, x=5, y=2))
+        with self.assertRaisesRegex(lab.Stop, 'stable_battle_point_required'):
+            self.driver.call('guest', 'battle confirm', **self.driver.events[-1]['parameters'])
+        self.assertEqual(len(self.writes), 2)
+        for tamper in ('point', 'receipt', 'role', 'grant', 'goal', 'duplicate', 'preview', 'native'):
+            data = json.loads(json.dumps(report))
+            cmd = data['commands'][-1]
+            if tamper == 'point':
+                cmd['parameters']['x'] += 1
+            elif tamper == 'receipt':
+                cmd['receipt']['target'] = [4, 3]
+            elif tamper == 'role':
+                cmd['side'] = 'host'
+            elif tamper == 'grant':
+                cmd['confirm_from'] = 'a'*16
+            elif tamper == 'goal':
+                cmd['expected']['target'] = [4, 3]
+            elif tamper == 'duplicate':
+                data['commands'].append(dict(cmd))
+            elif tamper == 'preview':
+                data['commands'].pop(0)
+            else:
+                cmd['action_evidence']['after']['readings'][1]['guest']['battle']['last_player']['target'] = [4, 3]
+            with self.subTest(tamper=tamper):
+                try:
+                    result = sync.target_audit(data)
+                except ValueError:
+                    continue
+                self.assertNotEqual(result['status'], 'PASS')
+
+    def test_bad_target_never_reaches_station(self):
+        point = self.select_target()
+        with self.assertRaisesRegex(lab.Stop, 'target_unavailable'):
+            self.driver.confirm_target(point, dict(mode=0, x=True, y=2))
+        self.assertEqual(len(self.writes), 1)
+
+    def test_wrong_native_target_freezes_after_single_dispatch(self):
+        point = self.select_target()
+        self.confirm['ability']['target'] = [4, 3]
+        with self.assertRaisesRegex(lab.Stop, 'unconfirmed_ability'):
+            self.driver.confirm_target(point, dict(mode=0, x=5, y=2))
+        self.assertTrue(self.driver.frozen)
+        self.assertEqual(len(self.writes), 2)
+        self.assertFalse(self.driver.events[-1]['synchronized'])
 
     def test_single_owner_preview_replay_and_spent_request(self):
         check = self.driver.select_skill(self.point, self.skill)
@@ -651,7 +718,7 @@ class ReturnChecks(unittest.TestCase):
         with self.assertRaisesRegex(lab.Stop, 'joint_battle_required'):
             d.return_check()
 
-    def replay_packet(self, preview=False):
+    def replay_packet(self, preview=False, confirm=False):
         d = self.driver
         self.out.report.update(started='case', mode='fixture', kit_commit='c'*40, generation=3)
         for f in (1, 2):
@@ -677,6 +744,10 @@ class ReturnChecks(unittest.TestCase):
                     self.assertEqual(side, 'guest')
                     selected = True
                     return dict(ok=True, result='success', reason='skill_preview_observed', dispatched=True)
+                if item['command'] == 'battle confirm':
+                    self.assertEqual(side, 'guest')
+                    return dict(ok=True, result='success', reason='ability_applied', dispatched=True,
+                                ability=self.expected)
                 reply = original(side, item)
                 if item['command'] == 'battle status':
                     p = reply['state']['battle']['input']
@@ -685,13 +756,31 @@ class ReturnChecks(unittest.TestCase):
                         p['buttons'][0]['skill'] = skill
                         if selected:
                             p['preview']['skill'] = skill
+                            if confirm:
+                                p['legal_targets'] = dict(skill=skill, origin=[3, 4], mode=0, values=[[5, 2]])
                 return reply
 
             d.endpoint.request.side_effect = request
             marker = d.sync_check()['select_point']
-            self.marker = d.select_skill(marker, skill)['action_point']
-        d.return_check(point=self.marker, expected=self.expected)
+            verified = d.select_skill(marker, skill)
+            self.marker = verified['action_point']
+        if confirm:
+            d.confirm_target(verified['confirm_point'], dict(mode=0, x=5, y=2))
+        else:
+            d.return_check(point=self.marker, expected=self.expected)
         return json.loads((self.out.out/'summary.json').read_bytes())
+
+    def test_target_can_return_to_map_without_another_player_poll(self):
+        report = self.replay_packet(preview=True, confirm=True)
+        proof = battle_return.audit(report)
+        self.assertEqual(proof['status'], 'PASS', proof)
+        self.assertEqual(proof['last_player']['target'], [5, 2])
+        self.assertEqual(report['synchronized_battle_actions']['guest'], 1)
+        for field, value in (('returned', False), ('reason', 'unknown'), ('receipt', {}),
+                             ('parameters', {}), ('expected', ability('move', 0))):
+            copy = json.loads(json.dumps(report))
+            copy['commands'][-1][field] = value
+            self.assertNotEqual(battle_return.audit(copy)['status'], 'PASS', field)
 
     def test_map_replay_checks_every_preview_separately(self):
         report = self.replay_packet(preview=True)

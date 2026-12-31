@@ -323,6 +323,18 @@ python tools/automation/mixed.py reject-build
 - `skill_preview_confirmed` 仅计入 `confirmed_previews` 和 `confirmed_commands`，不计入玩家行动、新回合或同步行动。选招与结束回合互斥，同一请求再次读取也不能重复点击。保留新的 `action_point` 供后续原版操作单独核验。预览中的坐标和方向不能证明目标合法。
 - 本机执行 `python -B tools/automation/battle_sync.py summary.json --last-selection` 从点击前后的双端读数重算最近一次选择。该场战斗离线核验回图时会逐条复核所有选招命令。
 
+### 确认一次已选目标
+
+第 10 版起，预览已确认且两端仍在同一次输入等待，所属端的原版列表和按钮也稳定时，结果增加 `confirm_point`、`confirm_skill`、`targets`。若仅还在冷却，可再做只读 `sync-check`。从新鲜 `targets` 中选一项，不修改其三个整数。
+
+```json
+{"battle":"confirm","point":"<confirm_point>","target":{"mode":1,"x":1,"y":0}}
+```
+
+- 目标必须匹配上一条成功的原版选招命令。仅有界面预览、合法目标或回放旧点号不会获得授权。驱动再次读取两个稳定样本，工作站核对原点和完整列表，原版输入线程核对本次查询。派发后不重试。
+- 工作站返回经过核实的本端目标与方向，两个客户端还要分别确认发送、应用、原生计数和当前玩家回执。下一次稳定输入合格才会记录 `ability_applied_both`。同回合内不增加已比较回合数。直接回图则必须通过终局回执和共同地图验证。
+- 用 `python -B tools/automation/battle_sync.py summary.json --last-target` 离线复核最近一次仍有后续输入的确认。若最后一击直接回图，使用 `--last-return`，同时核对本场所有选招与目标确认。
+
 ### 一次结束回合
 
 新版两端工作站与本轮驱动完成 `joint_map_verified` 后，等待战斗输入并执行 `{"battle":"sync-check"}`。只有双方都记录过本场第 0 回合、能够核实玩家回执且唯一所属端的原版按钮可用，才会返回 `end_point`。将其作为字符串原样填入下一条命令。例如下面的占位值无法直接使用。

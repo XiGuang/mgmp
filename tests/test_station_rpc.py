@@ -89,6 +89,15 @@ class StationRPC(unittest.TestCase):
                              'invalid_request')
         for params in (end, dict(end, index=0), dict(end, skill='move')):
             self.assertEqual(call(1, 'battle select', 'refused', **params)['reason'], 'invalid_request')
+        target = dict(skill, mode=1, x=1, y=0)
+        for change in [dict(skill='attack'), dict(index=64), dict(x=True), dict(x=1.0), dict(x=2),
+                       dict(mode=3), dict(x=0), dict(y=2**64-1), dict(mode=0, x=256), dict(mode=0, y=-1),
+                       dict(ordinal=1), dict(battle_id='a'*16), dict(force=True), dict(actor=254)]:
+            self.assertEqual(call(1, 'battle confirm', 'refused', **dict(target, **change))['reason'],
+                             'invalid_request')
+        for key in target:
+            self.assertEqual(call(1, 'battle confirm', 'refused',
+                                  **{k: v for k, v in target.items() if k != key})['reason'], 'invalid_request')
         edge = dict(node=1, at=0, type=5, frame=1)
         for change in [dict(at=1), dict(at=512), dict(node=512), dict(node=True), dict(type=4),
                        dict(type=9), dict(frame=0), dict(frame=2**32), dict(fingerprint='a'*16)]:

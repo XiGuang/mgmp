@@ -252,6 +252,7 @@ inline Json authorization(const Json& s,bool select=false) {
     out["native"]=count(b,"native_applies");
     out["sent"]=count(a,"sent");
     if (out["native"].is_null() || out["sent"].is_null() || out["sent"]>applied) return nullptr;
+    out["legal_targets"]=p.at("legal_targets");
     out["selected"]=p.at("preview_status")=="observed"?p.at("preview").at("skill"):Json(nullptr);
     return out;
 }

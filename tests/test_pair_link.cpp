@@ -121,6 +121,27 @@ void select_skill() {
     EXPECT(!l.g.matches_battle(select.kind,slot,7,42,11));
     EXPECT(ask(l.g,Action::Complete,b+305,select,true).result==Result::Available);
     EXPECT(!l.g.allows(1,select.kind,b+306));
+    for (auto mode:{0u,1u,2u}) {
+        const auto aim=lab::confirmation(slot,mode,mode?-1:255,mode?1:254);
+        const Call commit{2,rpc::Kind::ConfirmTarget,5000,aim,7,42,10};
+        EXPECT(commit.valid() && !rpc::read(commit.kind) && lab::selected(aim)==slot);
+        const auto goal=lab::goal_of(aim);
+        EXPECT(goal.mode==mode && goal.x==(mode?-1:255) && goal.y==(mode?1:254));
+        EXPECT(!lab::valid_confirmation(uint64_t(aim)+(1ULL<<32)));
+        if (mode) EXPECT(!lab::valid_confirmation(aim | 0x80000000u));
+        Lab fresh;
+        EXPECT(ask(fresh.h,Action::Remote,a+291,commit).result==Result::Pending);
+        send(fresh.h,guest,a+292).accept(fresh.g,host,b+300);
+        EXPECT(ask(fresh.g,Action::Poll,b+302,{},true).call==commit);
+        EXPECT(fresh.g.allows(2,commit.kind,b+303));
+        EXPECT(fresh.g.matches_battle(commit.kind,aim,7,42,10));
+        EXPECT(!fresh.g.matches_battle(select.kind,aim,7,42,10));
+        EXPECT(!fresh.g.matches_battle(commit.kind,aim^0x10000u,7,42,10));
+        EXPECT(!fresh.g.matches_battle(commit.kind,aim,7,42,11));
+    }
+    EXPECT(!lab::confirmation(slot,0,256,1) && !lab::confirmation(slot,1,0,0));
+    EXPECT(!lab::confirmation(slot,2,1,-2) && !lab::confirmation(slot,3,1,1));
+    EXPECT(!lab::valid_confirmation(slot | 0x48000u)); // direction (0,0)
 }
 void map_select() {
     Lab l;

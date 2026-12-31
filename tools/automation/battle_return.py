@@ -225,7 +225,8 @@ def replay(summary, checkpoint, direct):
              and commands[0]['joint_entry'] is True and same(commands[0]['parameters'], params)
              and all(e['result'] == 'success' and e['dispatched'] is True for e in commands)
              and all(e['command'] == 'battle select' or
-                     (e['command'] == 'battle end-turn' and e.get('synchronized') is True) for e in commands[1:]),
+                     (e['command'] in ('battle end-turn', 'battle confirm') and e.get('synchronized') is True)
+                     for e in commands[1:]),
              'missing_entry_command')
     observed = [e['selection_from'] for e in points[:i+1] if e.get('battle_id') == battle
                 and 'selection_from' in e and e['status'] == 'PASS']
@@ -235,12 +236,19 @@ def replay(summary, checkpoint, direct):
         if command['command'] == 'battle select':
             preview = sync.selection_audit(summary, command)
             lab.check(preview['status'] == 'PASS', preview['reason'], preview['status'])
+        if command['command'] == 'battle confirm':
+            action = sync.target_audit(summary, command, terminal=packet)
+            lab.check(action['status'] == 'PASS', action['reason'], action['status'])
     result = confirm(packet)
     if packet['expected'] == {'kind': 'endturn'}:
         last = commands[-1]
         measured(len(commands) > 1 and last.get('returned') is True and last['side'] == point['owner']
                  and same(last['parameters'], sync.end_request(readings[-1]))
                  and same(last['receipt'], result['last_player']), 'missing_final_command')
+    elif commands[-1]['command'] == 'battle confirm' and commands[-1].get('returned') is True:
+        measured(same(commands[-1]['expected'], packet['expected'])
+                 and same(commands[-1]['receipt'], result['last_player'])
+                 and not any(e.get('returned') for e in commands[:-1]), 'missing_final_command')
     else:
         measured(not any(e.get('returned') for e in commands), 'unexpected_terminal_command')
     events = summary['battle_returns']

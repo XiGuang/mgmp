@@ -287,7 +287,8 @@ public:
     }
     bool matches_battle(rpc::Kind kind,uint64_t actor,uint64_t turn,uint32_t request,uint32_t applied) const {
         const auto& q=local_.call;
-        return (kind==rpc::Kind::EndTurn || kind==rpc::Kind::SelectSkill) && q.kind==kind &&
+        return (kind==rpc::Kind::EndTurn || kind==rpc::Kind::SelectSkill ||
+                kind==rpc::Kind::ConfirmTarget) && q.kind==kind &&
                q.cat==actor && q.round==turn && q.act==request && q.level==applied;
     }
     bool allows(uint64_t id,rpc::Kind kind,uint64_t now) const {

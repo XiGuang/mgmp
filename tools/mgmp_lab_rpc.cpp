@@ -4,6 +4,7 @@
 #include "mgmp_lab_rpc.h"
 #include "mgmp_lab_trace.h"
 #include "mgmp_lab_battle.h"
+#include "mgmp_lab_point.h"
 #include "mgmp_build.h"
 #include "mgmp_inspect_json.h"
 #include <bcrypt.h>
@@ -28,7 +29,8 @@ constexpr Label commands[]={
     {Kind::StationStatus,"station status"},{Kind::StationPrepare,"station prepare"},
     {Kind::StationCommit,"station commit"},{Kind::BattleActors,"battle actors"},
     {Kind::BattleActions,"battle actions"},{Kind::EndTurn,"battle end-turn"},
-    {Kind::MapSelect,"map select"},{Kind::SelectSkill,"battle select"}
+    {Kind::MapSelect,"map select"},{Kind::SelectSkill,"battle select"},
+    {Kind::ConfirmTarget,"battle confirm"}
 };
 Json clean_reason(const Json& r) {
     return label(r,"reason",{"precondition","safety_gate","missing_lab_key","invalid_request",
@@ -56,7 +58,8 @@ Json clean_reason(const Json& r) {
         "stale_battle_input","wrong_battle_owner","end_button_unavailable","battle_input_spent",
         "battle_receipt_changed","end_turn_observed","node_entry_observed","map_choice_unavailable",
         "skill_unavailable","skill_already_selected","skill_binding_changed",
-        "skill_preview_observed","skill_preview_changed",
+        "skill_preview_observed","skill_preview_changed","ability_applied","target_unavailable",
+        "concurrent_input","target_adapter_unavailable",
         "map_choice_changed","map_choice_spent","map_entry_changed"});
 }
 // The guest may have disabled buttons. Keep topology and local readiness
@@ -200,13 +203,15 @@ bool parse(const std::string& line,Call& out) {
     };
     if (r.contains("timeout_ms") && !number("timeout_ms",q.timeout_ms)) return false;
     if (has_cat(q.kind) && !number("cat",q.cat)) return false;
-    const bool skill=q.kind==Kind::SelectSkill,battle=skill || q.kind==Kind::EndTurn;
+    const bool confirm=q.kind==Kind::ConfirmTarget,skill=q.kind==Kind::SelectSkill || confirm;
+    const bool battle=skill || q.kind==Kind::EndTurn;
     if (battle && (!number("actor",q.cat) || !number("turn",q.round) ||
                    !number("request",q.act) || !number("applied",q.level))) return false;
     if (skill) {
         uint32_t index=0;
         if (!number("index",index) || !r["skill"].is_string()) return false;
         q.cat=mgmp::lab::selection(q.cat,r["skill"].get_ref<const std::string&>(),index);
+        if (confirm) q.cat=read_point(r,q.cat);
     }
     const bool select=q.kind==Kind::MapSelect;
     if (select && (!number("node",q.cat) || !number("at",q.round) ||
@@ -224,7 +229,7 @@ bool parse(const std::string& line,Call& out) {
         while (q.level<4 && r["preference"]!=mgmp::inspect::levels[q.level]) ++q.level;
     }
     if (r.size()!=2u+r.contains("timeout_ms")+has_cat(q.kind)+(q.kind==Kind::ClassSelect)+
-        3u*route(q.kind)+2u*lifecycle(q.kind)+page+4u*battle+2u*skill+4u*select || !q.valid()) return false;
+        3u*route(q.kind)+2u*lifecycle(q.kind)+page+4u*battle+2u*skill+3u*confirm+4u*select || !q.valid()) return false;
     out=q;
     return true;
 }
@@ -547,6 +552,7 @@ Json Station::execute(const Call& q,uint64_t deadline) {
         return result;
     }
     if (frozen_) return failure(q.id,"writes_frozen");
+    Json expected_origin=nullptr;
     Json local={{"id",q.id},{"command",name(q.kind)}};
     if (q.kind==Kind::MapSelect) {
         auto observed=std::move(observed_map_);
@@ -561,8 +567,8 @@ Json Station::execute(const Call& q,uint64_t deadline) {
         if (!available(observed,q) || !available(current,q)) return failure(q.id,"map_choice_unavailable");
         local.update({{"fingerprint",current.at("fingerprint")},{"node",q.cat},{"at",q.round},{"type",q.act}});
     }
-    if (q.kind==Kind::EndTurn || q.kind==Kind::SelectSkill) {
-        const bool select=q.kind==Kind::SelectSkill;
+    if (q.kind==Kind::EndTurn || q.kind==Kind::SelectSkill || q.kind==Kind::ConfirmTarget) {
+        const bool confirm=q.kind==Kind::ConfirmTarget,select=q.kind!=Kind::EndTurn;
         auto observed=select?std::move(skill_poll_):std::move(battle_poll_);
         // A write attempt consumes both grants, including on refusal.
         battle_poll_=skill_poll_=nullptr;
@@ -573,12 +579,24 @@ Json Station::execute(const Call& q,uint64_t deadline) {
         if (select) {
             if (s.at("battle").at("input").at("poll_ms")<=skill_tick_)
                 return failure(q.id,"stale_battle_input");
-            const auto slot=mgmp::lab::skill_of(q.cat);
+            const auto slot=mgmp::lab::skill_of(mgmp::lab::selected(q.cat));
             Json desired={{"kind",mgmp::lab::skill_names[slot.kind]},{"index",slot.index}};
             bool found=false;
             for (const auto& item:observed.at("buttons"))
                 if (item.at("skill")==desired && flag(item,"ready")) found=true;
-            if (!found || observed.at("selected")==desired) return failure(q.id,"skill_unavailable");
+            if (!found || (observed.at("selected")==desired)!=confirm) return failure(q.id,"skill_unavailable");
+            if (confirm) {
+                const auto goal=mgmp::lab::goal_of(q.cat);
+                const auto& t=observed.at("legal_targets");
+                if (t.is_null() || t.at("skill")!=desired || t.at("mode")!=goal.mode)
+                    return failure(q.id,"target_unavailable");
+                bool listed=false;
+                for (const auto& v:t.at("values"))
+                    if (v.at(0)==goal.x && v.at(1)==goal.y) listed=true;
+                if (!listed) return failure(q.id,"target_unavailable");
+                expected_origin=t.at("origin");
+                local.update({{"mode",goal.mode},{"x",goal.x},{"y",goal.y}});
+            }
             local["skill"]=desired.at("kind");
             local["index"]=slot.index;
         }
@@ -615,6 +633,20 @@ Json Station::execute(const Call& q,uint64_t deadline) {
     result["reason"]=clean_reason(answer);
     for (const auto key:{"ok","dispatched","replayed","confirmation_dispatched"})
         result[key]=flag(answer,key);
+    if (q.kind==Kind::ConfirmTarget && flag(answer,"ok")) {
+        const auto target=battle::vector(answer,"target"),direction=battle::vector(answer,"direction");
+        const auto goal=mgmp::lab::goal_of(q.cat);
+        const auto point=Json::array({goal.x,goal.y});
+        if (target.is_null() || direction.is_null() || (goal.mode?direction:target)!=point ||
+            (goal.mode && target!=expected_origin) || !flag(answer,"dispatched") ||
+            flag(answer,"confirmation_dispatched") ||
+            result["reason"]!="ability_applied")
+            return failure(q.id,"invalid_reply","failed");
+        for (const auto& x:direction) if (x< -1 || x>1) return failure(q.id,"invalid_reply","failed");
+        for (const auto& x:target) if (x<0 || x>=1024) return failure(q.id,"invalid_reply","failed");
+        result["ability"]={{"kind","ability"},{"skill",{{"kind",local.at("skill")},{"index",local.at("index")}}},
+                           {"target",target},{"direction",direction}};
+    }
     if (result["ok"]!=(result["result"]=="success") || result["reason"]=="unknown" ||
         result["result"]=="unknown") return failure(q.id,"invalid_reply","failed");
     return result;

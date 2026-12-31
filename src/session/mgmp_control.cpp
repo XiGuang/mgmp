@@ -521,11 +521,20 @@ struct Server {
         since=0;
     }
     void reply(const Result& r) {
-        char data[max_reply]{};
+        char data[max_reply]{},proof[128]{};
+        if (confirm_op(r.op) && r.dispatched && !strcmp(r.status,"success")) {
+            // observe_action already compared these exact values against the
+            // actual native receipt. Preserve the original controller's facing
+            // for cross-machine checks, even on an immediate return to Map.
+            const auto& a=r.battle.aim;
+            const int size=std::snprintf(proof,sizeof(proof),
+                R"(,"target":[%d,%d],"direction":[%d,%d])",a.target.x,a.target.y,a.direction.x,a.direction.y);
+            if (size<=0 || size>=int(sizeof(proof))) return close();
+        }
         int n=std::snprintf(data,sizeof(data),
-            R"({"id":%llu,"ok":%s,"result":"%s","reason":"%s","dispatched":%s,"replayed":%s,"confirmation_dispatched":%s})",
+            R"({"id":%llu,"ok":%s,"result":"%s","reason":"%s","dispatched":%s,"replayed":%s,"confirmation_dispatched":%s%s})",
             static_cast<unsigned long long>(r.id),!strcmp(r.status,"success")?"true":"false",
-            r.status,r.reason,r.dispatched?"true":"false",replayed?"true":"false",r.confirmed?"true":"false");
+            r.status,r.reason,r.dispatched?"true":"false",replayed?"true":"false",r.confirmed?"true":"false",proof);
         DWORD sent=0;
         if (n<=0 || n>=int(sizeof(data)) || !WriteFile(pipe,data,DWORD(n),&sent,nullptr) || sent!=DWORD(n))
             return close();
@@ -613,7 +622,9 @@ namespace {
 bool target_plan(const void* brain,const Result& r,BattlePlan& now,bool edge) {
     if (!permitted(r.op)) {finish("refused","scene_or_profile_changed");return false;}
 #ifdef MGMP_LAB_PAIR
-    if (config().pair_station) {finish("refused","safety_gate");return false;}
+    if (config().pair_station && !pair::link().allows(r.id,rpc::Kind::ConfirmTarget,GetTickCount64())) {
+        finish("refused","safety_gate");return false;
+    }
 #endif
     if (auto why=plan_input(r.args,now,nullptr,true,brain,edge)) {finish("refused",why);return false;}
     if (!r.battle.matches(now)) {finish("refused","stale_battle_input");return false;}

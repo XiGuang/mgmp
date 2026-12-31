@@ -66,6 +66,8 @@ class Skills(unittest.TestCase):
                 r = self.control(p, n*3+1, 'battle confirm', **point)
                 self.assertTrue(r['dispatched'])
                 self.assertEqual(r['reason'], 'ability_applied')
+                self.assertEqual(r['target'], [3, 4] if mode else pt)
+                self.assertEqual(r['direction'], pt if mode else [0, 1])
                 self.assertTrue(self.control(p, n*3+1, 'battle confirm', **point)['replayed'])
                 self.assertFalse(self.control(p, n*3+2, 'battle confirm', 'refused', **point)['dispatched'])
                 after = self.query(p, 'snapshot')['state']['battle']

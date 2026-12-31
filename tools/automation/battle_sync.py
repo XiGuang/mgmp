@@ -325,6 +325,33 @@ def applied_point(data, goal, player):
             else player['target'] == point and all(-1 <= x <= 1 for x in player['direction']))
 
 
+def target_options(states, skill):
+    """Owner evidence only. The peer must be waiting on the same known slot."""
+    check = compare(states)
+    if check['status'] != 'PASS' or 'player_base' not in check or not valid_skill(skill):
+        return []
+    owner = check['owner']
+    p = states[owner]['battle']['input']
+    other = states['guest' if owner == 'host' else 'host']['battle']['input']
+    if (max(check['turn'], check['applied'], p['request']) >= 2**32-1
+            or not slot_known(other, skill) or other.get('local_poll') is not False
+            or other.get('can_select') is not False or other.get('button_status') != 'not_local'
+            or other.get('buttons') != [] or other.get('preview_status') != 'not_local'
+            or other.get('preview', False) is not None or other.get('legal_targets', False) is not None):
+        return []
+    return confirmed_options(p, skill)
+
+
+def target_request(states, skill, goal):
+    if (type(goal) is not dict or set(goal) != {'mode', 'x', 'y'}
+            or not all(type(v) is int for v in goal.values())
+            or goal not in target_options(states, skill)):
+        return None
+    s = states[states['host']['owner']]
+    return dict(actor=s['actor'], turn=s['turn'], request=s['battle']['input']['request'],
+                applied=s['actions']['applied'], skill=skill['kind'], index=skill['index'], **goal)
+
+
 def selection_request(states, skill):
     if not valid_skill(skill) or skill not in selection_options(states):
         return None
@@ -613,6 +640,89 @@ def selection_audit(summary, command=None):
     return result
 
 
+def target_audit(summary, command=None, *, terminal=None):
+    """Bind an actual native ability to its own preceding successful preview."""
+    commands = summary['commands']
+    if command is None:
+        matches = [e for e in commands if e.get('command') == 'battle confirm']
+        if not matches:
+            raise ValueError
+        command = matches[-1]
+    if commands.count(command) != 1 or command.get('command') != 'battle confirm':
+        raise ValueError
+    i = commands.index(command)
+    if not i or commands[i-1].get('command') != 'battle select':
+        raise ValueError
+    previous = commands[i-1]
+    proof = selection_audit(summary, previous)
+    if proof['status'] != 'PASS':
+        return proof
+    packet = command['action_evidence']
+    checks = summary['battle_checks']
+    start = packet['before']['event']
+    if checks.count(start) != 1 or not digest(start['confirm_point']):
+        raise ValueError
+    pos = checks.index(start)
+    check, readings = agreed(dict(last_agreed=packet['before'], battle_checks=checks[:pos+1]))
+    if check['status'] != 'PASS':
+        return check
+    before = readings[-1]
+    preview = previous['preview_evidence']['after']
+    prior = preview['event']
+    skill = prior['selected_skill']
+    if (checks.index(prior) >= pos or not valid_skill(start['confirm_skill']) or start['confirm_skill'] != skill
+            or command['confirm_from'] != start['confirm_from'] or start['confirm_from'] != prior['selection_from']
+            or command['side'] != start['owner'] or command['side'] != previous['side']
+            or command['battle_id'] != start['battle_id'] or command['battle_id'] != previous['battle_id']
+            or command['result'] != 'success' or command['reason'] != 'ability_applied'
+            or command['dispatched'] is not True or command['confirmation_dispatched'] is not False
+            or command['synchronized'] is not True):
+        raise ValueError
+    params = command['parameters']
+    goal = {k: params[k] for k in ('mode', 'x', 'y')}
+    want = target_request(before, skill, goal)
+    if (not want or want != params or any(type(params[k]) is not type(v) for k, v in want.items())
+            or previous['parameters'] != {k: v for k, v in want.items() if k not in goal}
+            or start['targets'] != target_options(before, skill)
+            or sum(e.get('command') == 'battle confirm' and e.get('confirm_from') == command['confirm_from']
+                   for e in commands) != 1):
+        raise ValueError
+    # The same poll may have completed a button cooldown since selection.
+    # Revalidate the original pre-selection checkpoint, including both peers.
+    for r in readings:
+        result = selection_confirmed(previous['preview_evidence']['before']['readings'][-1], r, skill)
+        if result['status'] != 'PASS':
+            return result
+        if any(r[s]['battle']['input']['frame'] <= preview['readings'][-1][s]['battle']['input']['frame']
+               for s in SIDES):
+            raise ValueError
+    expected = command['expected']
+    if not ability(expected) or not applied_point(before[start['owner']]['battle']['input']['legal_targets'],
+                                                 goal, expected):
+        raise ValueError
+    if command.get('returned') is True:
+        if (terminal is None or 'after' in packet or terminal['expected'] != expected
+                or packet['before'] != terminal['before'] or command != commands[-1]):
+            raise ValueError
+        return dict(scope='battle_target', status='PASS', reason='terminal_target_bound', compared_turns=0)
+    after = packet['after']
+    end = after['event']
+    if (checks.count(end) != 1 or checks.index(end) <= pos or end['observation_from'] != start['action_point']
+            or not digest(start['action_point']) or end['expected'] != expected):
+        raise ValueError
+    result, pairs = agreed(dict(last_agreed=after, battle_checks=checks[:checks.index(end)+1]))
+    if result['status'] != 'PASS':
+        return result
+    for r in pairs:
+        result = ability_confirmed(before, r, expected)
+        if result['status'] != 'PASS':
+            return result
+    if (result['last_player'] != command['receipt'] or result['turn'] != command['next_turn']
+            or any(end.get(k) != v for k, v in result.items())):
+        raise ValueError
+    return result
+
+
 def unique(pairs):
     if len(pairs) != len(dict(pairs)):
         raise ValueError
@@ -662,11 +772,17 @@ def main():
     parser.add_argument('--expect', type=Path, help='Strict JSON action file. Requires two fresh paired reports.')
     parser.add_argument('--last-observation', action='store_true', help='Recheck a saved verify-action result.')
     parser.add_argument('--last-return', action='store_true', help='Recheck the last joint map return offline.')
+    parser.add_argument('--last-target', action='store_true', help='Recheck the last nonterminal target command.')
     parser.add_argument('--last-selection', action='store_true', help='Recheck the last paired preview.')
     args = parser.parse_args()
     try:
         first = load(args.summary)
-        if args.last_selection:
+        if args.last_target:
+            if args.repeat or args.expect or args.last_observation or args.last_return or args.last_selection:
+                raise ValueError
+            summaries = [first]
+            report = target_audit(first)
+        elif args.last_selection:
             if args.repeat or args.expect or args.last_observation or args.last_return:
                 raise ValueError
             summaries = [first]

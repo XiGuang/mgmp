@@ -11,7 +11,7 @@ enum class Kind : uint32_t {
     SteamHost, SteamJoin, SteamApprove,
     Prep, PrepFocus, ClassSelect, ClassConfirm, Launch, Map,
     StationStatus, StationPrepare, StationCommit, BattleActors, BattleActions, EndTurn, MapSelect,
-    SelectSkill
+    SelectSkill,ConfirmTarget
 };
 inline bool read(Kind k) {
     return (k>=Kind::Status && k<=Kind::Battle) || k==Kind::Prep || k==Kind::Map ||
@@ -34,11 +34,12 @@ struct Call {
     bool valid() const {
         if (!id || id>max_id || timeout_ms<250 || timeout_ms>20000) return false;
         if (lifecycle(kind)) return round && round<UINT32_MAX && act<=INT32_MAX && !cat && !level;
-        // Both commands bind actor, turn, poll request and applied count.
-        // The select command also packs a validated slot into the actor word.
+        // All battle commands bind actor, turn, poll request and applied count.
+        // A confirm adds a single validated tile or direction to the selected slot.
         // The station supplies the battle id from its own previous observation.
-        if (kind==Kind::EndTurn || kind==Kind::SelectSkill)
-            return (kind==Kind::EndTurn?cat<254:lab::valid_selection(cat)) &&
+        if (kind==Kind::EndTurn || kind==Kind::SelectSkill || kind==Kind::ConfirmTarget)
+            return (kind==Kind::EndTurn?cat<254:kind==Kind::ConfirmTarget?
+                    lab::valid_confirmation(cat):lab::valid_selection(cat)) &&
                    round<UINT32_MAX && act && act<UINT32_MAX && level<UINT32_MAX;
         // The caller names the host's observed map frame. The station
         // must still verify the expedition and current map fingerprint.

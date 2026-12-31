@@ -94,6 +94,7 @@ rpc::Kind request_kind(control::Op op) {
         case Op::Launch:return Kind::Launch;
         case Op::EndTurn:return Kind::EndTurn;
         case Op::SelectSkill:return Kind::SelectSkill;
+        case Op::ConfirmTarget:return Kind::ConfirmTarget;
         case Op::MapSelect:return Kind::MapSelect;
         case Op::Propose:return Kind::Propose;
         case Op::Accept:return Kind::Accept;
