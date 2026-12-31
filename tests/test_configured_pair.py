@@ -46,6 +46,8 @@ def probe(executable):
             if not peers:
                 wait_line(peer, b"HOST_LISTENING")
                 lab.loopback_listener(peer.pid, port)
+                peer.stdin.write(b"g")
+                peer.stdin.flush()
             peers.append(peer)
         host = int(wait_line(peers[0], b"TCP_READY host "))
         guest = int(wait_line(peers[1], b"TCP_READY client "))

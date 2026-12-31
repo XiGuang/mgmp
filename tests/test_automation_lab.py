@@ -16,7 +16,8 @@ class LocalMenuTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        # Match lab.ROOT even when the runner's TEMP uses an 8.3 alias.
+        self.root = Path(tmp.name).resolve()
         source = self.root / "source"
         self.game = source / "Mewgenics.exe"
         for name in local_profiles.PAYLOAD:

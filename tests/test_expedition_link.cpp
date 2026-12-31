@@ -1156,18 +1156,26 @@ int main(int argc, char** argv) {
         savefile_set_base(0);
         leave_set_base(0);
         CHECK(session_start());
+        bool connect_peer=guest;
         if (!guest) {
             until([] { return net_state()==NetState::Listening; });
             std::puts("HOST_LISTENING");
             std::fflush(stdout);
+            // The supervisor must verify our listener before launching the guest.
+            // Start the handshake deadline only after that independent OS query.
+            const int signal=std::getchar();
+            CHECK(signal=='g' || signal=='q');
+            connect_peer=signal=='g';
         }
-        until([&] { return session_ready() && net_peer_count()==2 && net_link_active(guest?0:1); });
-        CHECK(session_native_box() && trip().stage()==Stage::Picking && trip().id());
-        CHECK(net_self()==(guest?1:0) && net_role()==(guest?NetRole::Client:NetRole::Host));
-        std::printf("TCP_READY %s %llu\n",cfg.net_role,(unsigned long long)trip().id());
-        std::fflush(stdout);
-        // Keep both connections alive until the supervisor compares the IDs.
-        CHECK(std::getchar()=='q');
+        if (connect_peer) {
+            until([&] { return session_ready() && net_peer_count()==2 && net_link_active(guest?0:1); });
+            CHECK(session_native_box() && trip().stage()==Stage::Picking && trip().id());
+            CHECK(net_self()==(guest?1:0) && net_role()==(guest?NetRole::Client:NetRole::Host));
+            std::printf("TCP_READY %s %llu\n",cfg.net_role,(unsigned long long)trip().id());
+            std::fflush(stdout);
+            // Keep both connections alive until the supervisor compares the IDs.
+            CHECK(std::getchar()=='q');
+        }
         session_shutdown();
         CHECK(!session_ready() && !net_active());
         remove_fixture_root();
