@@ -1163,6 +1163,26 @@ def interactive(driver, station, on_goal, on_cycle=None):
             emit(dict(event='invalid_input'))
 
 
+class SummaryError(OSError):
+    """The game request may already have completed. Never retry the request."""
+
+
+def publish_snapshot(staged, destination):
+    # Windows readers can deny FILE_SHARE_DELETE while reading the old snapshot.
+    # Retry only the rename of these same bytes, outside the command path.
+    waits = iter((.005, .010, .020, .040, .080))
+    while True:
+        try:
+            staged.replace(destination)
+            return
+        except PermissionError as exc:
+            delay = next(waits, None)
+            if (getattr(exc, 'winerror', None) not in (5, 32, 33)
+                    or delay is None or not destination.is_file()):
+                raise
+            time.sleep(delay)
+
+
 class Run:
     def __init__(self, root, args):
         self.root = root
@@ -1268,14 +1288,28 @@ class Run:
                 1+int(e.get('confirmation_dispatched') is True) for e in actions if e.get('dispatched') is True)
             if driver.map_summary and 'map' in self.report['uncovered']:
                 self.report['uncovered'].remove('map')
+        # A permanent publication failure must not prevent the normal, single
+        # shutdown of both supervisors. Keep filling the in-memory report.
+        if 'evidence_error' in self.report:
+            return
+        temp = self.out / 'summary.tmp'
+        stage = 'write'
+        try:
+            temp.write_text(self.snapshot(), encoding='ascii')
+            stage = 'replace'
+            publish_snapshot(temp, self.out / 'summary.json')
+        except OSError as exc:
+            self.report['evidence_error'] = dict(utc=lab.utc(), stage=stage, errno=exc.errno,
+                                                 winerror=getattr(exc, 'winerror', None))
+            self.record_failure('BLOCKED', 'summary_'+stage+'_failed')
+            if not getattr(self, 'closing', False):
+                raise SummaryError from exc
+
+    def snapshot(self):
         current = dict(self.report)
         if self.report.get('continuous'):
             current.update(rounds=self.completed, session_status=self.aggregate())
-        temp = self.out / 'summary.tmp'
-        # A full battle retains both sides of every preview and receipt.
-        # Avoid repeatedly serializing megabytes of indentation each poll.
-        temp.write_text(json.dumps(current, ensure_ascii=True, separators=(',', ':')), encoding='ascii')
-        temp.replace(self.out / 'summary.json')
+        return json.dumps(current, ensure_ascii=True, separators=(',', ':'))
 
     def launch(self):
         self.installation = lab.installed()
@@ -1437,8 +1471,8 @@ class Run:
             self.check_campaign()
 
     def execute(self):
-        self.save()
         try:
+            self.save()
             self.launch()
             self.scenario(self.args.goal)
             if self.args.interactive:
@@ -1447,18 +1481,33 @@ class Run:
                     self.report.update(status='INCONCLUSIVE', reason='stopped_after_checkpoint')
         except lab.Stop as e:
             self.record_failure(e.status, str(e))
-        except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, zipfile.BadZipFile):
+        except SummaryError:
+            pass  # save() has already recorded a bounded, path-free reason.
+        except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as exc:
+            self.report['driver_error'] = dict(kind=type(exc).__name__, errno=getattr(exc, 'errno', None),
+                                               winerror=getattr(exc, 'winerror', None))
             self.record_failure('BLOCKED', 'station_or_evidence_unavailable')
         except KeyboardInterrupt:
             self.record_failure('INCONCLUSIVE', 'interrupted')
         finally:
+            self.closing = True
             try:
                 self.finish()
             except lab.Stop as exc:
                 self.record_failure('FAIL', str(exc))
             except (OSError, subprocess.SubprocessError):
                 self.record_failure('FAIL', 'host_cleanup_unconfirmed')
-            self.archive()
+            try:
+                self.archive()
+            except OSError:
+                self.record_failure('BLOCKED', 'round_archive_failed')
+            if 'evidence_error' in self.report or self.report.get('reason') == 'round_archive_failed':
+                try:
+                    with (self.out / 'summary-recovery.json').open('x', encoding='ascii') as f:
+                        f.write(self.snapshot())
+                    emit(dict(event='summary_recovered', file='summary-recovery.json'))
+                except OSError:
+                    emit(dict(event='summary_unavailable'))
         emit(dict(event='report', status=self.aggregate(), scenario=self.report['scenario'],
                   reason=self.report['reason'], rounds=self.completed, folder=self.out.name))
         return duo.CODES[self.aggregate()]

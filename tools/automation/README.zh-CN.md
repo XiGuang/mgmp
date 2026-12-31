@@ -335,6 +335,10 @@ python tools/automation/mixed.py reject-build
 - 工作站返回经过核实的本端目标与方向，两个客户端还要分别确认发送、应用、原生计数和当前玩家回执。下一次稳定输入合格才会记录 `ability_applied_both`。同回合内不增加已比较回合数。直接回图则必须通过终局回执和共同地图验证。
 - 用 `python -B tools/automation/battle_sync.py summary.json --last-target` 离线复核最近一次仍有后续输入的确认。若最后一击直接回图，使用 `--last-return`，同时核对本场所有选招与目标确认。
 
+### 读取进行中的配对报告
+
+读取 `summary.json` 后立即关闭文件，再解析内容。Windows 读者可能短暂阻止旧文件被替换。执行器只会对同一份已写完的临时文件重试改名，最多 5 次，绝不重发游戏操作。若持续失败，停止本轮并保留 `evidence_error` 的阶段与错误码。以执行器退出结果和正常关闭后的报告为准。如果输出 `summary_recovered`，应查看同目录的 `summary-recovery.json`，原文件可能只包含更早的检查点。
+
 ### 有限步数的测试玩家
 
 第 10 版及以上的配对工作站，从已确认四猫共同地图和本场战斗输入的 `--goal battle --interactive` 会话开始。建议第一个决策只运行一步，检查 `summary.json` 的 `battle_policy` 后再继续。

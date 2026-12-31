@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 import sys
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from automation import lab, paired
@@ -179,6 +179,97 @@ class AttendedChecks(unittest.TestCase):
             self.assertEqual([r['status'] for r in latest['rounds']], ['FAIL', 'PASS'])
             self.assertEqual(latest['status'], 'PASS')
             self.assertNotIn('key', first)
+
+
+class ReportPublication(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.runlog = r = object.__new__(paired.Run)
+        r.out = Path(folder.name)
+        r.args = Mock(continuous=True, interactive=False, goal='battle')
+        r.commit = 'c'*40
+        r.generation = 1
+        r.completed = []
+        r.driver = paired.Driver(Mock(), {}, r.save)
+        r.report = r.new_report('battle')
+        r.save()
+        self.path = r.out / 'summary.json'
+
+    def test_rename_retries_never_repeat_a_dispatch(self):
+        r = self.runlog
+        previous = self.path.read_bytes()
+        r.driver.endpoint.request.return_value = dict(ok=True, result='success', dispatched=True,
+                                                      reason='observed')
+        real = Path.replace
+        submitted = []
+        def replace(staged, path):
+            submitted.append(staged.read_bytes())
+            if len(submitted) <= 2:
+                self.assertEqual(path.read_bytes(), previous)
+                error = PermissionError(13, 'private')
+                error.winerror = 32
+                raise error
+            return real(staged, path)
+        with patch.object(Path, 'replace', replace), patch.object(paired.time, 'sleep') as wait:
+            r.driver.call('guest', 'box ready')
+        self.assertEqual(wait.call_count, 2)
+        self.assertEqual(len(submitted), 4)
+        self.assertEqual(submitted[:3], [submitted[0]]*3)
+        self.assertEqual(r.driver.endpoint.request.call_count, 1)
+        self.assertEqual(json.loads(self.path.read_bytes())['guest_actions'], 1)
+
+    @unittest.skipUnless(sys.platform == 'win32', 'Windows sharing rules')
+    def test_real_reader_sees_old_or_new_complete_document(self):
+        r = self.runlog
+        with self.path.open('rb') as reader:
+            def release(delay):
+                self.assertEqual(json.load(reader)['status'], 'NOT_RUN')
+                reader.close()
+            r.report['status'] = 'PASS'
+            with patch.object(paired.time, 'sleep', side_effect=release) as wait:
+                r.save()
+            wait.assert_called_once()
+        self.assertEqual(json.loads(self.path.read_bytes())['status'], 'PASS')
+
+    def test_persistent_lock_after_success_stops_and_preserves_receipt(self):
+        r = self.runlog
+        real = Path.replace
+        def replace(staged, path):
+            if r.driver.endpoint.request.called:
+                error = PermissionError(13, 'sensitive local path')
+                error.winerror = 5
+                raise error
+            return real(staged, path)
+        r.driver.endpoint.request.return_value = dict(ok=True, result='success', dispatched=True,
+                                                      reason='observed')
+        r.launch = Mock()
+        r.scenario = Mock(side_effect=lambda _: r.driver.call('host', 'box ready'))
+        r.finish = Mock(side_effect=lambda: r.save(r.driver))
+        with patch.object(Path, 'replace', replace), patch.object(paired.time, 'sleep') as wait, \
+                patch.object(paired, 'emit'):
+            self.assertEqual(r.execute(), paired.duo.CODES['BLOCKED'])
+        self.assertEqual(wait.call_count, 5)
+        self.assertEqual(r.driver.endpoint.request.call_count, 1)
+        r.finish.assert_called_once()
+        data = (r.out / 'summary-recovery.json').read_bytes()
+        self.assertNotIn(b'sensitive', data)
+        s = json.loads(data)
+        self.assertEqual((s['status'], s['reason']), ('BLOCKED', 'summary_replace_failed'))
+        self.assertEqual(s['evidence_error']['winerror'], 5)
+        self.assertEqual(s['host_actions'], 1)
+        self.assertEqual(s['rounds'][0]['status'], 'BLOCKED')
+        self.assertEqual(json.loads(self.path.read_bytes())['commands'][0]['result'], 'unknown')
+
+    def test_missing_destination_and_other_errors_do_not_retry(self):
+        staged = Mock()
+        for code, dest in ((5, self.runlog.out/'missing'), (87, self.path), (None, self.path)):
+            err = PermissionError(13, 'private')
+            err.winerror = code
+            staged.replace.side_effect = err
+            with patch.object(paired.time, 'sleep') as wait, self.assertRaises(PermissionError):
+                paired.publish_snapshot(staged, dest)
+            wait.assert_not_called()
 
 
 class EntryChecks(unittest.TestCase):

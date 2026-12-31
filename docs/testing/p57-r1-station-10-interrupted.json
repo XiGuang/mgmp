@@ -1,0 +1,130 @@
+{
+  "date_utc": "2026-12-31",
+  "start_utc": "05:48:01",
+  "end_utc": "05:56:33",
+  "commit": "4ef7b2f76724a9c3a3f151ab092d6ed5b39ce899",
+  "source": "b55b4901b734b2a9284d8d84fd93e399f16af1ec",
+  "archive": "89f5198793dbd2887fb84816499720d3a6f569c5",
+  "station": 10,
+  "mod": "P57-R1",
+  "steam_build": 25143593,
+  "game_version": "1.1.21239",
+  "mode": "two_real_steam",
+  "scenario": "paired battle, seed 57, limits 1/3/2/8/32, optional spell once per owner, no gameplay UI input",
+  "status": "BLOCKED",
+  "reason": "station_or_evidence_unavailable",
+  "issue": "LAB-018",
+  "preflight": {
+    "verified_lab_both": true,
+    "matching_kit": true,
+    "host_update_exit_codes": [
+      3,
+      0,
+      0
+    ],
+    "guest_update_observed": true
+  },
+  "joint_map_and_four_owners": "PASS",
+  "battles": 1,
+  "completed_battles": 0,
+  "player_actions": 47,
+  "host_actions": 23,
+  "guest_actions": 24,
+  "compared_turns": 16,
+  "stable_input_turns": [
+    0,
+    3,
+    5,
+    7,
+    11,
+    12,
+    14,
+    15
+  ],
+  "first_divergence": null,
+  "battle": {
+    "sent": {
+      "host": 11,
+      "guest": 13
+    },
+    "applied_per_side": 24,
+    "native_applies_per_side": 44,
+    "unsettled_per_side": 0,
+    "strict_receipts": 23,
+    "confirmed": {
+      "host": {
+        "move": 3,
+        "attack": 3,
+        "spell": 1,
+        "endturn": 3
+      },
+      "guest": {
+        "move": 4,
+        "attack": 4,
+        "spell": 1,
+        "endturn": 4
+      }
+    },
+    "confirmed_previews": {
+      "host": 8,
+      "guest": 9
+    },
+    "cooldown_rechecks": 6,
+    "last_verified_action": {
+      "actor": 22,
+      "owner": "guest",
+      "turn": 14,
+      "kind": "endturn",
+      "applied": 23
+    },
+    "last_attempt": {
+      "actor": 20,
+      "owner": "host",
+      "turn": 15,
+      "kind": "move",
+      "origin": [
+        2,
+        1
+      ],
+      "goal": [
+        3,
+        1
+      ],
+      "rpc": "ability_applied",
+      "strict_receipt": "INCONCLUSIVE",
+      "retries": 0
+    }
+  },
+  "diagnostics": {
+    "host_coop_trace": {
+      "turns": 16,
+      "agreed": 16,
+      "full_state": 16,
+      "dropped": 0,
+      "pending": 0,
+      "issues": []
+    },
+    "guest_trace_source": "paired diagnostic summary only",
+    "paired_faults_detected": false,
+    "first_chance_throws": {
+      "host": 6,
+      "guest": 0
+    },
+    "two_raw_log_diff": "NOT_RUN"
+  },
+  "cleanup": {
+    "local_clean_exit": true,
+    "local_campaign_bytes_unchanged": true,
+    "guest_station_and_game_closed": true,
+    "independent_guest_campaign_comparison": "not exported to host"
+  },
+  "reproduction": "Open the previous summary for reading while Run.save replaces it. Windows returned PermissionError 13, winerror 5. The live driver stopped between the successful RPC and recording its expected action. No error code survived, so the cause is probable, not established.",
+  "fix": "Retry only the atomic rename on temporary Windows sharing conflicts. Preserve stage and numeric errors on failure, close normally and try a recovery snapshot. No additional game request.",
+  "uncovered": [
+    "last target paired receipt",
+    "exact damage",
+    "battle completion",
+    "joint map return",
+    "settlement"
+  ]
+}
