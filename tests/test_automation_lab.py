@@ -147,29 +147,26 @@ class LocalMenuTests(unittest.TestCase):
 
     def test_pause_never_takes_focus_from_another_app_or_an_unfinished_peer(self):
         probe = local_menu.LocalBox(self.game, self.root, "encounter")
-        probe.connected_run = "7"
-        host = dict(pid=12, role="host", connected=True, run="7", switching=False, pair={"open_pause": True})
+        host = dict(pid=12, scene="Map", switching=False, scenes=[], pair={"open_pause": True})
         page = dict(name="MainMenu", suspended=False)
-        guest = dict(pid=13, switching=False, scenes=[page])
+        guest = dict(pid=13, scene="MainMenu", switching=False, scenes=[page])
         states = dict(host=host, guest=guest)
-        probe.controller = lambda side: (self.root, states[side]["pid"])
         probe.read = lambda side: {"state": states[side]}
-        with patch.object(local_menu, "game_window", side_effect=lambda pid: pid + 100), \
-                patch.object(lab, "foreground_window", return_value=113) as active, \
-                patch.object(local_menu, "request_foreground", return_value=False) as request, \
-                patch.object(local_menu, "window_key") as key:
+        with patch.object(lab, "focus", side_effect=lambda pid: pid == 13) as focus, \
+                patch.object(lab, "foreground_window", return_value=999), \
+                patch.object(probe, "open_pause") as key, patch.object(time, "sleep"):
             for changed in (dict(switching=True), dict(scenes=[]),
                             dict(scenes=[dict(page, suspended=True)])):
-                with patch.dict(guest, changed), self.assertRaisesRegex(lab.Stop, "pause_foreground_changed"):
-                    probe.open_pause("host", handoff_from="guest")
-            active.return_value = 999
-            with self.assertRaisesRegex(lab.Stop, "pause_foreground_changed"):
-                probe.open_pause("host", handoff_from="guest")
-            request.assert_not_called()
-            active.return_value = 113
-            with self.assertRaisesRegex(lab.Stop, "pause_focus_denied"):
-                probe.open_pause("host", handoff_from="guest")
-            request.assert_called_once_with(112)
+                with patch.dict(guest, changed), patch.object(time, "monotonic", side_effect=[0, 1, 16]), \
+                        self.assertRaisesRegex(lab.Stop, "native_quit_unconfirmed"):
+                    local_menu.local_adventure.wait_menus(probe, {})
+                self.assertNotIn("guest_native_menu", probe.report["checks"])
+            with patch.object(time, "monotonic", side_effect=[0, 1, 16]), \
+                    self.assertRaisesRegex(lab.Stop, "pause_focus_denied"):
+                local_menu.local_adventure.wait_menus(probe, {})
+            focus.side_effect = lambda _: False
+            with self.assertRaisesRegex(lab.Stop, "pause_foreground_unavailable"):
+                local_menu.local_adventure.wait_menus(probe, {})
             key.assert_not_called()
 
     def test_private_settings_restored_after_probe_failure(self):

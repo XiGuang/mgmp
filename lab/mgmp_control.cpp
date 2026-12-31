@@ -194,6 +194,9 @@ struct Result {
     void finish(const char* value,const char* why) noexcept {status=value;reason=why;}
 };
 Result latest;
+#ifdef MGMP_LOCAL_HOME_PROBE
+uint64_t suspend_run=0;
+#endif
 // This process never reuses a player poll ID. A click whose result was
 // lost or timed out must not be submitted again under a new RPC number.
 uint32_t spent_request=0;
@@ -305,6 +308,8 @@ void start(Op op,const Arguments& args) {
     if (!permitted(op) || (depart_op(op) && !departure(op,d))) return finish("refused","precondition");
 #ifdef MGMP_LOCAL_HOME_PROBE
     if (op==Op::Suspend && args.run!=prepared.run) return finish("refused","stale_run");
+    if (op==Op::Suspend && !local_pause_partner(config().net_port,expedition::trip().guest(),false))
+        return finish("refused","pause_peer_unavailable");
 #endif
 #ifdef MGMP_LAB_PAIR
     std::string code;
@@ -424,9 +429,10 @@ void advance() {
             const auto v=continuity::view();
             if (expedition::trip().id()!=r.args.run || v.retry || v.review)
                 return finish("failed","suspend_changed");
-            if (v.guest && continuity::leaving()) finish("success","suspend_committed");
-            else if (!v.guest && v.panel==continuity::Panel::Vote && v.mine && v.approved)
-                finish("success","suspend_proposed");
+            if (v.guest ? continuity::leaving() : v.panel==continuity::Panel::Vote && v.mine && v.approved) {
+                suspend_run=r.args.run;
+                finish("success",v.guest?"suspend_committed":"suspend_proposed");
+            }
             break;
         }
 #endif
@@ -684,7 +690,21 @@ void tick() noexcept {
     pair::tick();
 #endif
     static Server server;
-    try { server.poll(); }
+    try {
+        server.poll();
+#ifdef MGMP_LOCAL_HOME_PROBE
+        if (suspend_run) {
+            const auto v=continuity::view();
+            if (!local_pair() || expedition::trip().id()!=suspend_run ||
+                (!continuity::leaving() && (v.panel!=continuity::Panel::Vote || v.retry || !v.approved)))
+                suspend_run=0;
+            else if (v.waiting_menu) {
+                suspend_run=0;
+                local_pause_partner(config().net_port,expedition::trip().guest(),true);
+            }
+        }
+#endif
+    }
     catch (...) {
         finish("failed","control_error");
         server.close();

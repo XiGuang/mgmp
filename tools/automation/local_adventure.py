@@ -57,7 +57,7 @@ def preflight(probe, issues):
     required = {"mgmp_ctl.exe": commands, "mgmp_loader.exe": (),
                 "mgmp.dll": ("LOCAL CONTROL PROBE:", "local_levels", "open_pause", "level_choice_observed",
                              "node_entry_observed", "skill_preview_observed", "ability_applied",
-                             "end_turn_observed", "suspend_proposed", "suspend_committed")}
+                             "end_turn_observed", "suspend_proposed", "suspend_committed", "pause_peer_unavailable")}
     for side in duo.SIDES:
         folder = probe.root / side
         if side in probe.accounts:
@@ -230,7 +230,7 @@ def suspend(probe):
 def wait_menus(probe, holds):
     scenes = probe.report["exit_scenes"] = {side: [] for side in duo.SIDES}
     opened, seen = set(), set()
-    handoff = False
+    waiting_focus = False
     until = time.monotonic() + 15
     while time.monotonic() < until:
         states = {side: probe.read(side)["state"] for side in duo.SIDES}
@@ -248,16 +248,17 @@ def wait_menus(probe, holds):
         pending = {side for side, s in states.items() if s.get("pair", {}).get("open_pause") is True}
         pending -= opened | menu
         # A successful PostMessage to the background process is not input
-        # evidence. Wait for the first native menu before switching windows.
+        # evidence. The foreground peer itself offers focus after its menu.
         if pending and opened <= menu:
             active = next((side for side, s in states.items() if lab.focus(s["pid"]) is True), None)
-            lab.check(active is not None, "pause_foreground_unavailable")
+            lab.check(active is not None or not lab.foreground_window(), "pause_foreground_unavailable")
             if active in pending and probe.open_pause(active):
                 opened.add(active)
-            elif active in menu and not handoff:
-                probe.open_pause(next(iter(pending)), handoff_from=active)
-                handoff = True
+                waiting_focus = False
+            elif active in menu:
+                waiting_focus = True
         time.sleep(.1)
+    lab.check(not waiting_focus, "pause_focus_denied")
     raise lab.Stop("native_quit_unconfirmed", "INCONCLUSIVE")
 
 

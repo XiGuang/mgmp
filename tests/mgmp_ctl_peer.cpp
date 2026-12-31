@@ -291,7 +291,10 @@ struct Sim {
 #endif
         if (guest) session_request_join("127.0.0.1",uint16_t(port));
         else {
-            port=available_port();
+            if (!port) port=available_port();
+#ifdef MGMP_LOCAL_HOME_PROBE
+            CHECK(config().net_port==port);
+#endif
             session_request_host(uint16_t(port));
         }
         tick();
@@ -324,6 +327,16 @@ struct Sim {
         static HWND window=CreateWindowW(L"STATIC",L"Mewgenics!",WS_POPUP,0,0,1,1,
                                          nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
         CHECK(window);
+        static bool checked_partner=false;
+        if (!checked_partner && trip().stage()==Stage::Local && session_ready()) {
+            CHECK(!control::local_pause_partner(config().net_port,!guest,false));
+            CHECK(!control::local_pause_partner(0,guest,false));
+            HWND duplicate=CreateWindowW(L"STATIC",L"Mewgenics!",WS_POPUP,0,0,1,1,
+                                         nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+            CHECK(duplicate && !control::local_pause_partner(config().net_port,guest,false));
+            CHECK(DestroyWindow(duplicate));
+            checked_partner=true;
+        }
         static bool held=false,film=false;
         MSG msg{};
         while (PeekMessageW(&msg,window,WM_KEYDOWN,WM_KEYUP,PM_REMOVE)) {

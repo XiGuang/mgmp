@@ -120,18 +120,15 @@ class LocalEncounter(unittest.TestCase):
                 return True  # Queued does not mean the game accepted the input.
             return send_key(window, *args, **kwargs)
 
-        def activate(window):
+        def foreground():
             nonlocal active
-            self.assertEqual(active, windows['guest'])
-            self.assertEqual(window, windows['host'])
-            self.assertIn('guest_native_menu', probe.report['checks'])
-            requests.append(window)
-            active = window
-            return True
+            if active == windows['guest'] and 'guest_native_menu' in probe.report['checks']:
+                active = windows['host']
+                requests.append(active)
+            return active
 
         try:
-            with patch.object(lab, 'foreground_window', lambda: active), \
-                    patch.object(local_menu, 'request_foreground', activate), \
+            with patch.object(lab, 'foreground_window', foreground), \
                     patch.object(local_menu, 'window_key', key):
                 local_adventure.suspend(probe)
         except lab.Stop as exc:
