@@ -405,6 +405,7 @@ python -B tools/automation/encounter_report.py $pairedDirectory $hostLog $guestL
 
 - 逐轮检查索引、版本绑定、关闭、正式档保护及异常，核对末轮和汇总。对每轮 `encounter` 重算策略、回执、回图与统计。前轮失败不能被末轮覆盖。仅输出末轮自主首战或首个未通过轮次的脱敏 JSON。退出码沿用 `strict_trace` 的 0 PASS、1 FAIL、2 BLOCKED、3 INCONCLUSIVE、4 NOT_RUN。
 - `PASS` 限于归档能证明的共同回图和本机关闭。全程操作数由去重后的命令重算，战斗行动另需双向回执。模拟数据保留 `fixture`。未提供原始日志时 `two_raw_logs=NOT_RUN`，提供后必须通过严格复核，且战斗编号、回合数和双方逐条操作与归档一致。客机正式档、胜负和个人结算仍需另取证。
+- `sampled_turns` 统计操作前后、技能预览和 AI 结算中实际采到的不同回合。`compared_turns` 统计工作站记录的双方确认回合，快速结算可能没有独立采样。同回合的 RNG 哈希、状态哈希和队列深度必须一致。归档内部矛盾报 `conflicting_turn_samples`。两份完整日志相互一致但与采样冲突时报 `archive_turn_hash`，通过 `replay.trace_turn` 和 `replay.trace_fields` 定位首个差异。此时先核对日志和归档来源，不能单凭该错误断定双方不同步。
 - 复现时用 `replay.generation` 找到本机分轮文件，重跑报告核对 `canonical_sha256`（键排序、紧凑 ASCII JSON 的 SHA-256）。它用于匹配输入，不证明来源。用 `--last-policy` 复盘该文件。失败时按可用证据查看从 0 开始的首个未验证步骤、最后已验证行动回合、工作站记录的异常回合或日志差异回合。原始命令、身份标签、路径及日志留在本机。
 
 ### 玩家行动后的独立回合

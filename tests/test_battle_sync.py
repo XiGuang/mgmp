@@ -1298,7 +1298,17 @@ class ReturnChecks(unittest.TestCase):
         self.assertNotEqual(encounter_report.review(root)['status'], 'PASS')
 
     def test_final_report_binds_optional_logs_to_actual_inputs(self):
-        self.write_session(self.final_packet())
+        row = self.final_packet()
+        packet = row['commands'][1]['action_evidence']
+        ai = json.loads(json.dumps(packet['after']['readings'][0]))
+        for state in ai.values():
+            state.update(waiting_input=False, turn=4, rng_hash='a'*16, state_hash='b'*16, queue_depth=2)
+            state['battle']['input'] = None
+            state['battle']['last_apply']['turn'] = 4
+        event = sync.resolution(packet['before']['readings'][-1], ai, {'kind': 'endturn'})
+        self.assertEqual(event['status'], 'PASS')
+        packet['resolutions'] = [dict(event=event, readings=ai)]
+        self.assertEqual(self.write_session(row)['status'], 'PASS')
         root = self.out.out
         logs = [root/'host.log', root/'guest.log']
         self.assertEqual(encounter_report.review(root, logs)['status'], 'BLOCKED')
@@ -1316,7 +1326,10 @@ class ReturnChecks(unittest.TestCase):
             emit('control split agreed across 2 player(s)')
             emit('join barrier OPEN')
             for turn in range(8):
-                emit(f'turn {turn} hash rng=abc state=cde queue=0 chars=24/24 battle=1111111111111111 membership_read=1')
+                boundary = 'rng=2222222222222222 state=3333333333333333 queue=0'
+                if turn == 4:
+                    boundary = 'rng=aaaaaaaaaaaaaaaa state=bbbbbbbbbbbbbbbb queue=2'
+                emit(f'turn {turn} hash {boundary} chars=24/24 battle=1111111111111111 membership_read=1')
                 emit(f'turn {turn} AGREES with peer {int(host)} (rng+queue+state)')
                 if turn == 3:
                     emit(('->' if host else '<-') + ' cat 2 endturn slot=0:0 target=(0,0) gon=-')
@@ -1330,13 +1343,32 @@ class ReturnChecks(unittest.TestCase):
         report = encounter_report.review(root, logs)
         self.assertEqual((report['status'], report['two_raw_logs']), ('PASS', 'PASS'), report)
         self.assertNotIn('PRIVATE', json.dumps(report))
-        for path in logs:
-            path.write_text(path.read_text().replace('(5,2)', '(4,2)'), encoding='ascii')
+        self.assertEqual((report['sampled_turns'], report['compared_turns']), (3, 8))
+        # The two logs still agree with each other, but contradict the archived AI turn.
+        originals = [p.read_text() for p in logs]
+        for path, original in zip(logs, originals):
+            path.write_text(original.replace('b'*16, 'f'*16), encoding='ascii')
+        result = encounter_report.review(root, logs)
+        self.assertEqual((result['status'], result['reason']), ('FAIL', 'archive_turn_hash'))
+        self.assertEqual((result['replay']['trace_turn'], result['replay']['trace_fields']), (4, ['state']))
+        for secret in ('b'*16, 'f'*16, 'PRIVATE'):
+            self.assertNotIn(secret, json.dumps(result))
+        for path, original in zip(logs, originals):
+            path.write_text(original.replace('(5,2)', '(4,2)'), encoding='ascii')
         mismatched = encounter_report.review(root, logs)
         self.assertEqual((mismatched['status'], mismatched['reason']), ('INCONCLUSIVE', 'unbound_inputs'))
         logs[0].write_text(logs[0].read_text().replace('(4,2)', '(5,2)'), encoding='ascii')
         logs[1].write_text('\n'.join(lines[:-1]), encoding='ascii')
         self.assertEqual(encounter_report.review(root, logs)['status'], 'INCONCLUSIVE')
+
+    def test_same_turn_cannot_change_hash_between_end_and_preview(self):
+        row = self.final_packet()
+        for sample in row['commands'][1]['action_evidence']['after']['readings']:
+            for state in sample.values():
+                state['state_hash'] = 'd'*16
+        result = self.write_session(row)
+        self.assertEqual((result['status'], result['reason']), ('FAIL', 'conflicting_turn_samples'))
+        self.assertEqual(result['replay']['turn'], 5)
 
     def test_previous_failure_cannot_be_hidden_by_the_last_round(self):
         first = self.final_packet()

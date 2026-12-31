@@ -362,7 +362,7 @@ def compare(host_lines, guest_lines, minimum=1, *, expected_encounter=None):
             finished += 1
 
     if expected_encounter is not None:
-        key, inputs = expected_encounter
+        key, inputs, samples = expected_encounter
         if any([b.key for b in side.battles] != [key] for side in (host, guest)):
             issues.append(issue("unbound_battle", failure=False))
         elif not issues:
@@ -370,6 +370,20 @@ def compare(host_lines, guest_lines, minimum=1, *, expected_encounter=None):
                        a['target'] if a['kind'] != 'endturn' else None) for a in actions]
             if actual != inputs:
                 issues.append(issue("unbound_inputs", failure=False))
+            else:
+                # Both traces already agree. Bind their common hashes to the
+                # independently sampled input and AI turns, in logical order.
+                turns = host.battles[0].turns
+                for turn in sorted(samples):
+                    if turn >= len(turns):
+                        issues.append(issue("missing_sampled_turn", 1, turn, failure=False))
+                        break
+                    values = turns[turn].values
+                    fields = [k for k, v in samples[turn].items()
+                              if (values[k] if k == 'queue' else values[k].zfill(16)) != v]
+                    if fields:
+                        issues.append(dict(issue("archive_turn_hash", 1, turn), fields=fields))
+                        break
     if finished < minimum:
         issues.append(issue("insufficient_completed_battles", failure=False))
     if counts["host"]["hashes"] != counts["guest"]["hashes"]:
