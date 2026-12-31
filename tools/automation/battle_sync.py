@@ -302,6 +302,36 @@ def selection_confirmed(before, after, skill):
     return result('skill_preview_confirmed', 'PASS')
 
 
+def cooldown_released(before, first, second, skill):
+    """LAB-017. Recognize one UI transition, never grant an action or a PASS here."""
+    if any(selection_confirmed(before, pair, skill)['status'] != 'PASS' for pair in (first, second)):
+        return False
+    owner = before['host']['owner']
+    row = first[owner]
+    poll = row['battle']['input']
+    ready = second[owner]['battle']['input']
+    if any(p.get('button_status') != 'observed' or p.get('can_select') is not True
+           or type(p.get('buttons')) is not list for p in (poll, ready)):
+        return False
+    buttons = list(poll['buttons'])
+    matches = [i for i, b in enumerate(buttons) if type(b) is dict and b.get('skill') == skill]
+    if len(matches) != 1:
+        return False
+    i = matches[0]
+    cold = buttons[i]
+    if (not valid_skill(cold['skill']) or cold.get('ready') is not False
+            or cold != dict(skill=skill, reason='cooldown', ready=False)):
+        return False
+    buttons[i] = dict(skill=skill, reason='available', ready=True)
+    if (ready['buttons'] != buttons or ready['buttons'][i]['ready'] is not True
+            or not valid_skill(ready['buttons'][i]['skill'])):
+        return False
+    # Compare all other fields with the ordinary strict checkpoint validator.
+    # Keep the raw first sample intact for offline audit.
+    released = dict(row, battle=dict(row['battle'], input=dict(poll, buttons=buttons)))
+    return stable(dict(first, **{owner: released}), second)['status'] == 'PASS'
+
+
 def end_confirmed(before, after):
     """Compatibility entry point for the one-shot paired end-turn command."""
     return action_confirmed(before, after, dict(kind='endturn'))
@@ -509,6 +539,10 @@ def selection_audit(summary, command=None):
             or sum(e.get('side') == command['side'] and e.get('battle_id') == command['battle_id']
                    and e['parameters'].get('request') == params['request'] for e in selections) != 1):
         raise ValueError
+    if 'cooldown' in packet or 'cooldown_rechecked' in end:
+        if (end.get('cooldown_rechecked') is not True or 'cooldown' not in packet
+                or not cooldown_released(before[-1], packet['cooldown'], after[0], skill)):
+            raise ValueError
     for sample in after:
         result = selection_confirmed(before[-1], sample, skill)
         if result['status'] != 'PASS':

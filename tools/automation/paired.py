@@ -279,7 +279,7 @@ class Driver:
         return rows
 
     def sync_check(self, *, end_from=None, observed=None, selected=None):
-        """Read both sides twice without changing either game's input."""
+        """Require two fresh stable reads. Only a verified local cooldown can get one extra read."""
         def sample():
             values = {}
             for side in SIDES:
@@ -292,12 +292,18 @@ class Driver:
             return values
 
         readings = []
+        cooldown = None
         try:
             readings.append(sample())
             result = battle_sync.compare(readings[0])
             if not self.frozen and result['status'] == 'PASS':
                 readings.append(sample())
                 result = battle_sync.stable(*readings)
+                if (selected is not None and not self.frozen and result['reason'] == 'point_changed'
+                        and battle_sync.cooldown_released(selected[0]['readings'][-1], *readings, selected[1])):
+                    cooldown = readings.pop(0)
+                    readings.append(sample())
+                    result = battle_sync.stable(*readings)
                 if result['status'] == 'PASS' and end_from is not None:
                     result = battle_sync.end_confirmed(end_from, readings[-1])
                 if result['status'] == 'PASS' and selected is not None:
@@ -325,7 +331,11 @@ class Driver:
         if selected is not None:
             prior, skill = selected
             event.update(selected_skill=skill, selection_from=prior['event']['select_point'])
-            self.events[-1]['preview_evidence'] = dict(before=prior, after=dict(event=event, readings=readings))
+            packet = dict(before=prior, after=dict(event=event, readings=readings))
+            if cooldown is not None:
+                event['cooldown_rechecked'] = True
+                packet['cooldown'] = cooldown
+            self.events[-1]['preview_evidence'] = packet
         if observed is not None:
             prior, expected = observed
             event.update(expected=expected, observation_from=prior['event']['action_point'])

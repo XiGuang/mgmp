@@ -312,6 +312,7 @@ python tools/automation/mixed.py reject-build
 ```
 
 - 执行器再次检查两次双端读数，只向所属端发一次按钮请求。两次新读数都要显示所属端选对技能，另一端没有预览，各自的输入请求、发送和应用数、原生记录及回合边界未变。任何派发后的不确定结果都冻结写入。
+- LAB-017 只对已选中技能按钮从 `cooldown` 变为 `available` 的情况补读一次双端状态。必须验证两次均为正确的原版预览，除此按钮和帧号外没有变化。保留冷却样本供离线重验，最后两个新样本仍须严格一致。不得再次点击。若出现另一个差异或没有第三次样本，则停止。
 - `skill_preview_confirmed` 仅计入 `confirmed_previews` 和 `confirmed_commands`，不计入玩家行动、新回合或同步行动。选招与结束回合互斥，同一请求再次读取也不能重复点击。保留新的 `action_point` 供后续原版操作单独核验。预览中的坐标和方向不能证明目标合法。
 - 本机执行 `python -B tools/automation/battle_sync.py summary.json --last-selection` 从点击前后的双端读数重算最近一次选择。该场战斗离线核验回图时会逐条复核所有选招命令。
 

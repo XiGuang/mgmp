@@ -320,6 +320,53 @@ class Previews(unittest.TestCase):
             self.assertEqual(proc.returncode == 0, kind == 'ok', kind)
             self.assertEqual(json.loads(proc.stdout)['status'] == 'PASS', kind == 'ok')
 
+    def test_one_cooldown_transition_requires_a_third_fresh_pair(self):
+        # LAB-017. Only the clicked button changed between the two polls.
+        self.readings[2]['guest']['battle']['input']['buttons'][0].update(ready=False, reason='cooldown')
+        self.assertEqual(sync.stable(*self.readings[2:4])['reason'], 'point_changed')
+        check = self.driver.select_skill(self.point, self.skill)
+        self.assertEqual(check['reason'], 'skill_preview_confirmed')
+        self.assertIs(check['cooldown_rechecked'], True)
+        self.assertEqual((len(self.writes), len(self.readings)), (1, 1))
+        self.assertEqual(self.driver.last_agreed['readings'], [bar(6, True), bar(7, True)])
+        report = self.report.report
+        self.assertEqual(sync.selection_audit(report)['status'], 'PASS')
+        self.assertEqual(report['player_actions'], 0)
+        for bad in ('missing', 'other_field', 'stale', 'wrong_reason', 'peer'):
+            data = json.loads(json.dumps(report))
+            window = data['commands'][0]['preview_evidence']
+            poll = window['cooldown']['guest']['battle']['input']
+            if bad == 'missing':
+                del window['cooldown']
+            if bad == 'other_field':
+                poll['preview']['target'] = [2, 3]
+            if bad == 'stale':
+                poll['frame'] = 6
+            if bad == 'wrong_reason':
+                poll['buttons'][0]['reason'] = 'disabled'
+            if bad == 'peer':
+                window['cooldown']['host']['battle']['input']['request'] += 1
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                sync.selection_audit(data)
+
+    def test_unrelated_change_never_grants_a_cooldown_recheck(self):
+        first = self.readings[2]['guest']['battle']['input']
+        first['buttons'][0].update(ready=False, reason='cooldown')
+        first['preview']['direction'] = [-1, 0]
+        with self.assertRaisesRegex(lab.Stop, 'point_changed'):
+            self.driver.select_skill(self.point, self.skill)
+        self.assertTrue(self.driver.frozen)
+        self.assertEqual((len(self.writes), len(self.readings)), (1, 2))
+
+    def test_no_fourth_sample_or_retry_after_cooldown(self):
+        self.readings[2]['guest']['battle']['input']['buttons'][0].update(ready=False, reason='cooldown')
+        self.readings[4]['guest']['battle']['input']['preview']['target'] = [1, 5]
+        with self.assertRaisesRegex(lab.Stop, 'point_changed'):
+            self.driver.select_skill(self.point, self.skill)
+        self.assertTrue(self.driver.frozen)
+        self.assertEqual((len(self.writes), len(self.readings)), (1, 1))
+        self.assertEqual(self.report.report['confirmed_previews']['guest'], 0)
+
     def test_no_direct_or_changed_write(self):
         with self.assertRaisesRegex(lab.Stop, 'stable_battle_point_required'):
             self.driver.call('guest', 'battle select', **sync.selection_request(bar(), self.skill))

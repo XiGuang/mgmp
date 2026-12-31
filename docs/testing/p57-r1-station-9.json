@@ -1,0 +1,158 @@
+{
+  "date_utc": "2026-12-31",
+  "start_utc": "04:52:27",
+  "end_utc": "05:01:24",
+  "commit": "c8821a9c3150c66408cf5b5d6e6f1d7502174619",
+  "source": "529d95f9cbb57f6add57c1eb49885070479f6823",
+  "archive": "caec7e1cd81090b37f6b413a7c6878d7f3327bc1",
+  "station": 9,
+  "mod": "P57-R1",
+  "steam_build": 25143593,
+  "game_version": "1.1.21239",
+  "mode": "two_real_steam",
+  "scenario": "battle, end-turn in both directions, guest move and attack, host movement preview",
+  "status": "INCONCLUSIVE",
+  "reason": "point_changed",
+  "issue": "LAB-017",
+  "preflight": {
+    "verified_lab_both": true,
+    "matching_kit": true,
+    "paired_menus": true,
+    "host_update_exit_codes": [
+      3,
+      0,
+      0
+    ],
+    "guest_update_observed": true,
+    "host_shader_wait_seconds": 67
+  },
+  "joint_map_and_four_owners": "PASS",
+  "battles": 1,
+  "completed_battles": 0,
+  "driver_actions": {
+    "host": 13,
+    "guest": 13
+  },
+  "ui_target_confirmations": {
+    "host": 0,
+    "guest": 2
+  },
+  "player_actions": 28,
+  "host_actions": 13,
+  "guest_actions": 15,
+  "compared_turns": 4,
+  "stable_inputs": [
+    0,
+    4,
+    6,
+    8
+  ],
+  "battle": {
+    "player_actions": 5,
+    "sent": {
+      "host": 1,
+      "guest": 4
+    },
+    "applied_per_side": 5,
+    "native_applies_per_side": 16,
+    "turn_hashes_agreed": 9,
+    "roster_entries": 38,
+    "queue_pending": 0,
+    "first_divergence": null,
+    "actions": [
+      {
+        "turn": 0,
+        "actor": 20,
+        "owner": "host",
+        "operation": "endturn",
+        "via": "command",
+        "next_turn": 4
+      },
+      {
+        "turn": 4,
+        "actor": 21,
+        "owner": "guest",
+        "operation": "endturn",
+        "via": "command",
+        "next_turn": 6
+      },
+      {
+        "turn": 6,
+        "actor": 22,
+        "owner": "guest",
+        "operation": "move",
+        "via": "command selection, UI target",
+        "target": [
+          5,
+          2
+        ],
+        "direction": [
+          0,
+          1
+        ]
+      },
+      {
+        "turn": 6,
+        "actor": 22,
+        "owner": "guest",
+        "operation": "attack",
+        "via": "command selection, UI target",
+        "target": [
+          5,
+          2
+        ],
+        "direction": [
+          1,
+          0
+        ]
+      },
+      {
+        "turn": 6,
+        "actor": 22,
+        "owner": "guest",
+        "operation": "endturn",
+        "via": "command",
+        "next_turn": 8
+      }
+    ],
+    "last_attempt": {
+      "turn": 8,
+      "actor": 23,
+      "owner": "host",
+      "operation": "select move",
+      "native_preview": "skill_preview_observed",
+      "paired_status": "INCONCLUSIVE",
+      "only_change_other_than_frame": "selected move button cooldown -> available",
+      "writes_frozen": true,
+      "retries": 0
+    }
+  },
+  "cleanup": {
+    "local_clean_exit": true,
+    "local_campaign_bytes_unchanged": true,
+    "guest_station_and_game_closed": true,
+    "independent_guest_campaign_comparison": "not exported to host"
+  },
+  "diagnostics": {
+    "host_coop_trace": "resume_disconnect during early termination, no return",
+    "host_full_state_agreed": 9,
+    "host_node_disagreements": 0,
+    "host_first_chance_records": 24,
+    "host_records_with_mod_stack_frame": 0,
+    "observed_halt": false,
+    "observed_mismatch": false,
+    "observed_unhandled_exception": false,
+    "observed_crash": false,
+    "guest_trace_source": "paired diagnostic summary only",
+    "two_raw_log_diff": "NOT_RUN"
+  },
+  "fix": "Preserve the cooling sample and request one extra paired read only on exact selected button release. Never resend or grant a PASS without two consecutive fresh stable samples.",
+  "uncovered": [
+    "command-only target confirmation",
+    "host ability application",
+    "spell casting",
+    "battle completion",
+    "joint map return",
+    "settlement"
+  ]
+}
