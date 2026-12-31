@@ -68,8 +68,17 @@ ctest --test-dir build -C Release -R '^(test_mgmp_ctl_demo|test_mgmp_ctl|test_ct
 
 ## 用 Git 回传结果
 
-测试设备在这个分支上继续开发。已有工作区先检查 `git status`，干净时用 `git pull --ff-only` 同步。每轮提交包含相关代码、回归用例和必要的脱敏结论。纯测试结果可写到 `docs/testing/`，记录基线提交、版本、执行命令、预期、实测和未覆盖项。分开标注模拟与实机证据。
+每个新任务从最新测试分支创建独立分支。先用 `git status --short --branch` 核对当前分支及改动。工作区干净且没有待回传的提交时，执行以下命令，将示例分支名换成本次任务名。
 
-仓库公开。仅按文件名暂存，检查 `git diff --cached` 和 `git diff --cached --check` 后提交，用 `git push origin HEAD:refs/heads/test/p57-live-inspect` 回传并报告提交号。不要提交本地配置、存档、原始日志、采样文件、个人标识、游戏二进制或密钥。不要强推。遇到分叉时先保留两侧提交，核对后再合并。
+```powershell
+git fetch origin test/p57-live-inspect
+git switch --no-track -c task/p57-example origin/test/p57-live-inspect
+```
+
+如果本地测试分支已有修改或未推送提交，先用 `git switch -c task/p57-example` 从当前提交建分支保留工作，再获取远端基线并核对差异。已在任务分支上就继续使用该分支。遇到分叉时保留两侧提交，核对后再合并。
+
+仓库公开。每轮提交包含相关代码、回归用例和必要的脱敏结论。纯测试结果可写到 `docs/testing/`，记录基线提交、版本、执行命令、预期、实测和未覆盖项。仅按文件名暂存，核对 `git diff --cached` 和 `git diff --cached --check` 后提交。不要提交本地配置、存档、原始日志、采样文件、个人标识、游戏二进制或密钥。
+
+按 [AGENTS.md](AGENTS.md) 完成自检，确认当前分支为任务分支后用 `git push -u origin HEAD` 回传。向 `test/p57-live-inspect` 提 PR，报告链接、提交号和验证结果。等待 `Windows x64 Release` 通过，失败时在同一任务分支修复。禁止直接推送测试分支或强推。
 
 功能开发设备用 `git fetch origin test/p57-live-inspect` 和 `git log --oneline HEAD..FETCH_HEAD` 查看新增提交，核对差异后按需合并。无需改动 `main` 或 `mgmp-updates`。
