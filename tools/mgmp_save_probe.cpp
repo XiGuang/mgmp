@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <io.h>
 #include <cstdio>
+#include <algorithm>
 #include <set>
 #include <string_view>
 
@@ -262,9 +263,24 @@ Json rehearse(bool single) {
     const auto first=block();
     Json report;
     if (single) {
-        require(request.size()==1 && !first.empty(),"invalid_plan");
+        const bool carry=request.contains("carry") && request.at("carry")==true;
+        require(request.size()==(carry?2u:1u) && !first.empty(),"invalid_plan");
         host.departure(first);
         report={{"verified_cats",2},{"bag",host.kit.bag.size()}};
+        if (carry) {
+            // The source bag comes from the re-derived home, not from the
+            // live client. Native sorting can change. Reserve each copy once.
+            Items planned,remaining=host.kit.bag;
+            const auto raw=block();
+            require(read_items(raw,planned) && planned.size()<=32,"invalid_inventory");
+            for (const auto& item:planned) {
+                auto found=std::find_if(remaining.begin(),remaining.end(),
+                    [&](const Item& it){return item.same_departure_copy(it);});
+                require(found!=remaining.end(),"planned_item_missing");
+                remaining.erase(found);
+            }
+            report["carried"]=planned.size();
+        }
     } else {
         require(request.size()==4 && request.contains("act") && request.contains("difficulty") &&
                 request["difficulty"].is_number_unsigned() && request["difficulty"]<=3,"invalid_plan");

@@ -62,19 +62,21 @@ python -B tools/automation/save_lab.py inspect $templates[0]
 
 ### 单机模板实测
 
-使用本机刚预检的住宅制作模板，要求 `matches_origin` 为真。先构建 `build/Release/mgmp_save_probe.exe` 以及 `build_control` 单机控制版（关闭 `MGMP_LAB_PAIR`）。选用自己的模板编号，在没有游戏进程时运行。以下后两条命令会分别通过 Steam 启动一台隔离客户端，须在场值守。
+使用本机刚预检的住宅制作模板，要求 `matches_origin` 为真。先构建 `build/Release/mgmp_save_probe.exe` 以及 `build_control` 单机控制版（关闭 `MGMP_LAB_PAIR`）。选用自己的模板编号，在没有游戏进程时运行。除预检外，以下每条命令都会通过 Steam 单独启动一台隔离客户端，须在场值守。
 
 ```powershell
 python -B tools/automation/template_run.py $templates[0] --prepare-only
 python -B tools/automation/template_run.py $templates[0] --load-only
 python -B tools/automation/template_run.py $templates[0]
+python -B tools/automation/template_run.py $templates[0] --launch
 ```
 
 - 每轮先由原生预检从当前账号建立独立 `baseline`，核对来源字节。只接受现有约束配方，从新基线重新生成，复算结果须与模板逐字节一致。正式进度已变化时重新制作模板，禁止用旧模板覆盖正式档。
 - 仅在全新的 `build/test-results/template-run-*/solo` 下写候选与它自己的起始摘要，保留原基线。再做一次原生预检，要求两次均有 `VERIFIED` 和 `LAB`。这些目录不会被识别为新的来源。预检模式只验证部署，原版加载与装箱均为 `NOT_RUN`。
 - `--load-only` 在原版加载并核对住宅后退出，装箱为 `NOT_RUN`。`initial_placements` 按配方顺序区分已提交存档的室外标记与当前游戏实体是否分配了区域。后者读取不到时标记为 `unobserved`，不推断它在室外。
 - 完整实测模式沿用单机控制和退出流程。进入住宅后，以同帧摘要锁定已提交副本，比对天数、资源、库存各栏的物品字节及顺序、可选猫身份与属性和穿戴。按配方顺序加入两猫，移出第一只可核实原室内区域的猫再加入。若两只都是室外猫，只验证入箱，`box_roundtrip` 记为 `NOT_RUN`，另列未覆盖的 `box_removal`。最后核对箱内两猫的身份与所属端以及已提交住宅。遇到正常提交造成的采样错位时至多重读两次，不会重发操作。
-- JSON 和本轮的 `report.json` 区分 `native_load` 与 `native_box`。通过只覆盖所验模板、住宅快照及原版装箱。出发、战斗、结算仍需独立验证。测试副本、原始日志与编号留在本机。
+- `--launch` 要求两只猫都是无职业成年猫。依配方装箱后按顺序选战士和医师，原版出发，抵达稳定地图后正常关闭。此模式不做移出再加入。退出后从本轮私有检查点复核两猫身份与职业、原版出发记录、装备与背包来源。模板背包中的每件物品都必须在出发背包中有独立匹配，允许原版调整排序位置。缺少检查点或只到章节选择页为 `INCONCLUSIVE`，职业错配和计划物品丢失为 `FAIL`。
+- JSON 和本轮的 `report.json` 分列 `native_load`、`native_box` 与 `native_launch`。两次地图读数都有完整直连证据时还会列出 `direct_exits`。本命令不选节点、不进战斗、不做结算。测试副本、原始日志与编号留在本机。
 
 ### 离线双端预检
 

@@ -220,7 +220,7 @@ def probe(mode, packet):
                  'invalid_adventure', 'invalid_inventory', 'invalid_flag_value', 'bad_resident', 'invalid_flags',
                  'invalid_index', 'duplicate_item', 'quest_item', 'backpack_limit', 'invalid_pair',
                  'bad_slot', 'duplicate_slot', 'empty_slot', 'not_selected', 'outfit_roundtrip',
-                 'loadout_rejected', 'inventory_changed', 'selection_changed', 'private_launch_rejected',
+                 'loadout_rejected', 'inventory_changed', 'selection_changed', 'private_launch_rejected', 'planned_item_missing',
                  'box_exchange_failed', 'route_exchange_failed', 'box_selection_failed', 'overlapping_cats',
                  'roster_changed', 'owner_changed', 'box_ready_failed', 'ready_unconfirmed', 'route_unavailable',
                  'route_not_agreed', 'actual_route_changed', 'loadout_prepare_failed', 'joint_launch_rejected',

@@ -201,14 +201,20 @@ def exchange(mode, request, *images):
     return json.loads(saves.probe(mode, packet))
 
 
-def launch(home, checkpoint):
+def launch(home, checkpoint, *, carry=False):
     before, after = saves.project(home, checkpoint)
     check(before['phase'] == 'home' and after['phase'] == 'adventure' and len(after['cats']) == 2,
           'private_start_required')
     handles = {c['ref']: c['cat'] for c in before['cats']}
     check(all(c['ref'] in handles for c in after['cats']), 'unknown_departing_cat')
     pair = [handles[c['ref']] for c in after['cats']]
-    evidence = exchange('--launch', dict(host=pair), home, checkpoint)
+    request = dict(host=pair)
+    extra = []
+    if carry:
+        with saves.database(home) as db:
+            extra.append(saves.data_file(db, 'inventory_backpack') or bytes(4))
+        request['carry'] = True
+    evidence = exchange('--launch', request, home, checkpoint, *extra)
     return dict(scope='offline_private_launch', pair=pair, **evidence)
 
 

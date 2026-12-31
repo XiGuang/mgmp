@@ -65,20 +65,44 @@ def verify_home(candidate, current, pair, snapshot):
     return {selected[n][0]: selected[n][1] for n in pair}
 
 
+def verify_departure(candidate, checkpoint, plan, jobs):
+    before, after = saves.project(candidate, checkpoint)
+    check(after['phase'] == 'adventure', 'missing_private_checkpoint', 'INCONCLUSIVE')
+    check(len(after['cats']) == 2, 'departure_party_size', 'FAIL')
+    try:
+        evidence = templates.launch(candidate, checkpoint, carry=True)
+    except lab.Stop as exc:
+        if str(exc) in ('planned_item_missing', 'loadout_rejected', 'unknown_departing_cat',
+                        'private_launch_rejected', 'selection_changed'):
+            raise lab.Stop(str(exc), 'FAIL') from exc
+        raise
+    check(evidence.get('verified_cats') == 2 and sorted(evidence['pair']) == sorted(plan['pair']),
+          'departure_pair_changed', 'FAIL')
+    actual = {c['ref']: c['job'] for c in after['cats']}
+    refs = {c['cat']: c['ref'] for c in before['cats']}
+    expected = {refs[n]: job for n, job in zip(plan['pair'], jobs, strict=True)}
+    check(len(expected) == 2 and actual == expected, 'departure_jobs_changed', 'FAIL')
+    check(type(evidence.get('carried')) is int and evidence['carried'] == len(before['inventory']['backpack'])
+          and evidence['bag'] == len(after['inventory']['backpack']), 'departure_bag_unconfirmed', 'INCONCLUSIVE')
+    return dict(verified_cats=2, verified_jobs=2, carried=evidence['carried'], bag=evidence['bag'])
+
+
 class TemplateRun(lab.Lab):
     # Deliberately outside save_lab.SOURCE. A derived copy must never be
     # mistaken for an unmodified campaign or a new root for another recipe.
     run_prefix = 'template-run-'
 
-    def __init__(self, handle, *, prepare_only=False, load_only=False):
-        check(not (prepare_only and load_only), 'choose_one_mode')
-        super().__init__('box', lab.ROOT / 'build_control')
+    def __init__(self, handle, *, prepare_only=False, load_only=False, to_map=False):
+        check(sum((prepare_only, load_only, to_map)) <= 1, 'choose_one_mode')
+        super().__init__('launch' if to_map else 'box', lab.ROOT / 'build_control')
+        self.to_map = to_map
+        self.arrived = False
         self.handle = handle
         self.prepare_only = prepare_only
         self.load_only = load_only
         scenario = 'template-prepare' if prepare_only else 'template-load' if load_only else 'template-box'
-        self.report.update(scenario=scenario,
-                           native_load='NOT_RUN', native_box='NOT_RUN', solo_actions=0,
+        self.report.update(scenario='template-launch' if to_map else scenario,
+                           native_load='NOT_RUN', native_box='NOT_RUN', native_launch='NOT_RUN', solo_actions=0,
                            uncovered=['native_load', 'native_box', 'departure', 'battle', 'settlement'])
 
     def prepare_copy(self, role, folder):
@@ -100,6 +124,10 @@ class TemplateRun(lab.Lab):
         # this run's local preflight image, including conservation checks.
         candidate, self.plan, _ = templates.derive(self.original, meta['plan'])
         check(candidate == stored and self.plan == meta['plan'], 'template_replay_mismatch', 'FAIL')
+        if self.to_map:
+            home, = saves.project(candidate)
+            check(all(home['cats'][i-1]['job'] == 'Colorless' for i in self.plan['pair']),
+                  'need_two_colorless_residents')
         self.candidate = candidate
         self.mark('verified_local_derivation')
         initial, = saves.project(self.original)
@@ -173,6 +201,32 @@ class TemplateRun(lab.Lab):
         self.mark('template_pair_confirmed')
         return pair
 
+    def depart(self):
+        self.report['native_launch'] = 'INCONCLUSIVE'
+        super().depart()
+        check(self.report['launch_checkpoint'] == 'Map', 'map_not_observed', 'INCONCLUSIVE')
+        self.arrived = True
+
+    def cleanup(self):
+        super().cleanup()
+        if not self.arrived:
+            return
+        # Let normal shutdown finish the private save. Never force a save
+        # or read an in-flight working mirror to turn a UI receipt into PASS.
+        try:
+            check(saves.read_preflight_copy(self.root.name, 'baseline') == (self.original, True),
+                  'baseline_changed', 'FAIL')
+            checkpoint, _ = saves.read_preflight_copy(self.root.name, 'solo')
+            result = verify_departure(self.candidate, checkpoint, self.plan, self.report['selected_jobs'])
+        except lab.Stop as exc:
+            self.report['native_launch'] = exc.status
+            raise
+        except (sqlite3.Error, RecursionError) as exc:
+            raise lab.Stop('checkpoint_unreadable') from exc
+        self.report.update(native_launch='PASS', departure=result)
+        self.report['uncovered'].remove('departure')
+        self.mark('verified_private_departure')
+
     def probe(self):
         try:
             if self.prepare_only:
@@ -180,7 +234,7 @@ class TemplateRun(lab.Lab):
             else:
                 super().probe()
         except lab.Stop as e:
-            for key in ('native_load', 'native_box'):
+            for key in ('native_load', 'native_box', 'native_launch'):
                 if self.report[key] == 'INCONCLUSIVE':
                     self.report[key] = e.status
             raise
@@ -194,8 +248,10 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--prepare-only', action='store_true', help='verify both copies without starting Steam')
     modes.add_argument('--load-only', action='store_true', help='load the home and inspect without placing cats')
+    modes.add_argument('--launch', action='store_true', help='choose classes, reach a map and verify the saved party')
     args = parser.parse_args()
-    report = TemplateRun(args.template, prepare_only=args.prepare_only, load_only=args.load_only).execute()
+    report = TemplateRun(args.template, prepare_only=args.prepare_only, load_only=args.load_only,
+                         to_map=args.launch).execute()
     print(json.dumps(report, allow_nan=False))
     return 0 if report['status'] == 'PASS' else 1 if report['status'] == 'FAIL' else 2
 

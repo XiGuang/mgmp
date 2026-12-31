@@ -599,6 +599,72 @@ class Saves(unittest.TestCase):
         self.assertEqual(result['common'], ['alley', 'desert'])
         self.assertEqual(result['preference'], 'hard')
 
+    def test_template_departure_requires_both_identities_jobs_and_carried_item(self):
+        before, checkpoint = self.original, image('adventure')
+        plan = dict(pair=[1, 2])
+        jobs = ['Colorless', 'Fighter']
+        # The native checkpoint orders the cats differently. Bind each
+        # assignment to a persistent identity instead of a roster position.
+        proof = live.verify_departure(before, checkpoint, plan, jobs)
+        self.assertEqual(proof, dict(verified_cats=2, verified_jobs=2, carried=1, bag=1))
+        for data, selected, picked, reason in [
+                (checkpoint, dict(pair=[1, 3]), jobs, 'departure_pair_changed'),
+                (checkpoint, plan, jobs[::-1], 'departure_jobs_changed'),
+                (before, plan, jobs, 'missing_private_checkpoint'),
+                (image('guest-start'), plan, jobs, 'unknown_departing_cat'),
+                (image('extra-item'), plan, jobs, 'loadout_rejected')]:
+            with self.subTest(reason=reason), self.assertRaisesRegex(lab.Stop, reason):
+                live.verify_departure(before, data, selected, picked)
+
+        def bag(data, items):
+            return altered(data, "UPDATE files SET data=? WHERE key='inventory_backpack'", (items,))
+
+        with saves.database(checkpoint) as db:
+            payload = saves.data_file(db, 'inventory_backpack')
+        self.assertEqual(payload[:4], bytes([1, 0, 0, 0]))
+        # Sort position changes are native. A second planned copy still
+        # requires a second item in the checkpoint.
+        resorted = bag(checkpoint, payload[:-6]+b'ABCD'+payload[-2:])
+        self.assertEqual(live.verify_departure(before, resorted, plan, jobs), proof)
+        missing = bag(checkpoint, bytes(4))
+        duplicate = bag(before, bytes([2, 0, 0, 0])+2*payload[4:])
+        self.assertEqual(templates.launch(before, missing)['bag'], 0)
+        for home, saved in [(before, missing), (duplicate, checkpoint)]:
+            with self.assertRaisesRegex(lab.Stop, 'planned_item_missing') as raised:
+                live.verify_departure(home, saved, plan, jobs)
+            self.assertEqual(raised.exception.status, 'FAIL')
+
+    def test_template_launch_refuses_assigned_job_before_deploying(self):
+        name = self.package(self.original)
+        run = self.setup_run(name, to_map=True)
+        self.assertEqual(run.report['scenario'], 'template-launch')
+        with self.assertRaisesRegex(lab.Stop, 'need_two_colorless_residents'):
+            run.prepare_copy('solo', run.root/'solo')
+        self.assertFalse(list((run.root/'solo').iterdir()))
+        self.assertEqual(run.report['native_launch'], 'NOT_RUN')
+
+    def test_launch_requires_map_and_private_checkpoint_after_close(self):
+        run = live.TemplateRun('unused', to_map=True)
+        with patch.object(lab.Lab, 'depart') as depart:
+            run.report['launch_checkpoint'] = 'ActSelection'
+            with self.assertRaisesRegex(lab.Stop, 'map_not_observed'):
+                run.depart()
+            self.assertFalse(run.arrived)
+            run.report.update(launch_checkpoint='Map', selected_jobs=['Colorless', 'Fighter'])
+            run.depart()
+            self.assertEqual(depart.call_count, 2)
+        run.original = run.candidate = self.original
+        run.plan = dict(pair=[1, 2])
+        self.assertEqual(run.report['native_launch'], 'INCONCLUSIVE')
+        with patch.object(lab.Lab, 'cleanup') as close, patch.object(saves, 'read_preflight_copy',
+                side_effect=[(run.original, True), (image('adventure'), False)]):
+            run.cleanup()
+            close.assert_called_once()
+        self.assertEqual(run.report['native_launch'], 'PASS')
+        self.assertEqual(run.report['departure']['carried'], 1)
+        self.assertNotIn('departure', run.report['uncovered'])
+        self.assertIn('battle', run.report['uncovered'])
+
     def test_two_historical_starts_require_independent_identity_and_original_inventory(self):
         host = self.package(self.original)
         guest = self.package(image('guest'))
