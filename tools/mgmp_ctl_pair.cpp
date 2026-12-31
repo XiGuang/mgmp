@@ -2,6 +2,9 @@
 // a pairing, copy a ticket or accept packet addresses from the command line.
 #include "mgmp_ctl.h"
 #include "mgmp_pair_client.h"
+#ifdef MGMP_LOCAL_HOME_PROBE
+#include "mgmp_lab_trace.h"
+#endif
 #include <charconv>
 #include <iostream>
 
@@ -90,6 +93,28 @@ int pair_cli(int argc,char** argv) {
         std::cerr<<help;
         return 2;
     }
+#ifdef MGMP_LOCAL_HOME_PROBE
+    if (std::string(argv[1])=="--local-pair") {
+        // The local runner owns stdin and the two independent PID-bound keys.
+        // Only the run and a fresh, shared anonymization salt cross stdin.
+        lab_rpc::Group salt{};
+        uint64_t run_id=0;
+        if (!batch || !(std::cin>>run_id>>salt[0]>>salt[1]) || !run_id || !salt[0] || !salt[1]) return 2;
+        lab_trace::Tail tail;
+        tail.open(std::filesystem::current_path());
+        lab_rpc::Station station(pid,salt,run_id,action==Action::Remote);
+        station.follow(tail);
+        for (std::string line;std::getline(std::cin,line);) {
+            if (line.empty()) continue;
+            lab_rpc::Call q;
+            Json r=lab_rpc::parse(line,q)?station.invoke(q):failure(0,"invalid_request");
+            r["mode"]="local_pair";
+            r["side"]=action==Action::Local?"host":"guest";
+            std::cout<<r.dump()<<'\n'<<std::flush;
+        }
+        return 0;
+    }
+#endif
     bool any=false,ok=true;
     for (std::string line;action==Action::Status || std::getline(std::cin,line);) {
         if (action!=Action::Status && line.empty()) continue;

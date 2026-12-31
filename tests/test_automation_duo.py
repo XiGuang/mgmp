@@ -1,5 +1,6 @@
 """Script-level tests. No real client is ever launched by this test."""
 import json
+from contextlib import ExitStack
 from pathlib import Path
 import subprocess
 import sys
@@ -8,7 +9,7 @@ import unittest
 from unittest.mock import patch, Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from automation import duo, lab, local_menu, mixed
+from automation import duo, lab, local_adventure, local_menu, mixed
 
 BIN = PEER = None
 if __name__ == "__main__" and len(sys.argv) == 3:
@@ -125,6 +126,36 @@ class DuoTests(unittest.TestCase):
                 patch.object(duo.time, "monotonic", side_effect=[0, 1, 11]), patch.object(duo.time, "sleep"), \
                 self.assertRaisesRegex(lab.Stop, "box_replication_timeout"):
             probe.move("host", "add", (1, 10), roster, before)
+
+    def test_local_station_binds_receipts_to_process_side_and_request(self):
+        probe = self.local_box()
+        children = [Mock(), Mock()]
+        for p in children:
+            p.poll.return_value = None
+            p.wait.return_value = 0
+        with patch.object(probe, "controller", side_effect=lambda s: (self.root / s, 1 + duo.SIDES.index(s))), \
+                patch.object(subprocess, "Popen", side_effect=children) as start, ExitStack() as stack:
+            station = local_adventure.LocalEndpoint(probe, stack)
+            for i, side in enumerate(duo.SIDES):
+                args, kwargs = start.call_args_list[i]
+                self.assertEqual(args[0][1:6], ["--local-pair", "--pid", str(i+1), "--side", side])
+                self.assertEqual(kwargs["env"]["MGMP_LAB_KEY"], probe.keys[side])
+            header = children[0].stdin.write.call_args.args[0]
+            self.assertEqual(header, children[1].stdin.write.call_args.args[0])
+            self.assertEqual(header.split()[0], b"7")
+            request = dict(id=5, command="game status")
+            valid = dict(request, mode="local_pair", side="guest", ok=True)
+            for change in (dict(mode="pair"), dict(side="host"), dict(id=4), dict(command="cats list")):
+                children[1].stdout.readline.return_value = json.dumps(dict(valid, **change)).encode()+b"\n"
+                with self.assertRaisesRegex(lab.Stop, "wrong_response"):
+                    station.request("guest", request)
+            children[1].stdout.readline.return_value = json.dumps(valid).encode()+b"\n"
+            self.assertEqual(station.request("guest", request), valid)
+            for p in children:
+                p.poll.return_value = 0
+        for p in children:
+            p.stdin.close.assert_called_once()
+            p.kill.assert_not_called()
 
     def test_refuse_config_before_launch(self):
         bad = self.root / "bad.json"

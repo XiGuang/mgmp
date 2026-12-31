@@ -745,6 +745,12 @@ class Driver:
         self.wait('request_delivered', lambda v: v['host']['state']['pair']['applicant'] and
                   not any(r['state']['connected'] for r in v.values()))
         self.call('host', 'session steam-approve', timeout_ms=20000)
+        self.from_packed_homes(goal)
+
+    def from_packed_homes(self, goal):
+        """Common handoff after both owners have selected two local residents."""
+        check(goal in GOALS and self.selected and not self.frozen and 'both_home' not in self.marks,
+              'cannot_restart')
         views = self.wait('both_home', lambda v: all(
             r['state']['connected'] and r['state']['stage'] == 'home' and r['party'] and
             len(r['party']['members']) == 4 for r in v.values()), 'party inspect')
@@ -1083,12 +1089,12 @@ def inspect_kit(root):
     return index
 
 
-def station_line(station, timeout):
+def station_line(station, timeout, limit=48):
     output = queue.Queue()
 
     def one():
         try:
-            output.put(station.stdout.readline(48))
+            output.put(station.stdout.readline(limit))
         except (OSError, ValueError):
             output.put(None)
 

@@ -2,6 +2,9 @@
 // one frame on an outbound-only, per-logon pipe and closes its handle.
 #include "mgmp_inspect.h"
 #include "mgmp_inspect_components.h"
+#if defined(MGMP_LOCAL_HOME_PROBE) && defined(MGMP_LIVE_CONTROL)
+#include "mgmp_control.h"
+#endif
 #ifdef MGMP_LOCAL_HOME_PROBE
 #include "mgmp_resolve.h"
 #endif
@@ -253,6 +256,14 @@ Json snapshot() {
         out["pair"]={{"ready",p.ready()},{"hosting",p.hosting()},{"frozen",p.frozen()},
                      {"offer",p.ready() && !p.hosting() && p.room().token!=0},
                      {"applicant",pair::applicant()!=0},{"matched",pair::room_matches()}};
+    }
+#elif defined(MGMP_LOCAL_HOME_PROBE) && defined(MGMP_LIVE_CONTROL)
+    // Local pairing is the established two-owner loopback session. The CLI
+    // binds each PID to the identical run already verified by the launcher.
+    if (config().live_control) {
+        const bool linked=control::local_pair();
+        out["pair"]={{"ready",linked},{"hosting",net_role()==NetRole::Host},
+                     {"matched",linked},{"frozen",!linked}};
     }
 #endif
 #ifdef MGMP_SESSION_TEST

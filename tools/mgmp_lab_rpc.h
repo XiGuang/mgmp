@@ -28,7 +28,12 @@ struct MapBoundary {
 // State lives in the station, outside the game and any player saves.
 class Station {
 public:
+#ifdef MGMP_LOCAL_HOME_PROBE
+    Station(uint32_t pid,Group group,uint64_t run,bool guest)
+        :pid_(pid),group_(group),local_run_(std::to_string(run)),guest_(guest) {}
+#else
     explicit Station(uint32_t pid,Group group={}):pid_(pid),group_(group) {}
+#endif
     Json invoke(const Call&,uint64_t deadline=0);
     void sample(const Json& frame);
     void follow(lab_trace::Tail& tail) { trace_=&tail; }
@@ -43,6 +48,10 @@ private:
     lab_trace::Tail* trace_=nullptr;
     uint32_t pid_;
     Group group_{};
+#ifdef MGMP_LOCAL_HOME_PROBE
+    std::string local_run_;
+    bool guest_;
+#endif
     bool frozen_=false,connected_=false;
     struct Cat {uint64_t key,identity;};
     std::vector<Cat> cats_;

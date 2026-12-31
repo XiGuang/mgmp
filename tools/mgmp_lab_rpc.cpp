@@ -337,6 +337,11 @@ void Station::sample(const Json& frame) {
 #endif
     if (!pid_ || s.at("pid")!=pid_ || s.at("source")!=source || s.at("build")!=mgmp::kBuildLabel)
         throw std::runtime_error("unexpected observer");
+#ifdef MGMP_LOCAL_HOME_PROBE
+    if (s.at("run")!=local_run_ || s.at("role")!=(guest_?"guest":"host") ||
+        !flag(s,"connected") || !flag(s.at("pair"),"matched"))
+        throw std::runtime_error("local pair changed");
+#endif
     history_.add(s);
     latest_=status(s);
     if (s.contains("level")) {
@@ -387,10 +392,15 @@ Json Station::diagnostics() const {
     return d;
 }
 Json Station::roster(const Json& s,const Json& d) {
+#ifdef MGMP_LOCAL_HOME_PROBE
+    if (s.at("home_source")!="session_home" || !flag(s,"lab_mirror_live") ||
+        !flag(s,"connected") || s.at("stage")!="home") return nullptr;
+#else
+    if (s.at("home_source")!="last_lab_save" || flag(s,"connected")) return nullptr;
+#endif
     if (!d.contains("cats") || !d["cats"].is_array() || d["cats"].size()>128 ||
         flag(s,"cats_truncated") || !s.contains("local") || !s["local"].contains("ids") ||
-        !s["local"]["ids"].is_array() || s.at("scene")!="House" ||
-        s.at("home_source")!="last_lab_save" || flag(s,"switching") || flag(s,"connected"))
+        !s["local"]["ids"].is_array() || s.at("scene")!="House" || flag(s,"switching"))
         return nullptr;
     auto rows=Json::array();
     std::vector<Cat> pending;

@@ -61,6 +61,14 @@ python -B tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --box
 
 两端通过进家检查后，用各自 PID 和本轮独立密钥操作本地管道。选择四个不同身份，每方装入两只猫，仅对有明确原房间的猫执行移出再放回。每步要求原版操作回执、双端名单版本、身份和归属一致。查看 `build/test-results/local-box-*/report.json` 的 `box_counts`、`box_roundtrip` 和 `operations`。没有可移出成员的一侧记为 `NOT_RUN`，双方都无法验证移出则整轮为 `INCONCLUSIVE`。结束后检查存档并注销控制配置。该流程止于装箱，未覆盖准备和出发。
 
+**本地双端共同地图**　使用同一隔离控制构建和存档检查。每端直接装入两只猫，移出验证留给 `--box`。执行器核对四猫身份后，启动两个仅通过标准输入输出通信的 `mgmp_ctl --local-pair` 子进程。每端使用自己的 PID、角色和控制密钥，两端共用已核验的会话编号和本轮脱敏标识。该模式仅编译到旧版双开控制构建，不需要 Steam 配对工作站。
+
+```powershell
+python -B tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --adventure map
+```
+
+两端复用现有准备、路线、选职及出发流程。客机先启动，房主看到客机真实装备后再出发。查看同一输出目录中的 `commands`、`checks` 和 `joint_map`。两端必须在不同帧两次确认同一张可操作地图和四猫归属。仅有第一章时记录 `direct_chapter`，未覆盖路线投票。该目标不选择战斗节点。
+
 单独验证启动配置与 TCP 握手可运行下列回归。它创建两个独立的测试进程，用同一个配置生成函数指定两端角色。只接受回环监听、双方 Ready、相同非零会话编号及正常关闭。游戏场景、资源索引及存档使用测试数据。
 
 ```powershell
