@@ -105,12 +105,14 @@ function Get-PeerLog([string]$peer) {
 }
 
 function Show-Summary {
+    $logs = @{}
     foreach ($peer in 'host', 'client') {
         $log = Get-PeerLog $peer
         Write-Host "`n=== $peer ===" -ForegroundColor Cyan
         if (-not $log) { Write-Host '  (no timestamped log yet)' -ForegroundColor DarkGray; continue }
         Write-Host "  $($log.Name)" -ForegroundColor DarkGray
 
+        $logs[$peer] = $log.FullName
         $lines = Get-Content $log.FullName
         # The roster is long and identical on both peers; the counts are what
         # you actually compare. Print it only when it is missing or disagrees.
@@ -134,61 +136,15 @@ function Show-Summary {
         if ($trans) { $trans | ForEach-Object { Write-Host "  $($_.Line.Trim())" -ForegroundColor Yellow } }
     }
 
-    # The check that matters: same turn count, same hashes, nothing outstanding.
-    $hl = Get-PeerLog 'host'; $cl = Get-PeerLog 'client'
-    if ($hl -and $cl) {
-        # BOTH halves, and they are counted separately on purpose. This used to
-        # read only rng=, which means the desync class this whole tool exists to
-        # find -- identical stream, divergent state -- was reported as "all N
-        # turn hashes IDENTICAL". A verdict that cannot fail on the failure you
-        # are hunting is worse than no verdict.
-        $rx = 'turn (\d+) hash rng=(\w+) state=(\w+)'
-        $hh = (Get-Content $hl.FullName | Select-String -Pattern $rx) |
-              ForEach-Object { ,@($_.Matches[0].Groups[1].Value,
-                                  $_.Matches[0].Groups[2].Value,
-                                  $_.Matches[0].Groups[3].Value) }
-        $ch = (Get-Content $cl.FullName | Select-String -Pattern $rx) |
-              ForEach-Object { ,@($_.Matches[0].Groups[1].Value,
-                                  $_.Matches[0].Groups[2].Value,
-                                  $_.Matches[0].Groups[3].Value) }
-        $common = [Math]::Min($hh.Count, $ch.Count)
-        $badRng = 0; $badState = 0; $firstBad = -1
-        for ($i = 0; $i -lt $common; $i++) {
-            $r = ($hh[$i][0] -ne $ch[$i][0]) -or ($hh[$i][1] -ne $ch[$i][1])
-            $s = ($hh[$i][2] -ne $ch[$i][2])
-            if ($r) { $badRng++ }
-            if ($s) { $badState++ }
-            if (($r -or $s) -and $firstBad -lt 0) { $firstBad = $i }
-        }
-        Write-Host "`n=== verdict ===" -ForegroundColor Cyan
-        Write-Host "  turns hashed: host $($hh.Count), client $($ch.Count), compared $common"
-        if ($badRng -eq 0 -and $badState -eq 0 -and $common -gt 0) {
-            Write-Host "  all $common turn hashes IDENTICAL (rng and state)" -ForegroundColor Green
-        } elseif ($common -eq 0) {
-            Write-Host '  nothing to compare -- did both peers reach a battle?' -ForegroundColor Yellow
-        } else {
-            Write-Host "  DIFFER: $badRng rng, $badState state, of $common compared (first at turn $($hh[$firstBad][0]))" -ForegroundColor Red
-            if ($badRng -eq 0) {
-                Write-Host '      state-only: the two streams took the same draws, so nothing' -ForegroundColor Yellow
-                Write-Host '      ROLLED differently. Diff the two logs `delta:` lines around' -ForegroundColor Yellow
-                Write-Host '      that turn (net_state_trace), then the cat tables.'           -ForegroundColor Yellow
-            }
-        }
-
-        # Direction coverage. A run where only one peer sent proves only one
-        # direction of the transport -- easy to celebrate by mistake.
-        $hs = ([regex]::Matches((Get-Content $hl.FullName -Raw), 'LOCKSTEP\s+->')).Count
-        $cs = ([regex]::Matches((Get-Content $cl.FullName -Raw), 'LOCKSTEP\s+->')).Count
-        Write-Host "  actions sent: host $hs, client $cs"
-        if ($hs -eq 0 -or $cs -eq 0) {
-            Write-Host '  [!] only one direction was exercised -- act with BOTH peers'  -ForegroundColor Yellow
-            Write-Host '      cats to cover the client->host path too.'                 -ForegroundColor Yellow
-        }
+    if ($logs.Count -ne 2) {
+        Write-Warning 'INCONCLUSIVE: both timestamped logs are required.'
+        exit 3
     }
+    python -B (Join-Path $PSScriptRoot 'diff_desync.py') $logs.host $logs.client
 }
 
 if ($Stop)    { Stop-Peers; return }
-if ($Summary) { Show-Summary; return }
+if ($Summary) { Show-Summary; exit $LASTEXITCODE }
 
 if ($HostCats.Count -and $ClientCats.Count -and ($HostCats | Where-Object { $ClientCats -contains $_ })) {
     throw "net_control lists overlap: $($HostCats -join ',') vs $($ClientCats -join ','). " +

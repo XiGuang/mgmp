@@ -9,7 +9,6 @@ import unittest
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 from automation.strict_trace import compare
-from diff_desync import find_turn_hashes
 
 
 def trace(host, battles=1, both=True):
@@ -66,7 +65,7 @@ class StrictTrace(unittest.TestCase):
         self.assertEqual(r["compared_turns"], 9)
         self.assertEqual(r["sides"]["host"]["coverage"], {"attack": 3})
         self.assertEqual(r["sides"]["guest"]["coverage"], {"endturn": 3})
-        self.assertEqual(len(find_turn_hashes(self.g)), 3)
+        self.assertEqual(compare(self.h, self.g)['sides']['guest']['hashes'], 3)
         self.assert_issue(compare(self.h, self.g, 3), "insufficient_completed_battles", "INCONCLUSIVE")
 
     def test_differing_components_and_preceding_action(self):
@@ -93,6 +92,10 @@ class StrictTrace(unittest.TestCase):
         self.assert_issue(compare(trace(True, 2), self.g), "missing_battle")
 
     def test_missing_evidence_is_not_success(self):
+        excerpt = [line[line.index("LOCKSTEP"):] for line in self.h if " hash rng=" in line]
+        result = compare(excerpt, excerpt)
+        self.assert_issue(result, "unframed_hash", "INCONCLUSIVE")
+        self.assertEqual(result["sides"]["host"]["hashes"], 3)
         self.assert_issue(compare([], []), "no_battles", "INCONCLUSIVE")
         self.assert_issue(compare(trace(True, both=False), trace(False, both=False)),
                           "direction_not_exercised", "INCONCLUSIVE")
@@ -212,8 +215,32 @@ class StrictTrace(unittest.TestCase):
                                       "--json", h, g], capture_output=True, text=True, timeout=10)
                 self.assertEqual(out.returncode, expected, out.stdout or out.stderr)
                 self.assertIn("status", json.loads(out.stdout))
+                human = subprocess.run([sys.executable, "-B", TOOLS/"diff_desync.py", h, g],
+                                       capture_output=True, text=True, timeout=10)
+                self.assertEqual(human.returncode, expected, human.stdout or human.stderr)
+                self.assertIn(json.loads(out.stdout)["status"], human.stdout)
                 for marker in ("private", "000000000000000a", "0abc", temp):
                     self.assertNotIn(marker, out.stdout + out.stderr)
+
+    def test_human_context_uses_local_lines_and_never_passes_partial_logs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            h, g = Path(temp)/"host.log", Path(temp)/"guest.log"
+            changed = [l.replace("0abc", "0abd") if "turn 1 hash" in l else l for l in self.g]
+            for guest, code, marker in ((changed, 1, "turn_hash"),
+                                        ([l for l in self.g if "turn 2 hash" not in l], 1, "missing_or_reordered_turn"),
+                                        (self.g[:-2], 3, "missing_return_checkpoint"),
+                                        (replace(changed, " membership_read=1", ""), 3, "unmeasured_hash"),
+                                        (self.g + ["004000 0003 LOCKSTEP !! HALT at turn 1: private"], 1, "HALT")):
+                for path, lines in ((h, self.h), (g, guest)):
+                    path.write_text("padding\n"*80 + "\n".join(lines) + "\ntrailer"*80, encoding="utf-8")
+                out = subprocess.run([sys.executable, "-B", TOOLS/"diff_desync.py", h, g],
+                                     capture_output=True, text=True, timeout=10)
+                self.assertEqual(out.returncode, code, out.stdout or out.stderr)
+                self.assertIn(marker, out.stdout)
+                if "hash" in marker:
+                    self.assertIn("0abd", out.stdout)
+                    self.assertIn("turn=1", out.stdout)
+                    self.assertIn("private_attack", out.stdout)
 
 
 if __name__ == "__main__":

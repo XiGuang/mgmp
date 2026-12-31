@@ -511,7 +511,7 @@ python tools/coop_trace.py $guestLog --json
 python tools/diff_desync.py --strict --json --min-battles 1 $hostLog $guestLog
 ```
 
-前两条用于单端排查。第三条要求每份文件只有一场完整联机会话，房主在前，覆盖 P57 原生装箱模式。默认至少完成一场战斗。省略所有选项仍可输出旧版上下文，旧版退出码不能判定测试通过。自动化只消费严格 JSON。该结果的 `scope` 是 `paired_traces`，由调用方另行证明进程身份和实机、模拟或混合模式。
+前两条用于单端排查。第三条要求每份文件只有一场完整联机会话，房主在前，覆盖 P57 原生装箱模式。默认至少完成一场战斗。省略选项时显示本机原始日志窗口，与严格 JSON 及 `net_test.ps1 -Summary` 共用判定和退出码。历史摘录只能帮助定位，不能单独证明同步。自动化只消费脱敏 JSON。结果的 `scope` 是 `paired_traces`，由调用方另行证明进程身份和实机、模拟或混合模式。
 
 | 退出码 | 结果 | 典型含义 |
 | --- | --- | --- |

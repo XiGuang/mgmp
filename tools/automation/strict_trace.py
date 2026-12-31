@@ -99,6 +99,11 @@ class Trace:
             if m := ENTRY.match(line):
                 self.seq = int(m[1])
                 self.record(m[2], m[3].strip())
+            elif "LOCKSTEP" in line and (m := HASH.search(line.rstrip())):
+                # A legacy excerpt can locate a difference, never prove a session.
+                self.seq = None
+                self.note("unframed_hash", False)
+                self.record("LOCKSTEP", m[0])
         if self.roster is not None:
             self.note("roster_without_turn", False)
 
@@ -317,11 +322,12 @@ def compare(host_lines, guest_lines, minimum=1):
                 issues.append(issue("missing_or_reordered_turn", n, i))
                 break
             where = dict(battle=n, turn=i, host_seq=left.seq, guest_seq=right.seq)
+            fields = [k for k in left.values if left.values[k] != right.values[k]]
             if not left.measured or not right.measured:
-                issues.append(issue("unmeasured_hash", n, i, failure=False))
+                issues.append(dict(issue("unmeasured_hash", n, i, failure=False),
+                                   fields=fields, host_seq=left.seq, guest_seq=right.seq))
             else:
                 compared += 1
-                fields = [k for k in left.values if left.values[k] != right.values[k]]
                 if fields:
                     issues.append(dict(issue("turn_hash", n, i), fields=fields,
                                        host_seq=left.seq, guest_seq=right.seq))
@@ -366,6 +372,12 @@ def compare(host_lines, guest_lines, minimum=1):
     failures = [e for e in issues if e["status"] == "FAIL"]
     located = [e for e in failures if e["battle"] is not None]
     first = min(located, key=lambda e: (*position(e), e["code"] != "turn_hash"), default=None)
+    if first and first['turn'] is not None:
+        for trace in (host, guest):
+            if first['battle'] <= len(trace.battles):
+                turns = trace.battles[first['battle']-1].turns
+                if first['turn'] < len(turns):
+                    first[trace.role+'_seq'] = turns[first['turn']].seq
     status = "FAIL" if failures else "INCONCLUSIVE" if issues else "PASS"
     last_good = next((e for e in reversed(checkpoints) if not first or position(e) < position(first)), None)
     last_action = next((e for e in reversed(actions) if not first or position(e) < position(first)), None)
