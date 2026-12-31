@@ -2,11 +2,11 @@
 
 ### 旧客户端双开实验
 
-仅用于 `experiment/local-dual-client` 分支，支持历史提交 `ebc525a` 记录的可执行文件。指定游戏目录或可执行文件路径。已有游戏在运行时会拒绝启动。在仓库根目录用 Python 3.13 运行以下命令。
+仅适用于历史提交 `ebc525a` 记录的旧版离线客户端。将 `MGMP_LEGACY_EXE` 指向旧版可执行文件，`MEWGENICS_EXE` 留给登记版。已有游戏在运行时会拒绝启动。日常双开优先用下文的 `--home`。仅检查原生窗口时，在仓库根目录用 Python 3.13 运行以下命令。
 
 ```powershell
-python -B tools/automation/local_menu.py $env:MEWGENICS_EXE
-python -B tools/automation/local_menu.py $env:MEWGENICS_EXE --interactive
+python -B tools/automation/local_menu.py $env:MGMP_LEGACY_EXE
+python -B tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --interactive
 ```
 
 第一条是冒烟测试，检查三次窗口响应后自动请求关闭。第二条保留两个原生窗口，允许分别使用测试槽，手动退出两个窗口后再核对结果。两条都不加载模组。仅适用于本次验证的旧版离线目录及其已有配置，登记版 Steam 安装请用下一节。
@@ -21,12 +21,12 @@ python -B tools/automation/local_menu.py $env:MEWGENICS_EXE --interactive
 
 每轮先备份战役，结束后检查两个档案是否都更新了日志并有独立的测试数据库。冒烟模式核对所有战役不变，交互模式允许两份专用测试档变化。备份和报告保存在 `build/test-results/local-menu-*/`。若关闭失败，检查窗口并手动退出。脚本不会强杀进程或恢复存档。不要提交副本、编号、日志或存档。
 
-**实机菜单测试**　将 `MEWGENICS_EXE` 指向上述旧客户端。使用独立的只读诊断构建，禁用选档和游戏叠层。原版目录和模组副本分别校验，若安全软件阻止加载，应保留诊断信息并停止这轮测试。
+**实机菜单测试**　使用独立的只读诊断构建，禁用选档和游戏叠层。原版目录和模组副本分别校验，若安全软件阻止加载，应保留诊断信息并停止这轮测试。
 
 ```powershell
 cmake -S . -B build_local_menu -A x64 -DMGMP_BUILD_TESTS=ON -DMGMP_LIVE_INSPECT=ON -DMGMP_LIVE_CONTROL=OFF -DMGMP_LOCAL_MENU_PROBE=ON
 cmake --build build_local_menu --config Release --target mgmp mgmp_ctl mgmp_loader
-python -B tools/automation/local_menu.py $env:MEWGENICS_EXE --mod
+python -B tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --mod
 ```
 
 两端到达可操作的主菜单后，查看本轮 `report.json` 中的 `checks` 和 `menu_watch`。

@@ -25,6 +25,10 @@ ctest --test-dir build -C Release --output-on-failure --no-tests=error -j 4
 
 交接时源机的完整回归为 125/125 通过。观察端用例使用真实 Windows 命名管道、模拟游戏场景和临时住宅。真实游戏中的场景时序仍待验证。
 
+## 本地双开与登记版
+
+离线回归后，实机测试需先获得同意。日常双端验证优先使用[隔离双开流程](docs/testing/local-dual-client-handoff.zh-CN.md)，通过 `--home` 核对回环握手、选档、双端进家与退出保护。旧版使用 `MGMP_LEGACY_EXE`，登记版使用 `MEWGENICS_EXE`。涉及真实 Steam 身份、跨机连接和新版兼容性时，另行验证登记版。正式构建保持两个 `MGMP_LOCAL_*` 开关关闭。
+
 ## 下一步验证单客户端选章
 
 1. 先完成上述无游戏回归。实机测试需用户同意。只使用 [Steam 说明](STEAM.zh-CN.md) 所列的受支持版本和独立测试副本。不要直接运行会共享存档的多开脚本。
