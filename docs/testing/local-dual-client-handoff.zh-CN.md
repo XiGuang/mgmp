@@ -1,0 +1,91 @@
+# P57 本地双开交接与合并指南
+
+给负责集成和后续联机开发的 agent。把 `experiment/local-dual-client` 集成到原开发分支 `test/p57-live-inspect`，保留新版兼容性。**日常开发先跑离线用例，需要实机时，优先在同一台电脑上用两个隔离的游戏进程。** 两端仍分别扮演房主和客机，无需先启动另一台电脑、部署远程工作站或等待其他玩家。
+
+## 一、核对基线并集成
+
+Git 切换记录确认实验分支从 `test/p57-live-inspect` 的 `25f4c8b` 创建。交接前最后一次功能提交为 `c8ad897`，使用说明为 `0cce3aa`。**合并源分支的最新提交**，也要带上本交接文档和根目录的 agent 指引。
+
+写作时，本地记录的目标分支为 `14277c0`。此前的合并预演没有文本冲突，尚未在合并结果上编译或实测。目标分支可能继续变化，先读目标分支最新的 [AGENTS.md](../../AGENTS.md) 和 [TESTING.zh-CN.md](../../TESTING.zh-CN.md)。现有的 `task/p57-encounter-trace-checkpoints` 是另一项任务，不要在它的工作树里合并或清理文件。
+
+在持有实验分支的本机仓库根目录，用 PowerShell 核对工作树和远端基线。源分支可能只存在于本机。若缺少该引用，先找到原仓库，避免从同名空分支开始。
+
+```powershell
+git status --short --branch
+git worktree list
+git fetch origin test/p57-live-inspect
+if ($LASTEXITCODE) { throw '无法刷新开发分支' }
+$base = 'origin/test/p57-live-inspect'
+$source = 'experiment/local-dual-client'
+git merge-base $base $source
+git log --left-right --oneline "$base...$source"
+git merge-tree --write-tree --name-only $base $source
+```
+
+确认工作树干净，检查分叉和预演结果。以下示例从最新开发分支新建集成任务分支。若任务分支已存在，先检查已有工作再续做。不要覆盖未提交的修改。
+
+```powershell
+git switch --no-track -c task/p57-local-dual-client $base
+if ($LASTEXITCODE) { throw '未切到集成任务分支' }
+git merge --no-ff --no-commit $source
+git status --short
+git diff --cached --stat
+git diff --cached --check
+```
+
+遇到冲突逐文件核对，保留两边的工作。按需暂存已解决的文件，检查 `git diff --name-only --diff-filter=U` 为空后再提交。核对以下合并结果。
+
+| 位置 | 必须保留的行为 |
+| --- | --- |
+| `AGENTS.md`、`TESTING.zh-CN.md` | 保留目标分支的任务分支、PR 和质量检查要求，以及本地双开优先的指引。 |
+| `lab/mgmp_inspect.cpp`、`tools/verify_sigs.py` | 目标分支已把诊断源码迁到 `lab/`。将源分支 `src/session/mgmp_inspect.cpp` 中的旧版字段检查保留在新位置，签名校验应读取 `lab/mgmp_lab_sigs.h`。避免在 `src/` 重建旧文件。 |
+| 两份 `CMakeLists.txt`、`tools/quality.py` | 保留目标分支的发布依赖检查、工作站测试和本分支独立的菜单、进家开关及测试。复核发布检查中的 `LAB_FLAGS` 是否覆盖两个 `MGMP_LOCAL_*` 宏，原先的列表未包含它们。 |
+| `loader/mgmp_loader.cpp`、`src/core/mgmp_resolve.cpp`、`src/core/mgmp_hooks.cpp` | 旧版入口和签名仅供实验构建。正式构建的两个本地实验开关默认关闭。保留新版地址表与生成签名，禁止用旧版全局覆盖。 |
+| `src/session/mgmp_savefile.cpp`、`tools/automation/` | 保留回环限制、档案归属和文件独立性校验、只选一号测试槽、工作副本重定向、自动跳过及退出检查。保留登记版和远端工作站已有入口。 |
+
+## 二、后续日常测试顺序
+
+1. 先运行与改动相关的单测或双进程回环用例。涉及连接、存档、场景或整备时，优先用本地双开复现，再改代码，用同一场景复测。
+2. **常用入口为 `--home`**，它已包含菜单握手。只查菜单和退出断线时用 `--mod`。只查原生窗口和档案隔离时省略这两个参数。旧的 `tools/net_test.ps1` 共用存档目录，不作为日常入口。
+3. 优先使用命令行。可通过 `mgmp_ctl --live --json --pid <PID> snapshot` 分别读取两端状态。固定脚本支持启动、跳过、握手、选档、进家和退出。旧版没有开放通用 `--control`。不要把读取状态或进入小屋报告为已经完成拖猫、出发、锁步战斗或结算。
+4. 只有需要两个真实平台身份、Steam 邀请、跨机网络、不同设备环境或对应发布验收时，才安排独立客机。先说明本地验证缺口。新版兼容性仍需用登记版单独验证。普通功能缺少本地指令时，优先补本地可验证的测试步骤。
+
+### 本机复现
+
+Windows x64、Visual Studio C++、CMake、Python 3.13。关闭已有游戏。本机验证过的旧版文件为 `E:\Game\Mewgenics\Mewgenics.exe`（SHA-256 前缀 `c3a41e`），完整校验见 [local_menu.py](../../tools/automation/local_menu.py)。在其他机器上按实际位置设置变量。给旧版单独设置 `MGMP_LEGACY_EXE`，保留 `MEWGENICS_EXE` 给登记版。
+
+```powershell
+$env:MGMP_LEGACY_EXE = 'E:\Game\Mewgenics\Mewgenics.exe'
+python -B tests/test_automation_lab.py
+cmake -S . -B build_local_home -A x64 -DMGMP_BUILD_TESTS=ON -DMGMP_LIVE_INSPECT=ON -DMGMP_LIVE_CONTROL=OFF -DMGMP_LAB_PAIR=OFF -DMGMP_LOCAL_MENU_PROBE=ON -DMGMP_LOCAL_HOME_PROBE=ON
+cmake --build build_local_home --config Release --target mgmp mgmp_ctl mgmp_loader test_resolve_legacy --parallel 4
+ctest --test-dir build_local_home -C Release -R '^test_resolve_legacy$' -V --no-tests=error
+```
+
+逐条确认成功。旧版地址测试必须实际运行，未设置路径可能会跳过。实机前按 [存档快照脚本](../../tools/save_snapshot.ps1) 用 `-Save` 指明各战役并分别 `-Snapshot`。随后运行以下命令。
+
+```powershell
+python -B tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --home
+```
+
+- **隔离**　首次创建 `build_local_profiles/{host,guest}` 两份私有副本，约需 10.2 GB。优先在现有本机工作区复用已校验的档案。换工作树时不要复制 CMake 缓存，也不要随意重建档案编号。已有档案可能影响可选战役数量。
+- **选档**　脚本先备份所有战役，再从本轮专用档案之外选取恰好两份内容不同、已在家的战役备份。两边各自使用一号测试槽和独立的 `mx*.sav` 工作副本。若出现 `need_two_distinct_homes`，检查备份来源及在家条件，不覆盖原档、不强制结束冒险。安全软件拦截或目录归属异常时保留诊断，停止本轮。
+- **跳过**　菜单和进家测试默认自动长按跳过开场。临时绑定只写入隔离测试档，已有快捷键冲突则等待正常播放。需要完整开场时加 `--no-skip-intro`。异常中断后先确认游戏已退出，再核对各自的 `settings-before.txt`。
+- **验收**　查看本轮 `build/test-results/local-home-*/report.json` 的 `status`、`checks`、`intro`、`homes` 和 `home_samples`。要求同一非零会话、两端回环连接匹配、11 轮菜单采样、连续三轮可操作小屋、两边工作副本正确、猫咪全匹配、空箱及数据库状态通过、退出后战役与测试槽字节不变。临时改过设置时确认 `intro_settings_restored`。菜单专用构建及断线检查见[双开操作说明](../../tools/automation/README.zh-CN.md#旧客户端双开实验)。
+
+## 三、合并验收与回传
+
+以下命令在已引入目标分支质量工具的集成分支运行。确认 `MEWGENICS_EXE` 指向登记版。质量构建与旧版双开使用不同目录，互不替代。
+
+```powershell
+python -B tools/quality.py --base $base
+python -B tools/quality.py --base $base --release
+python -B tools/quality.py --base $base --lab
+python -B tools/verify_sigs.py $env:MEWGENICS_EXE
+```
+
+全量 Release 回归可用 `--full`。按[开发进度](PROGRESS.md)分别记录离线用例、实际双开、新版验证、跳过项和未覆盖项。交接前旧版与登记版分别通过 167 项地址检查，旧版实机房主 4/4、客机 2/2 只猫匹配，开启跳过后进家整轮约 62 秒。这些数量和时间仅供对照，合并后以本轮报告为准。
+
+完成检查，复核暂存区和工作树，提交合并结果。PR 描述说明测试入口的使用者、用途、复测证据与淘汰条件。若以后登记版支持隔离双开，先用相同用例核对同号槽隔离、双端进家及原档保护，再评估退役旧版路径。不要提交游戏文件、账号、私有配置、存档、构建物或原始日志。
+
+按授权只推送集成任务分支并向 `test/p57-live-inspect` 提 PR，等待 **Windows x64 Release** 通过后按仓库流程合并。不得直接推送开发分支或强推。验收回报附上提交号、PR、检查状态和本地双开结果。若只完成本地集成，明确说明远端仍未合并。
