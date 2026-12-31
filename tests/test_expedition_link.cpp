@@ -930,9 +930,16 @@ void run(bool guest,const std::string& mode) {
             until([] { return trip().stage()==Stage::Aborted; });
             CHECK(!ready_to_write() && !std::filesystem::exists(directory/"mgmp_backups"));
             OK(read_slot(path,current)); CHECK(current==before);
-            if (!guest) CHECK(skipped);
-            CHECK(net_send(&ping,1));
-            until([&] { return pings==(guest?1:4); });
+            // net_send only enqueues. The guest must see the host's reply
+            // before it shuts down its sender thread.
+            if (guest) {
+                CHECK(net_send(&ping,1));
+                until([] { return pings==1; });
+            } else {
+                CHECK(skipped);
+                until([] { return pings==4; });
+                CHECK(net_send(&ping,1));
+            }
             return;
         }
         until([] { return trip().stage()==Stage::Review; });
