@@ -1,0 +1,177 @@
+"""Bounded test player for one already verified joint battle.
+
+AI controller labels are a targeting heuristic for a basic encounter, not
+faction evidence. Only the native candidate list can authorize an input.
+"""
+import random
+
+if __package__:
+    from . import battle_sync as sync, lab
+else:
+    import battle_sync as sync
+    import lab
+
+check = lab.check
+
+
+def distance(a, b):
+    return abs(a[0]-b[0]) + abs(a[1]-b[1])
+
+
+def usable(row):
+    return (row.get('present') is True and row.get('readable') is True and row.get('dead') is False
+            and type(row.get('hp')) is int and row['hp'] > 0 and sync.vector(row.get('tile'))
+            and all(0 <= n < 1024 for n in row['tile']))
+
+
+def actors(driver, point):
+    """Read paged public slots at the same boundary as the paired roster digest."""
+    side = point['owner']
+    prior = driver.last_agreed['readings'][-1][side]
+    base = prior['battle']
+    roster = []
+    for page in range((base['count']+23)//24):
+        result = driver.call(side, 'battle actors', page=page)
+        current = result['state']
+        b = current['battle']
+        fields = ('role', 'actor', 'owner', 'actions', 'battle_id', 'turn', 'rng_hash', 'state_hash', 'queue_depth')
+        check(result.get('dispatched') is False and current.get('scene') == 'Battle'
+              and current.get('connected') is True and current.get('waiting_input') is True
+              and current.get('halted') is False and current.get('diverged') is False
+              and all(current.get(k) == prior[k] for k in fields)
+              and all(b.get(k) == base[k] for k in ('count', 'roster_tag', 'native_applies', 'last_player'))
+              and b.get('roster_read') is True and b.get('page') == page
+              and b.get('more') is ((page+1)*24 < base['count'])
+              and (b.get('input') or {}).get('request') == base['input']['request'],
+              'roster_point_changed', 'INCONCLUSIVE')
+        rows = result.get('actors')
+        check(type(rows) is list and len(rows) == min(24, base['count']-len(roster)),
+              'missing_actor_page', 'INCONCLUSIVE')
+        for row in rows:
+            check(type(row) is dict and sync.number(row.get('slot')) and row['slot'] == len(roster),
+                  'invalid_actor_page', 'FAIL')
+            roster.append(row)
+    actor = roster[point['actor']]
+    check(usable(actor) and actor.get('owner') == side, 'unusable_actor', 'INCONCLUSIVE')
+    return roster
+
+
+def choose(point, roster, *, spell=False):
+    """Pick a button without assuming that pressing it will apply an action."""
+    origin = roster[point['actor']]['tile']
+    last = point.get('last_player')
+    if (last and last.get('actor') == point['actor'] and last.get('turn') == point['turn']
+            and last.get('kind') == 'ability' and last['skill']['kind'] == 'move'):
+        origin = last['target']
+    foes = [r for r in roster if usable(r) and r.get('owner') == 'ai'
+            and r.get('controller') in ('generic', 'pattern')]
+    friends = [r['tile'] for r in roster if usable(r) and r.get('owner') in sync.SIDES
+               and r['slot'] != point['actor']]
+    foes.sort(key=lambda r: (distance(origin, r['tile']), r['hp'], r['slot']))
+    choices = point.get('skills', [])
+    skill = None
+    why = 'no_attack_or_move'
+    if foes:
+        near = distance(origin, foes[0]['tile']) == 1
+        order = [('attack', 'adjacent_ai')] if near else []
+        if spell:
+            order.append(('spell', 'scenario_spell'))
+        if not near:
+            order.extend([('move', 'approach_ai'), ('attack', 'available_attack')])
+        for kind, reason in order:
+            matches = [k for k in choices if sync.valid_skill(k) and k['kind'] == kind]
+            if matches:
+                skill = min(matches, key=lambda k: k['index'])
+                why = reason
+                break
+    else:
+        why = 'no_mobile_ai'
+    return dict(skill=skill, reason=why, origin=origin, allies=friends,
+                opponents=[dict(slot=r['slot'], tile=r['tile'], hp=r['hp']) for r in foes])
+
+
+def target(plan, data, options, seed):
+    """Rank only current native candidates. Never spend game RNG."""
+    origin = data['origin']
+    moving = plan['skill']['kind'] == 'move'
+    candidates = []
+    for option in options:
+        x, y = option['x'], option['y']
+        tile = [origin[0]+x, origin[1]+y] if option['mode'] else [x, y]
+        if tile in plan['allies'] or tile == origin:
+            continue
+        if moving:
+            key = min((distance(tile, e['tile']), e['hp']) for e in plan['opponents'])
+            score = (*key, distance(tile, origin))
+        else:
+            def rank(enemy):
+                dx, dy = enemy['tile'][0]-origin[0], enemy['tile'][1]-origin[1]
+                along = (x*dy == y*dx and x*dx+y*dy > 0) if option['mode'] else False
+                return (int(tile != enemy['tile']), int(not along), distance(tile, enemy['tile']), enemy['hp'])
+            score = min(map(rank, plan['opponents']))
+        candidates.append((score, x, y, option))
+    check(candidates, 'no_safe_native_target', 'INCONCLUSIVE')
+    best = min(t[0] for t in candidates)
+    ties = [t[3] for t in sorted(candidates) if t[0] == best]
+    return random.Random(seed).choice(ties)
+
+
+def run(driver, limit, seed=57, spells=False, interrupted=lambda: False):
+    """Play at most limit decisions in one encounter, only from fresh paired evidence."""
+    check(type(limit) is int and 1 <= limit <= 64 and sync.number(seed) and type(spells) is bool,
+          'invalid_policy')
+    check(not driver.frozen and driver.entry and 'joint_battle_input' in driver.marks
+          and driver.last_agreed, 'joint_battle_required', 'INCONCLUSIVE')
+    battle = driver.last_agreed['event']['battle_id']
+    history = driver.policy
+    used = {e['owner'] for e in history if e['battle_id'] == battle
+            and (e.get('skill') or {}).get('kind') == 'spell' and e.get('synchronized')}
+    for _ in range(limit):
+        if interrupted():
+            return dict(status='INCONCLUSIVE', reason='policy_interrupted', actions=len(history))
+        point = driver.sync_check()
+        check(point['status'] == 'PASS', point['reason'], point['status'])
+        check(point['battle_id'] == battle, 'battle_changed', 'INCONCLUSIVE')
+        side = point['owner']
+        board = actors(driver, point)
+        plan = choose(point, board, spell=spells and side not in used)
+        skill = plan['skill']
+        check(skill or point.get('end_point'), 'no_ready_input', 'INCONCLUSIVE')
+        if interrupted():
+            return dict(status='INCONCLUSIVE', reason='policy_interrupted', actions=len(history))
+        record = dict(plan, battle_id=battle, turn=point['turn'], actor=point['actor'], owner=side,
+                      applied=point['applied'], seed=seed, step=len(history), synchronized=False)
+        history.append(record)
+        driver.save(driver)
+        try:
+            if skill:
+                selected = driver.select_skill(point['select_point'], skill)
+                if not selected.get('confirm_point'):
+                    # A single read-only recheck is allowed after a verified preview.
+                    selected = driver.sync_check()
+                check(selected['status'] == 'PASS' and selected.get('confirm_point')
+                      and selected.get('confirm_skill') == skill, 'no_ready_target', 'INCONCLUSIVE')
+                poll = driver.last_agreed['readings'][-1][side]['battle']['input']
+                data = sync.local_targets(poll, skill)
+                goal = target(plan, data, selected['targets'], seed+record['step'])
+                record.update(goal=goal, origin=data['origin'], candidates=len(selected['targets']))
+                driver.save(driver)
+                check(not interrupted(), 'policy_interrupted', 'INCONCLUSIVE')
+                result = driver.confirm_target(selected['confirm_point'], goal)
+                if skill['kind'] == 'spell':
+                    used.add(side)
+            else:
+                result = driver.end_turn(point['end_point'])
+            check(result['status'] == 'PASS' and driver.events[-1].get('synchronized') is True,
+                  'unconfirmed_action', 'INCONCLUSIVE')
+            record.update(synchronized=True, result=result['reason'], receipt=result['last_player'])
+            driver.save(driver)
+            if result.get('returned'):
+                return result
+        except (lab.Stop, KeyError, ValueError, AttributeError, TypeError) as exc:
+            record['result'] = str(exc) if isinstance(exc, lab.Stop) else 'invalid_policy_evidence'
+            driver.save(driver)
+            if not driver.frozen and driver.events and driver.events[-1].get('preview_confirmed'):
+                driver._action_failure(exc)
+            raise
+    return dict(status='INCONCLUSIVE', reason='action_limit', actions=len(history), battle_id=battle)

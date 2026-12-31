@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from automation import battle_return, battle_sync as sync, paired, lab
+from automation import battle_player, battle_return, battle_sync as sync, paired, lab
 
 
 def samples(frame=1):
@@ -213,6 +213,52 @@ def bar(frame=1, selected=False):
     return views
 
 
+class Policy(unittest.TestCase):
+    def setUp(self):
+        self.point = dict(guest='guest', actor=0, owner='guest', turn=7,
+                          skills=[dict(kind=k, index=0) for k in ('attack', 'move', 'spell')])
+        self.rows = [dict(slot=i, present=True, readable=True, dead=False, hp=5, tile=tile,
+                          owner='guest' if i==0 else 'host' if i==1 else 'ai', controller=brain)
+                     for i, (tile, brain) in enumerate([([0, 0], 'player'), ([1, 0], 'player'),
+                         ([0, 1], 'inert'), ([0, 3], 'generic'), ([2, 0], 'unknown'), ([4, 0], 'pattern')])]
+
+    def test_exclude_inert_missing_and_dead_slots_keep_strategy_rng_separate(self):
+        plan = battle_player.choose(self.point, self.rows)
+        self.assertEqual([e['slot'] for e in plan['opponents']], [3, 5])
+        self.assertEqual(plan['skill']['kind'], 'move')
+        self.assertEqual(battle_player.choose(self.point, self.rows, spell=True)['skill']['kind'], 'spell')
+        self.rows[3]['tile'] = [0, 1]
+        self.assertEqual(battle_player.choose(self.point, self.rows, spell=True)['skill']['kind'], 'attack')
+        self.rows[5]['dead'] = True
+        self.rows[3]['present'] = False
+        self.assertIsNone(battle_player.choose(self.point, self.rows)['skill'])
+        self.assertEqual(battle_player.choose(self.point, self.rows)['reason'], 'no_mobile_ai')
+
+    def test_exact_observed_options_and_new_origin_after_move(self):
+        plan = battle_player.choose(self.point, self.rows)
+        choices = [dict(mode=0, x=1, y=0), dict(mode=0, x=0, y=2), dict(mode=0, x=2, y=1)]
+        data = dict(origin=[0, 0])
+        self.assertEqual(battle_player.target(plan, data, choices, 57), choices[1])
+        self.point['last_player'] = dict(ability(), target=[0, 2], turn=7, actor=0)
+        plan = battle_player.choose(self.point, self.rows)
+        self.assertEqual(plan['skill']['kind'], 'attack')
+        options = [dict(mode=1, x=1, y=0), dict(mode=1, x=0, y=1)]
+        self.assertEqual(battle_player.target(plan, dict(origin=[0, 2]), options, 57), options[1])
+        with self.assertRaisesRegex(lab.Stop, 'no_safe_native_target'):
+            battle_player.target(plan, data, options[:1], 57)
+        with self.assertRaisesRegex(lab.Stop, 'invalid_policy'):
+            battle_player.run(None, True)
+
+    def test_quit_or_limit_never_enters_a_second_battle(self):
+        d = Mock(frozen=False, entry={'index': 3}, marks=['joint_battle_input'], policy=[],
+                 last_agreed=dict(event=dict(battle_id='a'*16)))
+        self.assertEqual(battle_player.run(d, 2, interrupted=lambda: True)['reason'], 'policy_interrupted')
+        d.sync_check.assert_not_called()
+        for limit in (0, 65, 3.0, False):
+            with self.assertRaisesRegex(lab.Stop, 'invalid_policy'):
+                battle_player.run(d, limit)
+
+
 class Previews(unittest.TestCase):
     skill = dict(kind='move', index=0)
 
@@ -349,6 +395,38 @@ class Previews(unittest.TestCase):
                 except ValueError:
                     continue
                 self.assertNotEqual(result['status'], 'PASS')
+
+    def test_bounded_policy_uses_existing_select_and_confirm_with_real_checkpoint_validation(self):
+        d = self.driver
+        d.entry = dict(index=1, type=5, count=4, fingerprint='d'*16)
+        d.marks.append('joint_battle_input')
+        self.readings = [bar(i, i > 6) for i in range(3, 11)]
+        for pair in self.readings[4:]:
+            pair['guest']['battle']['input']['legal_targets'] = dict(
+                skill=self.skill, mode=0, origin=[3, 4], values=[[0, 0], [5, 2]])
+        self.readings.extend(action_views(i, ability(), applied=True) for i in range(11, 14))
+        for pair in self.readings:
+            for state in pair.values():
+                state['entry'] = d.entry
+        source = d.endpoint.request.side_effect
+
+        def read(side, item):
+            if item['command'] != 'battle actors':
+                return source(side, item)
+            self.assertEqual((side, item['page']), ('guest', 0))
+            roster = [dict(slot=i, present=False) for i in range(24)]
+            for i, owner, label, tile in [(22, 'guest', 'player', [3, 4]), (5, 'ai', 'generic', [6, 2])]:
+                roster[i].update(present=True, readable=True, dead=False, owner=owner, controller=label, tile=tile, hp=5)
+            s = json.loads(json.dumps(d.last_agreed['readings'][-1][side]))
+            s['battle'].update(page=0, more=False)
+            return dict(ok=True, result='success', reason='observed', dispatched=False, state=s, actors=roster)
+
+        d.endpoint.request.side_effect = read
+        outcome = battle_player.run(d, 1, seed=11)
+        self.assertEqual((outcome['reason'], outcome['status']), ('action_limit', 'INCONCLUSIVE'))
+        self.assertEqual([e[1]['command'] for e in self.writes], ['battle select', 'battle confirm'])
+        self.assertEqual(d.policy[0]['goal'], dict(mode=0, x=5, y=2))
+        self.assertEqual(sync.target_audit(self.report.report)['reason'], 'ability_applied_both')
 
     def test_bad_target_never_reaches_station(self):
         point = self.select_target()

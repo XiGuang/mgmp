@@ -230,6 +230,17 @@ class StationRPC(unittest.TestCase):
         targets = [json.loads(line)['legal_targets'] for line in r.stdout.splitlines()]
         self.assertEqual(targets, [valid, tiles, dict(valid, values=[])]+[None]*(len(cases)-3))
 
+    def test_fixed_controller_labels_never_forward_native_class_text(self):
+        p, _ = self.server('solo')
+        call = self.station(p)
+        cases = [('0', 'inert'), ('1', 'generic'), ('2', 'pattern'), ('3', 'player'),
+                 ('4', 'unknown'), ('stale1', 'unknown')]
+        for i, (case, label) in enumerate(cases, 1):
+            self.drive(p, 'scene controller-'+case)
+            row = call(i, 'battle actors', page=0)['actors'][0]
+            self.assertEqual(row['controller'], label)
+            self.assertNotIn('Brain', json.dumps(row))
+
     def test_invalid_skill_claim_cannot_cross_the_station(self):
         slot = dict(kind='attack', index=0)
         item = dict(skill=dict(slot, name='private'), ready=True, reason='available', raw='private')

@@ -114,6 +114,16 @@ int match(const Boundary& b,const void* actor) noexcept {
         if (b.actors[i].key==actor && b.actors[i].generation==gen) return int(i);
     return -1; // a summon or unreadable actor cannot inherit a stale slot
 }
+const char* controller_name(const void* brain) noexcept {
+    char label[96]{};
+    rtti_class_name(brain,label,sizeof(label));
+    if (!std::strcmp(label,"glaiel::GenericBrain")) return "generic";
+    if (!std::strcmp(label,"glaiel::PatternBrain")) return "pattern";
+    if (!std::strcmp(label,"glaiel::NoBrain")) return "inert";
+    if (!std::strcmp(label,"glaiel::PlayerBrain")) return "player";
+    return "unknown";
+}
+
 Actor solo_actor(const void* key,uint64_t gen) noexcept {
     Actor a;
     a.key=key;
@@ -354,6 +364,7 @@ Json actor_json(const Actor& a,unsigned slot,bool membership) {
     Json r={{"slot",slot},{"owner",owner(a.owner)},{"present",membership?Json(a.present):Json(nullptr)},
             {"readable",membership && a.present && a.readable}};
     if (!membership || !a.present || !a.readable) return r;
+    r["controller"]=a.controller;
     r["hp"]=a.hp;
     r["max_hp"]=a.max_hp;
     r["shield"]=a.shield;
@@ -393,6 +404,17 @@ void battle_boundary(const void* tc,bool online) noexcept {
         sample.online=true;
         sample.boundary=b;
     } else if (!solo_boundary(sample,tc)) {sample={};return;}
+    // NextTurn only. Even scenery occupies AI slots. A controller type
+    // is evidence of behaviour, never proof of faction or hostility.
+    auto& boundary=sample.boundary;
+    if (boundary.membership) for (unsigned i=0;i<boundary.count;++i) {
+        auto& row=boundary.actors[i];
+        uint64_t gen=0;
+        const void* brain=nullptr;
+        row.controller="unknown";
+        if (row.present && row.readable && generation(row.key,gen) && gen==row.generation &&
+            read(row.key,kChar_Brain,brain) && brain) row.controller=controller_name(brain);
+    }
     sample.tick=GetTickCount64();
     sample.poll={};
     sample.pending={};

@@ -20,8 +20,9 @@ import time
 import zipfile
 
 if __package__:
-    from . import battle_return, battle_sync, duo, lab
+    from . import battle_player, battle_return, battle_sync, duo, lab
 else:
+    import battle_player
     import battle_return
     import battle_sync
     import duo
@@ -196,6 +197,7 @@ class Driver:
         self.kit = None
         self._battle = None
         self.spent = set()
+        self.policy = []
         self.preview_grant = None
         self.action_error = None
         self.last_agreed = self.first_combat_error = self.last_observation = None
@@ -1113,6 +1115,14 @@ def interactive(driver, station, on_goal, on_cycle=None):
                     check(set(item) == {'battle', 'point', 'skill'}, 'invalid_battle_request')
                     require_goal_version('battle', driver.kit or {})
                     result = driver.select_skill(item['point'], item['skill'])
+                elif item.get('battle') == 'auto':
+                    check(set(item) <= {'battle', 'limit', 'seed', 'spells'} and 'limit' in item,
+                          'invalid_battle_request')
+                    serial = (driver.kit or {}).get('serial')
+                    check(type(serial) is int and serial >= 10, 'target_kit_required')
+                    result = battle_player.run(driver, item['limit'], item.get('seed', 57),
+                                               item.get('spells', False),
+                                               interrupted=lambda: not lines.empty() or station.poll() is not None)
                 elif item.get('battle') == 'confirm':
                     check(set(item) == {'battle', 'point', 'target'}, 'invalid_battle_request')
                     serial = (driver.kit or {}).get('serial')
@@ -1192,7 +1202,7 @@ class Run:
         if self.args.continuous:
             filename = f'round-{self.generation:03d}.json'
             with (self.out / filename).open('x', encoding='ascii') as f:
-                json.dump(self.report, f, ensure_ascii=True, indent=2)
+                json.dump(self.report, f, ensure_ascii=True, separators=(',', ':'))
             self.completed.append(dict(file=filename, generation=self.generation,
                                        status=self.report['status'], reason=self.report['reason']))
             self.save()
@@ -1202,6 +1212,8 @@ class Run:
             self.report.update(checks=driver.marks, commands=driver.events, last_sample=driver.latest,
                                writes_frozen=driver.frozen, diagnostics=driver.evidence,
                                joint_map=driver.map_summary, requested_entry=driver.entry)
+            if driver.policy:
+                self.report['battle_policy'] = driver.policy
             if driver.battle_checks:
                 points = {(e['battle_id'], e['turn']) for e in driver.battle_checks if e['status'] == 'PASS'}
                 self.report.update(battle_checks=driver.battle_checks, last_agreed=driver.last_agreed,
@@ -1260,7 +1272,9 @@ class Run:
         if self.report.get('continuous'):
             current.update(rounds=self.completed, session_status=self.aggregate())
         temp = self.out / 'summary.tmp'
-        temp.write_text(json.dumps(current, ensure_ascii=True, indent=2), encoding='ascii')
+        # A full battle retains both sides of every preview and receipt.
+        # Avoid repeatedly serializing megabytes of indentation each poll.
+        temp.write_text(json.dumps(current, ensure_ascii=True, separators=(',', ':')), encoding='ascii')
         temp.replace(self.out / 'summary.json')
 
     def launch(self):

@@ -16,6 +16,7 @@ struct Actor {
     int hp=0,max_hp=0,shield=0,divine=0,x=0,y=0,dx=0,dy=0;
     unsigned passive_count=0;
     uint64_t passive_hash=0;
+    const char* controller="unknown"; // fixed label only, never an RTTI string
 };
 struct Boundary {
     uint64_t id=0,rng=0,state=0;

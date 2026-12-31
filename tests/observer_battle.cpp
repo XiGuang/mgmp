@@ -21,6 +21,7 @@ void scene(const char*,bool,bool);
 void adventure_layers(const char*,const std::string&);
 void map_tag(void*,bool);
 void skill_tag(void*,bool);
+void brain_tag(void*,unsigned);
 extern void (*prep_click_in_fixture)(void*,bool);
 namespace {
 template<size_t N>
@@ -445,6 +446,11 @@ bool battle_scene(const std::string& name) {
             b.actors[1].owner=Control::Host;
         }
         battle_boundary(f.tc.data,f.link.active);
+    } else if (name.rfind("controller-",0)==0) {
+        battle_scene("network");
+        brain_tag(f.brain.data,unsigned(name.back()-'0'));
+        if (name=="controller-stale1") ++f.actor.gen;
+        battle_boundary(f.tc.data,true);
     } else if (name=="solo-end" || name=="solo-wrong") {
         battle_scene("battle");
         f.configure_bar("end-active");

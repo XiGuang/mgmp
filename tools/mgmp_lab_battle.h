@@ -90,6 +90,7 @@ inline Json rows(const Json& data,bool& complete) {
                   {"present",a.contains("present") && a.at("present").is_boolean()?a.at("present"):Json(nullptr)}};
         if (flag(a,"present") && !flag(a,"readable")) complete=false;
         if (flag(a,"present") && flag(a,"readable")) {
+            row["controller"]=label(a,"controller",{"generic","pattern","inert","player"});
             for (auto key:{"hp","max_hp","shield","divine_shield"}) {
                 row[key]=a.contains(key)?scalar(a.at(key)):Json(nullptr);
                 if (row[key].is_null()) complete=false;

@@ -54,6 +54,12 @@ void place(void* target,void* actor) {
     }
 }
 } // namespace
+void brain_tag(void* brain,unsigned kind) {
+    static Tag tag;
+    tag.attach(brain,kind==0?".?AVNoBrain@glaiel@@":kind==1?".?AVGenericBrain@glaiel@@":
+                     kind==2?".?AVPatternBrain@glaiel@@":kind==3?".?AVPlayerBrain@glaiel@@":
+                     ".?AVPrivateBrain@glaiel@@");
+}
 void skill_tag(void* handler,bool valid) {
     static Tag yes,no;
     (valid?yes:no).attach(handler,valid?
