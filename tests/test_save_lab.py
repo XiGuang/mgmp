@@ -324,7 +324,13 @@ class Saves(unittest.TestCase):
         name = self.package(self.original, dict(pair=[2, 1], food=0, pack=[2]))
         run = self.setup_run(name)
         meta, (source, expected) = saves.read_package(name)
-        slot = run.prepare_copy('solo', run.root/'solo')
+        with patch.object(saves, 'project', wraps=saves.project) as project:
+            slot = run.prepare_copy('solo', run.root/'solo')
+        # Reuse the validated delta for the report. Do not inspect the
+        # same baseline again just to find out which resource changed.
+        self.assertEqual([len(c.args) for c in project.call_args_list], [1, 2])
+        self.assertEqual(run.report['changes'], dict(gold=False, food=True, pack=1, unpack=0,
+                                                     swap_worn=0, unequip=0))
         self.assertEqual(slot.read_bytes(), expected)
         self.assertEqual(saves.read_preflight_copy(run.root.name, 'solo'), (expected, True))
         self.assertEqual(saves.read_preflight_copy(run.root.name, 'baseline'), (source, True))
@@ -337,6 +343,20 @@ class Saves(unittest.TestCase):
         slot.write_bytes(source)
         with self.assertRaisesRegex(lab.Stop, 'candidate_changed'):
             run.verify_deployment()
+        self.assertEqual(self.file.read_bytes(), self.original)
+
+    def test_changed_copy_blocks_load_before_dispatch_and_marks_failure(self):
+        run = self.setup_run(self.package(self.original, dict(pair=[1, 2], gold=0)))
+        slot = run.prepare_copy('solo', run.root/'solo')
+        self.assertTrue(run.report['changes']['gold'])
+        self.assertFalse(run.report['changes']['food'])
+        slot.write_bytes(self.original)
+        with patch.object(lab.Lab, 'probe', side_effect=lambda: run.act('game load-lab')), \
+                patch.object(lab, 'control') as send, self.assertRaisesRegex(lab.Stop, 'candidate_changed'):
+            run.probe()
+        send.assert_not_called()
+        self.assertEqual(run.report['native_load'], 'FAIL')
+        self.assertEqual(run.report['native_box'], 'NOT_RUN')
         self.assertEqual(self.file.read_bytes(), self.original)
 
     def test_unrelated_or_modified_input_stops_before_candidate_creation(self):
@@ -601,20 +621,23 @@ class Saves(unittest.TestCase):
 
     def test_template_departure_requires_both_identities_jobs_and_carried_item(self):
         before, checkpoint = self.original, image('adventure')
-        plan = dict(pair=[1, 2])
-        jobs = ['Colorless', 'Fighter']
+        jobs = {1: 'Colorless', 2: 'Fighter'}
         # The native checkpoint orders the cats differently. Bind each
         # assignment to a persistent identity instead of a roster position.
-        proof = live.verify_departure(before, checkpoint, plan, jobs)
+        with patch.object(saves, 'project', wraps=saves.project) as project:
+            proof = templates.launch(before, checkpoint, expected_jobs=jobs)
+        project.assert_called_once_with(before, checkpoint)
         self.assertEqual(proof, dict(verified_cats=2, verified_jobs=2, carried=1, bag=1))
-        for data, selected, picked, reason in [
-                (checkpoint, dict(pair=[1, 3]), jobs, 'departure_pair_changed'),
-                (checkpoint, plan, jobs[::-1], 'departure_jobs_changed'),
-                (before, plan, jobs, 'missing_private_checkpoint'),
-                (image('guest-start'), plan, jobs, 'unknown_departing_cat'),
-                (image('extra-item'), plan, jobs, 'loadout_rejected')]:
-            with self.subTest(reason=reason), self.assertRaisesRegex(lab.Stop, reason):
-                live.verify_departure(before, data, selected, picked)
+        for data, expected, reason, status in [
+                (checkpoint, {1: jobs[1], 3: jobs[2]}, 'departure_pair_changed', 'FAIL'),
+                (checkpoint, {}, 'departure_pair_changed', 'FAIL'),
+                (checkpoint, {1: jobs[2], 2: jobs[1]}, 'departure_jobs_changed', 'FAIL'),
+                (before, jobs, 'missing_private_checkpoint', 'INCONCLUSIVE'),
+                (image('guest-start'), jobs, 'unknown_departing_cat', 'FAIL'),
+                (image('extra-item'), jobs, 'loadout_rejected', 'FAIL')]:
+            with self.subTest(reason=reason), self.assertRaisesRegex(lab.Stop, reason) as raised:
+                templates.launch(before, data, expected_jobs=expected)
+            self.assertEqual(raised.exception.status, status)
 
         def bag(data, items):
             return altered(data, "UPDATE files SET data=? WHERE key='inventory_backpack'", (items,))
@@ -625,13 +648,13 @@ class Saves(unittest.TestCase):
         # Sort position changes are native. A second planned copy still
         # requires a second item in the checkpoint.
         resorted = bag(checkpoint, payload[:-6]+b'ABCD'+payload[-2:])
-        self.assertEqual(live.verify_departure(before, resorted, plan, jobs), proof)
+        self.assertEqual(templates.launch(before, resorted, expected_jobs=jobs), proof)
         missing = bag(checkpoint, bytes(4))
         duplicate = bag(before, bytes([2, 0, 0, 0])+2*payload[4:])
         self.assertEqual(templates.launch(before, missing)['bag'], 0)
         for home, saved in [(before, missing), (duplicate, checkpoint)]:
             with self.assertRaisesRegex(lab.Stop, 'planned_item_missing') as raised:
-                live.verify_departure(home, saved, plan, jobs)
+                templates.launch(home, saved, expected_jobs=jobs)
             self.assertEqual(raised.exception.status, 'FAIL')
 
     def test_template_launch_refuses_assigned_job_before_deploying(self):
@@ -665,13 +688,28 @@ class Saves(unittest.TestCase):
         self.assertNotIn('departure', run.report['uncovered'])
         self.assertIn('battle', run.report['uncovered'])
 
+    def test_repeated_selection_cannot_collapse_into_valid_job_mapping(self):
+        run = live.TemplateRun('unused', to_map=True)
+        run.original = run.candidate = self.original
+        run.arrived = True
+        run.plan = dict(pair=[1, 2, 1])
+        run.report['selected_jobs'] = ['Colorless', 'Fighter', 'Colorless']
+        with patch.object(lab.Lab, 'cleanup'), patch.object(saves, 'read_preflight_copy',
+                side_effect=[(run.original, True), (image('adventure'), False)]):
+            with self.assertRaisesRegex(lab.Stop, 'departure_pair_changed'):
+                run.cleanup()
+        self.assertEqual(run.report['native_launch'], 'FAIL')
+        self.assertNotIn('departure', run.report)
+
     def test_two_historical_starts_require_independent_identity_and_original_inventory(self):
         host = self.package(self.original)
         guest = self.package(image('guest'))
         a, b = image('adventure'), image('guest-start')
-        self.assertEqual(templates.launch(self.original, a)['pair'], [2, 1])
-        with self.assertRaisesRegex(lab.Stop, 'unknown_departing_cat'):
+        self.assertEqual(templates.launch(self.original, a),
+                         dict(scope='offline_private_launch', pair=[2, 1], verified_cats=2, bag=1))
+        with self.assertRaisesRegex(lab.Stop, 'unknown_departing_cat') as raised:
             templates.launch(self.original, b)
+        self.assertEqual(raised.exception.status, 'BLOCKED')
         r = templates.pair(host, guest, starts=[a, b])
         self.assertEqual(r['scope'], 'offline_joint_launch')
         self.assertEqual(r['shared_bag'], 2)

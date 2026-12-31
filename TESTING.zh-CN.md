@@ -58,6 +58,14 @@ $config.debug | Add-Member -NotePropertyName live_inspect -NotePropertyValue $tr
 ctest --test-dir build -C Release -R '^(test_mgmp_ctl_demo|test_mgmp_ctl|test_ctl_live|test_live_check)$' --no-tests=error --output-on-failure
 ```
 
+## 测试工具维护约定
+
+每轮只沿一条实际调用链改动。先记录基线，再用相同构建和用例复测。新增测试能力时，在现有 [进度记录](docs/testing/PROGRESS.md) 中说明谁会使用、要解决的故障或证据缺口、何时可以退出、长期保留有什么价值。只被自身测试引用不代表存在实际使用者，也不能单凭这一点删除。
+
+目标完成时复查为它增加的临时命令、诊断字段和兼容分支。用 Git 历史、实际调用、既有报告和已分发的工作站核实替代路径。能用保留的入口复现原故障时，迁移断言并删除冗余实现。仍有独立诊断价值或外部依赖时，写明删除会损失的能力和重新审查条件。不得弱化断言、跳过有效回归或放宽通过条件。
+
+每轮收尾列出新增和淘汰的功能及接口、保留理由、复查触发条件、精简前后结果与未覆盖风险。按本轮基线用 `git diff --numstat` 分列生产、测试、工具代码的新增和删除行数，文档另计。实机、归档离线重放和模拟的证据分别报告。
+
 ## 用 Git 回传结果
 
 测试设备在这个分支上继续开发。已有工作区先检查 `git status`，干净时用 `git pull --ff-only` 同步。每轮提交包含相关代码、回归用例和必要的脱敏结论。纯测试结果可写到 `docs/testing/`，记录基线提交、版本、执行命令、预期、实测和未覆盖项。分开标注模拟与实机证据。

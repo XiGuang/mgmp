@@ -65,28 +65,6 @@ def verify_home(candidate, current, pair, snapshot):
     return {selected[n][0]: selected[n][1] for n in pair}
 
 
-def verify_departure(candidate, checkpoint, plan, jobs):
-    before, after = saves.project(candidate, checkpoint)
-    check(after['phase'] == 'adventure', 'missing_private_checkpoint', 'INCONCLUSIVE')
-    check(len(after['cats']) == 2, 'departure_party_size', 'FAIL')
-    try:
-        evidence = templates.launch(candidate, checkpoint, carry=True)
-    except lab.Stop as exc:
-        if str(exc) in ('planned_item_missing', 'loadout_rejected', 'unknown_departing_cat',
-                        'private_launch_rejected', 'selection_changed'):
-            raise lab.Stop(str(exc), 'FAIL') from exc
-        raise
-    check(evidence.get('verified_cats') == 2 and sorted(evidence['pair']) == sorted(plan['pair']),
-          'departure_pair_changed', 'FAIL')
-    actual = {c['ref']: c['job'] for c in after['cats']}
-    refs = {c['cat']: c['ref'] for c in before['cats']}
-    expected = {refs[n]: job for n, job in zip(plan['pair'], jobs, strict=True)}
-    check(len(expected) == 2 and actual == expected, 'departure_jobs_changed', 'FAIL')
-    check(type(evidence.get('carried')) is int and evidence['carried'] == len(before['inventory']['backpack'])
-          and evidence['bag'] == len(after['inventory']['backpack']), 'departure_bag_unconfirmed', 'INCONCLUSIVE')
-    return dict(verified_cats=2, verified_jobs=2, carried=evidence['carried'], bag=evidence['bag'])
-
-
 class TemplateRun(lab.Lab):
     # Deliberately outside save_lab.SOURCE. A derived copy must never be
     # mistaken for an unmodified campaign or a new root for another recipe.
@@ -95,7 +73,6 @@ class TemplateRun(lab.Lab):
     def __init__(self, handle, *, prepare_only=False, load_only=False, to_map=False):
         check(sum((prepare_only, load_only, to_map)) <= 1, 'choose_one_mode')
         super().__init__('launch' if to_map else 'box', lab.ROOT / 'build_control')
-        self.to_map = to_map
         self.arrived = False
         self.handle = handle
         self.prepare_only = prepare_only
@@ -122,17 +99,16 @@ class TemplateRun(lab.Lab):
 
         # Never deploy an imported file. Recompute all modifications on
         # this run's local preflight image, including conservation checks.
-        candidate, self.plan, _ = templates.derive(self.original, meta['plan'])
+        candidate, self.plan, changes = templates.derive(self.original, meta['plan'])
         check(candidate == stored and self.plan == meta['plan'], 'template_replay_mismatch', 'FAIL')
-        if self.to_map:
+        if self.scenario == 'launch':
             home, = saves.project(candidate)
             check(all(home['cats'][i-1]['job'] == 'Colorless' for i in self.plan['pair']),
                   'need_two_colorless_residents')
         self.candidate = candidate
         self.mark('verified_local_derivation')
-        initial, = saves.project(self.original)
         self.report['changes'] = dict(
-            gold=initial['gold'] != self.plan['gold'], food=initial['food'] != self.plan['food'],
+            gold='gold' in changes['home'], food='food' in changes['home'],
             **{k: len(self.plan[k]) for k in templates.FIELDS if k != 'pair'})
 
         # This new directory starts with its own origin. Never rewrite any
@@ -158,6 +134,7 @@ class TemplateRun(lab.Lab):
 
     def check_control(self, role, command):
         if command == 'game load-lab':
+            self.report['native_load'] = 'INCONCLUSIVE'
             self.verify_deployment()
         return super().check_control(role, command)
 
@@ -172,11 +149,6 @@ class TemplateRun(lab.Lab):
                 # A normal save can commit between observation and disk read.
                 # Only repeat the read. Never reissue a game operation.
                 view = self.read('solo')
-
-    def act(self, command, *args, **kwargs):
-        if command == 'game load-lab':
-            self.report['native_load'] = 'INCONCLUSIVE'
-        return super().act(command, *args, **kwargs)
 
     def box(self, home):
         home, chosen = self.selection(home)
@@ -217,7 +189,9 @@ class TemplateRun(lab.Lab):
             check(saves.read_preflight_copy(self.root.name, 'baseline') == (self.original, True),
                   'baseline_changed', 'FAIL')
             checkpoint, _ = saves.read_preflight_copy(self.root.name, 'solo')
-            result = verify_departure(self.candidate, checkpoint, self.plan, self.report['selected_jobs'])
+            check(len(self.plan['pair']) == 2, 'departure_pair_changed', 'FAIL')
+            jobs = dict(zip(self.plan['pair'], self.report['selected_jobs'], strict=True))
+            result = templates.launch(self.candidate, checkpoint, expected_jobs=jobs)
         except lab.Stop as exc:
             self.report['native_launch'] = exc.status
             raise

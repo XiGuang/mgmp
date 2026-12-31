@@ -201,21 +201,40 @@ def exchange(mode, request, *images):
     return json.loads(saves.probe(mode, packet))
 
 
-def launch(home, checkpoint, *, carry=False):
+def launch(home, checkpoint, *, expected_jobs=None):
+    """Historical starts have no planned loadout. Template runs supply jobs by home ordinal."""
     before, after = saves.project(home, checkpoint)
-    check(before['phase'] == 'home' and after['phase'] == 'adventure' and len(after['cats']) == 2,
-          'private_start_required')
+    planned = expected_jobs is not None
+    if planned:
+        check(after['phase'] == 'adventure', 'missing_private_checkpoint', 'INCONCLUSIVE')
+        check(len(after['cats']) == 2, 'departure_party_size', 'FAIL')
+    else:
+        check(after['phase'] == 'adventure' and len(after['cats']) == 2, 'private_start_required')
+    check(before['phase'] == 'home', 'private_start_required')
+    # ref is shared only within this comparison. Map the saved party back
+    # to home ordinals once, even if native departure reordered the cats.
     handles = {c['ref']: c['cat'] for c in before['cats']}
-    check(all(c['ref'] in handles for c in after['cats']), 'unknown_departing_cat')
+    check(all(c['ref'] in handles for c in after['cats']), 'unknown_departing_cat', 'FAIL' if planned else 'BLOCKED')
     pair = [handles[c['ref']] for c in after['cats']]
-    request = dict(host=pair)
-    extra = []
-    if carry:
-        with saves.database(home) as db:
-            extra.append(saves.data_file(db, 'inventory_backpack') or bytes(4))
-        request['carry'] = True
-    evidence = exchange('--launch', request, home, checkpoint, *extra)
-    return dict(scope='offline_private_launch', pair=pair, **evidence)
+    if not planned:
+        evidence = exchange('--launch', dict(host=pair), home, checkpoint)
+        return dict(scope='offline_private_launch', pair=pair, **evidence)
+
+    with saves.database(home) as db:
+        bag = saves.data_file(db, 'inventory_backpack') or bytes(4)
+    try:
+        evidence = exchange('--launch', dict(host=pair, carry=True), home, checkpoint, bag)
+    except lab.Stop as exc:
+        if str(exc) in ('planned_item_missing', 'loadout_rejected', 'private_launch_rejected', 'selection_changed'):
+            raise lab.Stop(str(exc), 'FAIL') from exc
+        raise
+    check(evidence.get('verified_cats') == 2 and sorted(pair) == sorted(expected_jobs),
+          'departure_pair_changed', 'FAIL')
+    actual = {n: c['job'] for n, c in zip(pair, after['cats'], strict=True)}
+    check(len(actual) == 2 and actual == expected_jobs, 'departure_jobs_changed', 'FAIL')
+    check(type(evidence.get('carried')) is int and evidence['carried'] == len(before['inventory']['backpack'])
+          and evidence['bag'] == len(after['inventory']['backpack']), 'departure_bag_unconfirmed', 'INCONCLUSIVE')
+    return dict(verified_cats=2, verified_jobs=2, carried=evidence['carried'], bag=evidence['bag'])
 
 
 DIFFERENCES = ('progress', 'routes', 'classes', 'bosses', 'journal', 'tasks', 'flags',
