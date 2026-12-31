@@ -2,6 +2,7 @@ name: Quality
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main, test/p57-live-inspect, chore/quality-gates]
   workflow_dispatch:
@@ -34,3 +35,36 @@ jobs:
       - name: Build paired diagnostics and run offline fixtures
         if: github.event_name != 'push'
         run: python -B -u tools/quality.py --lab
+
+  merge-p57:
+    name: Merge checked P57 pull request
+    needs: release
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.base_ref == 'test/p57-live-inspect' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      # Keep write access separate from checkout, builds and tests.
+      - name: Recheck the live PR and merge only the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          path="repos/$GITHUB_REPOSITORY/pulls/$PR"
+          pr=$(gh api "$path")
+          if ! jq -e '.state == "open" and .draft == false and
+            .base.ref == "test/p57-live-inspect" and
+            .head.repo.full_name == env.GITHUB_REPOSITORY and
+            .head.sha == env.HEAD_SHA' <<<"$pr" >/dev/null; then
+            echo "PR changed or is no longer eligible. Skipping merge."
+            exit 0
+          fi
+          gh api -X PUT "$path/merge" -f sha="$HEAD_SHA" -f merge_method=merge | jq -e '.merged == true'
