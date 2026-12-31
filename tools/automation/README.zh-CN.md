@@ -13,7 +13,9 @@ python -B tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --interactive
 
 **自动跳过开场**　下文的模组测试默认自动跳过。需要完整播放时追加 `--no-skip-intro`。两个原生窗口模式无法确认开场场景，保留原有行为。
 
-脚本只在对应的隔离测试档临时添加 F7 跳过绑定。若已有 F7 绑定或三个跳过绑定，会等待正常播放。脚本按两端各自的进程号找到游戏窗口，在可操作的开场 `Cutscene` 上长按一次，场景切换或达到四秒时松开。不移动鼠标或切换前台。报告的 `intro.host`、`intro.guest` 记录按键状态、长按时长和从启动加载器到菜单的毫秒数。
+脚本只在对应的隔离测试档临时添加 F7 跳过绑定。若已有 F7 绑定或三个跳过绑定，会等待正常播放。脚本按进程号找到测试窗口，等窗口在前台且开场 `Cutscene` 可操作时才长按。场景切换、失去前台或达到四秒时松开。仅因失焦中断时，可在原窗口恢复前台后重试一次。始终在后台时让动画自然播放，不移动鼠标或抢占其他应用的前台。
+
+`intro.host`、`intro.guest` 和退出重播时的 `exit_intro` 分端记录长按次数、时长及首次到达菜单的耗时。`hold=released` 只证明松键。`skip=short_transition` 表示按下后四秒内观察到可操作菜单。`background`、`lost_focus`、`hold_expired`、`late_menu` 等均未确认快速跳过。
 
 游戏关闭后恢复两端原始设置并记录 `intro_settings_restored`。如果脚本被外部终止，原始文件保存在本轮各角色目录的 `settings-before.txt`。脚本能自动运行双开、握手、选档进家和退出流程。可按进程用 `mgmp_ctl --live --json --pid <PID> snapshot` 读取状态，旧版测试构建没有启用通用 `--control` 命令。
 
