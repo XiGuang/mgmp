@@ -66,6 +66,13 @@ class StrictTrace(unittest.TestCase):
         self.assertEqual(r["sides"]["host"]["coverage"], {"attack": 3})
         self.assertEqual(r["sides"]["guest"]["coverage"], {"endturn": 3})
         self.assertEqual(compare(self.h, self.g)['sides']['guest']['hashes'], 3)
+        expected = [(0, 'host', 0, 'attack', 0, [2, 2]), (1, 'guest', 1, 'endturn', 0, None)]
+        key = '000000000000000a'
+        self.assertEqual(compare(self.h, self.g, expected_encounter=(key, expected))['status'], 'PASS')
+        self.assert_issue(compare(self.h, self.g, expected_encounter=('d'*16, expected)),
+                          'unbound_battle', 'INCONCLUSIVE')
+        self.assert_issue(compare(self.h, self.g, expected_encounter=(key, expected[::-1])),
+                          'unbound_inputs', 'INCONCLUSIVE')
         self.assert_issue(compare(self.h, self.g, 3), "insufficient_completed_battles", "INCONCLUSIVE")
 
     def test_differing_components_and_preceding_action(self):

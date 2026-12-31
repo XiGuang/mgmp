@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from automation import battle_player, battle_return, battle_sync as sync, paired, lab, policy_replay
+from automation import battle_player, battle_return, battle_sync as sync, encounter_report, paired, lab, policy_replay
 
 
 def samples(frame=1):
@@ -1218,6 +1218,148 @@ class ReturnChecks(unittest.TestCase):
                  allies=[], opponents=[dict(slot=6, hp=5, tile=[5, 2])], synchronized=True,
                  result='common_map_return', receipt=report['commands'][3]['receipt'], levelups=upgrades is not None)]
         return json.loads(json.dumps(report))
+
+    def final_packet(self):
+        row = self.policy_packet()
+        row.update(scenario='encounter', started='2026-12-01T02:00:00+00:00', ended='2026-12-01T02:01:00+00:00',
+                   mod=lab.BUILD, game_build=lab.STEAM_BUILD, commit='e'*40, station_serial=11, generation=1,
+                   binding=dict(generation=1, serial=11, kit_commit=row['kit_commit'], previous_clean=False),
+                   continuous=True, writes_frozen=True, local_clean_exit=True, gameplay_frozen_before_close=False,
+                   local_campaign_bytes_unchanged=True, requested_serial=0, reason=None)
+        row['last_return_evidence']['binding'].update(generation=1, started=row['started'])
+        for step in row['battle_policy']:
+            step.update(levelups=True, ranking=dict(boundary=[3, 1], basis='boundary', tile=[3, 1]))
+        row.update(paired.pair_summary.command_totals(row['commands']))
+        row['policy_audit'] = policy_replay.audit(row)
+        return row
+
+    def write_session(self, *rows):
+        run = self.out
+        run.completed = []
+        for i, row in enumerate(rows, 1):
+            name = f'round-{i:03d}.json'
+            (run.out/name).write_text(json.dumps(row), encoding='ascii')
+            run.completed.append(dict(file=name, generation=i, status=row['status'], reason=row['reason']))
+        run.report = rows[-1]
+        (run.out/'summary.json').write_text(run.snapshot(), encoding='ascii')
+        return encounter_report.review(run.out)
+
+    def test_closed_report_is_recomputed_and_allowlisted(self):
+        row = self.final_packet()
+        row['private'] = 'PRIVATE_PATH'
+        row['battle_policy'][1]['secret'] = 'PRIVATE_NAME'
+        original = json.dumps(row)
+        report = self.write_session(row)
+        self.assertEqual(report['status'], 'PASS', report)
+        self.assertEqual((report['mode'], report['verified_actions'], report['compared_turns']), ('fixture', 2, 8))
+        self.assertEqual(report['battle_actions'], dict(host=1, guest=1))
+        self.assertEqual(report['replay']['route_round'], row['last_return_evidence']['choice']['round'])
+        self.assertEqual(report['two_raw_logs'], 'NOT_RUN')
+        cmd = [sys.executable, '-B', encounter_report.__file__, self.out.out]
+        result = subprocess.run(cmd, text=True, capture_output=True)
+        self.assertEqual((result.returncode, result.stderr, json.loads(result.stdout)), (0, '', report))
+        for secret in ('PRIVATE', str(self.out.out), 'battle_id', 'fingerprint', 'receipt', '1'*16):
+            self.assertNotIn(secret, result.stdout)
+        self.assertEqual(json.dumps(row), original)
+        row['battle_policy'][1]['goal']['x'] += 1
+        broken = self.write_session(row)
+        self.assertNotEqual(broken['status'], 'PASS')
+        self.assertEqual(broken['replay']['first_unverified_step'], 1)
+        self.assertNotEqual(broken['replay']['canonical_sha256'], report['replay']['canonical_sha256'])
+
+    def test_final_report_rejects_unsealed_forged_and_misbound_evidence(self):
+        row = self.final_packet()
+        for key, value in (('writes_frozen', False), ('gameplay_frozen_before_close', True),
+                           ('local_campaign_bytes_unchanged', False), ('local_clean_exit', None),
+                           ('ended', 'PRIVATE'), ('requested_serial', 11), ('requested_serial', False),
+                           ('continuous', False), ('player_actions', 42), ('completed_battles', True),
+                           ('policy_audit', {'status': 'PASS'}),
+                           ('evidence_error', {}), ('reason', 'PRIVATE'), ('scenario', 'menu'),
+                           ('binding', dict(row['binding'], generation=True)), ('mode', 'PRIVATE')):
+            with self.subTest(key=key):
+                result = self.write_session(dict(row, **{key: value}))
+                self.assertNotEqual(result['status'], 'PASS', result)
+                self.assertNotIn('PRIVATE', json.dumps(result))
+        row['commands'].pop(1)
+        self.assertNotEqual(self.write_session(row)['status'], 'PASS')
+
+    def test_final_report_needs_the_matching_index_and_every_archive(self):
+        row = self.final_packet()
+        self.write_session(row)
+        root = self.out.out
+        for filename, value in [('summary.json', '{}'), ('round-001.json', '{"status":"PASS","status":"PASS"}'),
+                                ('round-001.json', json.dumps(dict(row, commit='a'*40)))]:
+            path = root/filename
+            content = path.read_bytes()
+            path.write_text(value, encoding='ascii')
+            self.assertNotEqual(encounter_report.review(root)['status'], 'PASS')
+            path.write_bytes(content)
+        (root/'round-001.json').unlink()
+        self.assertNotEqual(encounter_report.review(root)['status'], 'PASS')
+
+    def test_final_report_binds_optional_logs_to_actual_inputs(self):
+        self.write_session(self.final_packet())
+        root = self.out.out
+        logs = [root/'host.log', root/'guest.log']
+        self.assertEqual(encounter_report.review(root, logs)['status'], 'BLOCKED')
+        for host, path in zip((True, False), logs):
+            lines = ['version: P57-R1']
+
+            def emit(msg, tag='LOCKSTEP'):
+                lines.append(f'{len(lines)} 0000 {tag} {msg}')
+
+            emit('armed (host)' if host else 'armed (client)')
+            emit('battle roster: 24 cats, 2 human, 1 local (auto split)')
+            for actor in range(24):
+                role = 'ai' if actor not in (2, 22) else 'LOCAL' if host == (actor == 2) else 'peer'
+                emit(f'cat {actor} {role} hp=9/10 tile=(1,2) brain=PRIVATE')
+            emit('control split agreed across 2 player(s)')
+            emit('join barrier OPEN')
+            for turn in range(8):
+                emit(f'turn {turn} hash rng=abc state=cde queue=0 chars=24/24 battle=1111111111111111 membership_read=1')
+                emit(f'turn {turn} AGREES with peer {int(host)} (rng+queue+state)')
+                if turn == 3:
+                    emit(('->' if host else '<-') + ' cat 2 endturn slot=0:0 target=(0,0) gon=-')
+                    emit('type=3(endturn) abil=none target=(0,0) dir=(0,0) actor=cat rng=abc', 'APPLY')
+                if turn == 5:
+                    emit(('<-' if host else '->') + ' cat 22 ability slot=4:2 target=(5,2) gon=PRIVATE')
+                    emit('type=2(ability) abil=spell target=(5,2) dir=(1,0) actor=cat rng=123', 'APPLY')
+            emit('checkpoint confirmed gen=2 id=888 target=0', 'RESUME')
+            emit('done: 1 sent, 2 applied, 0 still pending, 0 desync(s)')
+            path.write_text('\n'.join(lines), encoding='ascii')
+        report = encounter_report.review(root, logs)
+        self.assertEqual((report['status'], report['two_raw_logs']), ('PASS', 'PASS'), report)
+        self.assertNotIn('PRIVATE', json.dumps(report))
+        for path in logs:
+            path.write_text(path.read_text().replace('(5,2)', '(4,2)'), encoding='ascii')
+        mismatched = encounter_report.review(root, logs)
+        self.assertEqual((mismatched['status'], mismatched['reason']), ('INCONCLUSIVE', 'unbound_inputs'))
+        logs[0].write_text(logs[0].read_text().replace('(4,2)', '(5,2)'), encoding='ascii')
+        logs[1].write_text('\n'.join(lines[:-1]), encoding='ascii')
+        self.assertEqual(encounter_report.review(root, logs)['status'], 'INCONCLUSIVE')
+
+    def test_previous_failure_cannot_be_hidden_by_the_last_round(self):
+        first = self.final_packet()
+        last = json.loads(json.dumps(first))
+        first['requested_serial'] = 11
+        last.update(generation=2, started=first['ended'], ended='2026-12-01T02:02:00+00:00')
+        last['binding'].update(generation=2, previous_clean=True)
+        last['last_return_evidence']['binding'].update(generation=2, started=last['started'])
+        self.assertEqual(self.write_session(first, last)['status'], 'PASS')
+        other = dict(last, kit_commit='a'*40, binding=dict(last['binding'], kit_commit='a'*40))
+        self.assertEqual(self.write_session(first, other)['reason'], 'invalid_station_binding')
+        first['battle_policy'][1]['goal']['x'] += 1
+        result = self.write_session(first, last)
+        self.assertEqual((result['status'], result['replay']['first_unverified_step']), ('FAIL', 1))
+        first.update(status='FAIL', reason='PRIVATE', first_divergence=dict(event=dict(turn=7)))
+        first['battle_policy'][1]['synchronized'] = False
+        del first['requested_serial']
+        result = self.write_session(first, last)
+        self.assertEqual((result['status'], result['replay']['generation']), ('FAIL', 1))
+        self.assertEqual(result['commit'], first['commit'])
+        self.assertEqual(result['replay']['reported_divergence_turn'], 7)
+        self.assertEqual(result['replay']['reported_unconfirmed_step'], 1)
+        self.assertNotIn('PRIVATE', json.dumps(result))
 
     def test_encounter_schedule_is_rechecked_only_for_the_one_shot_goal(self):
         report = dict(self.policy_packet(), scenario='encounter')

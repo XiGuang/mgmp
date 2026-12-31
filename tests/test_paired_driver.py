@@ -227,6 +227,19 @@ class Encounter(unittest.TestCase):
             launch.return_value.execute.assert_called_once_with()
 
 
+class PairSummary(unittest.TestCase):
+    def test_same_id_on_other_side_and_unconfirmed_dispatch(self):
+        click = dict(side='host', id=1, command='class select', dispatched=True, result='timeout',
+                     confirmation_dispatched=True)
+        rows = [click, dict(click), dict(click, side='guest', result='success')]
+        commands, error = paired.pair_summary.unique_requests(rows)
+        self.assertIsNone(error)
+        totals = paired.pair_summary.command_totals(commands)
+        self.assertEqual(totals['confirmed_commands'], dict(host=0, guest=1))
+        self.assertEqual((totals['player_actions'], totals['dispatched_actions']), (2, 4))
+        self.assertEqual(paired.pair_summary.session_status(['INCONCLUSIVE', 'BLOCKED', 'PASS']), 'BLOCKED')
+
+
 class ReportPublication(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()

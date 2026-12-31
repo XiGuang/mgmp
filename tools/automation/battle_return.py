@@ -1,11 +1,12 @@
 """Validate one map return against the paired station's trace and the last observed player input."""
-import json
 
 if __package__:
     from . import battle_sync as sync, lab
+    from .pair_summary import same, unique_requests
 else:
     import battle_sync as sync
     import lab
+    from pair_summary import same, unique_requests
 
 
 def measured(ok, reason):
@@ -202,9 +203,10 @@ def confirm(packet, steps=()):
     return result
 
 
-def same(left, right):
-    """JSON exact equality, including scalar types (True is not 1)."""
-    return json.dumps(left, sort_keys=True, allow_nan=False) == json.dumps(right, sort_keys=True, allow_nan=False)
+def valid_route(choice):
+    return (type(choice) is dict and choice.get('act') in ('alley', 'desert', 'lab')
+            and choice.get('preference') in ('normal', 'hard', 'crazy', 'impossible')
+            and sync.number(choice.get('round')))
 
 
 def replay_maps(packet, checkpoint, direct):
@@ -212,8 +214,7 @@ def replay_maps(packet, checkpoint, direct):
     measured(set(selected) == set(sync.SIDES) and all(
         len(selected[s]) == 2 and all(sync.digest(c['tag'], 32) for c in selected[s]) for s in sync.SIDES),
         'missing_selection')
-    measured(choice['act'] in ('alley', 'desert', 'lab') and choice['preference'] in
-             ('normal', 'hard', 'crazy', 'impossible') and sync.number(choice['round']), 'missing_route')
+    measured(valid_route(choice), 'missing_route')
     origin, frames = packet['origin'], [0, 0]
     measured(len(origin) == 7 and all(sync.number(entry.get(k)) for k in ('count', 'index', 'type')),
              'missing_journey')
@@ -265,23 +266,6 @@ def replay_resolutions(command, terminal=None):
         last = v['turn']
     turn = terminal['turn'] if terminal else packet['after']['readings'][0]['host']['turn']
     require(sync.number(turn) and turn >= last, 'turn_counter_rewind')
-
-
-def unique_requests(events):
-    """Count identical JSON records once, excluding all versions of a conflicting request."""
-    rows = {}
-    invalid = False
-    for event in events:
-        side, request = event.get('side'), event.get('id')
-        if side not in sync.SIDES or not sync.number(request, 2**64-1) or not request:
-            invalid = True
-            continue
-        key = side, request
-        prior = rows.setdefault(key, event)
-        if prior is not event and prior is not None and not same(prior, event):
-            rows[key] = None
-    error = 'conflicting_request' if None in rows.values() else 'invalid_request_id' if invalid else None
-    return [row for row in rows.values() if row is not None], error
 
 
 def check_round(summary):
