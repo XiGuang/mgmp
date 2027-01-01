@@ -2,6 +2,7 @@
 namespace mgmp::control {
 #ifdef MGMP_LOCAL_HOME_PROBE
 bool local_pair() noexcept;
+bool owns_pause() noexcept;
 bool local_levels() noexcept;
 bool local_events() noexcept;
 void event_accepted(const void* handler) noexcept;

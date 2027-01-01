@@ -326,6 +326,15 @@ Json snapshot() {
     }
     if (house && !savefile_switching() && (t.stage()==Stage::Off || t.stage()==Stage::Local))
         residence(out,t.stage()==Stage::Off);
+#if defined(MGMP_LOCAL_HOME_PROBE) && defined(MGMP_LIVE_CONTROL)
+    if (control::resumed_battle() && control::local_pair()) {
+        out["resume"]["from_battle"]=true;
+        const auto& p=t.party();
+        for (size_t i=0;i<4;++i)
+            out["party"].push_back({{"owner",i<2?"host":"guest"},{"source","verified_launch"},
+                                    {"identity",p.identities[i]},{"job",p.cats[i].job}});
+    } else
+#endif
     if (t.stage()!=Stage::Off && session_native_box()) party(out);
     const bool accepts=out["scene_controllable"]==true && !savefile_switching();
     out["prep"]=prep_snapshot(out["scene"].get_ref<const std::string&>(),accepts);

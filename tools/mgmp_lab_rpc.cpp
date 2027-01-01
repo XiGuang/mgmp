@@ -162,6 +162,17 @@ Json label_bytes(const Group& key,const void* bytes,ULONG size) {
     for (int i=0;i<16;++i) {v+=digits[digest[i]>>4];v+=digits[digest[i]&15];}
     return v;
 }
+#ifdef MGMP_LOCAL_HOME_PROBE
+bool recovered(const Json& s) {
+    return s.contains("resume") && flag(s.at("resume"),"from_battle") && s.at("start_callbacks")==0 &&
+           flag(s.at("pair"),"matched") && s.contains("launch_hash") && s.at("launch_hash")!="0";
+}
+Json recovery_label(const Json& s,const Json& m,const Group& group) {
+    auto raw=Json::array({"resume-v1",s.at("run"),s.at("launch_hash"),s.at("resume").at("keys"),
+                          m.at("fingerprint"),m.at("count")}).dump();
+    return label_bytes(group,raw.data(),ULONG(raw.size()));
+}
+#endif
 Json tag(const Json& row,const Group& key) {
     if (!row.contains("identity") || !row["identity"].is_number_unsigned() || row["identity"]==0)
         return nullptr;
@@ -353,13 +364,18 @@ void Station::sample(const Json& frame) {
     }
     if (s.at("scene")!="Map" || !map_host(s)) observed_map_=nullptr;
     if (s.at("scene")!="LevelUp" || !latest_.contains("level")) level_poll_=nullptr;
-    if (map_.tick && (s.at("scene")=="Battle" || s.at("scene")=="LevelUp") && s.contains("map") &&
+    bool automatic=false;
+#ifdef MGMP_LOCAL_HOME_PROBE
+    automatic=recovered(s) && !map_.tick;
+#endif
+    if ((map_.tick || automatic) && (s.at("scene")=="Battle" || s.at("scene")=="LevelUp") && s.contains("map") &&
         s["map"].contains("last_entry_request") && s.at("tick_ms").is_number_unsigned()) {
         const auto& e=s["map"].at("last_entry_request");
         const auto id=count(e,"index"),type=count(e,"type"),size=count(e,"count"),hash=digest(e,"fingerprint");
         if (e.contains("sample_ms") && e["sample_ms"].is_number_unsigned() &&
             e.contains("entry_sequence") && e.at("entry_sequence").is_number_unsigned() &&
-            map_.follows(e["sample_ms"],e["entry_sequence"],s["tick_ms"]) &&
+            (automatic ? e["entry_sequence"]==1 && e["sample_ms"]>0 && e["sample_ms"]<=s["tick_ms"]
+                       : map_.follows(e["sample_ms"],e["entry_sequence"],s["tick_ms"])) &&
             !id.is_null() && !size.is_null() && id<size && size<=512 &&
             !type.is_null() && type>=5 && type<=8 && !hash.is_null() && hash!="0000000000000000")
             latest_["entry"]={{"index",id},{"type",type},{"count",size},{"fingerprint",hash}};
@@ -489,6 +505,10 @@ Json Station::prep(const Json& s,const Json& d) const {
 // original run, launch hash and persistent identities on this machine.
 Json Station::shared_map(const Json& s,const Json& d) {
     const auto& m=s.at("map");
+    bool recovery=false;
+#ifdef MGMP_LOCAL_HOME_PROBE
+    recovery=recovered(s);
+#endif
     if (s.at("scene")!="Map" || s.at("stage")!="adventure" || !flag(s,"connected") ||
         !flag(s,"scene_controllable") || flag(s,"switching") || !flag(m,"observed") ||
         !flag(m,"marker_read") || !m.at("selected").is_null() || !m.at("next").is_null() ||
@@ -497,9 +517,9 @@ Json Station::shared_map(const Json& s,const Json& d) {
         !m.at("sample_ms").is_number_unsigned() || !s.at("tick_ms").is_number_unsigned() ||
         !m.contains("entry_sequence") || !m.at("entry_sequence").is_number_unsigned() ||
         !d.contains("nodes") || !d.at("nodes").is_array() || d["nodes"].size()!=m.at("count") ||
-        !s.contains("actual") || !s.contains("peer_chapter") || s["actual"]!=s["peer_chapter"] ||
+        (!recovery && (!s.contains("actual") || !s.contains("peer_chapter") || s["actual"]!=s["peer_chapter"] ||
         !s.contains("last_start") || s.at("start_callbacks")!=1 || !s["last_start"].contains("after_ms") ||
-        s["last_start"].at("sequence")!=1) return nullptr;
+        s["last_start"].at("sequence")!=1))) return nullptr;
     const auto sample=m["sample_ms"].get<uint64_t>(), now=s["tick_ms"].get<uint64_t>();
     auto hash=digest(m,"fingerprint");
     auto sequence=m["entry_sequence"].get<uint64_t>();
@@ -508,11 +528,11 @@ Json Station::shared_map(const Json& s,const Json& d) {
         hash=="0000000000000000") return nullptr;
     auto r=vote(s.at("route"));
     auto a=r["act"].get<std::string>();
-    if (r["phase"]!="agreed" || a.empty() || a=="unknown" || r["round"].is_null() ||
+    if (!recovery && (r["phase"]!="agreed" || a.empty() || a=="unknown" || r["round"].is_null() ||
         r["preference"]=="unknown" || r["preference"]=="" ||
         !(s["actual"]==a || s["actual"]==a+".gon" || s["actual"]=="data/maps/"+a ||
-          s["actual"]=="data/maps/"+a+".gon")) return nullptr;
-    Json material=Json::array({"map-v1",s["actual"],r["round"],a,r["preference"],hash,m["at"]});
+          s["actual"]=="data/maps/"+a+".gon"))) return nullptr;
+    Json material=Json::array({"map-v1",recovery?Json(nullptr):s.at("actual"),r["round"],a,r["preference"],hash,m["at"]});
     for (auto field:{"run","launch_hash"}) {
         if (!s.contains(field) || !s[field].is_string()) return nullptr;
         const auto& raw=s[field].get_ref<const std::string&>();
@@ -547,6 +567,12 @@ Json Station::shared_map(const Json& s,const Json& d) {
     Json point={{"observed",true},{"frame",map_sequence_},{"receipt",receipt},{"journey",journey},{"party",group},
             {"act",a},{"round",r["round"]},{"preference",r["preference"]},
             {"count",m["count"]},{"at",m["at"]},{"fingerprint",hash}};
+#ifdef MGMP_LOCAL_HOME_PROBE
+    if (recovery) {
+        point["journey"]=recovery_label(s,m,group_);
+        point["checkpoint"]=s.at("resume").at("generation");
+    }
+#endif
     if (s.contains("battle")) {
         auto previous=battle::previous(s["battle"]);
         if (!previous.is_null()) point["previous"]=std::move(previous);
@@ -660,7 +686,13 @@ Json Station::execute(const Call& q,uint64_t deadline) {
             if (cats.is_null()) return failure(q.id,"roster_unavailable");
             result["cats"]=std::move(cats);
         }
-        if (q.kind==Kind::Party) result["party"]=party(d.at("party"),group_);
+        if (q.kind==Kind::Party) {
+            result["party"]=party(d.at("party"),group_);
+#ifdef MGMP_LOCAL_HOME_PROBE
+            if (recovered(s) && latest_.contains("entry"))
+                result["journey"]=recovery_label(s,latest_.at("entry"),group_);
+#endif
+        }
         if (q.kind==Kind::Map) {
             observed_map_=nullptr;
             const auto checkpoint=shared_map(s,d);

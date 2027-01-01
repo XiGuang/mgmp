@@ -12,7 +12,7 @@ namespace mgmp::control {
 namespace {
 using expedition::Stage;
 uint64_t run=0, generation=0;
-bool client=false, connecting=false;
+bool client=false, connecting=false, combat=false;
 expedition::Path mirror;
 expedition::Path slot(bool guest) {
     const expedition::Path root(config().test_root);
@@ -28,17 +28,20 @@ expedition::Path slot(bool guest) {
     return path;
 }
 }
-bool select_resume(bool guest) {
+bool select_resume(bool guest,bool battle) {
     if (run || continuity::blocks_input()) return false;
     auto path=slot(guest);
     expedition::Journal j;
     if (path.empty() || j.open(path,0)!=expedition::Suspended::Adventure || j.guest!=guest ||
         j.partners.host || j.partners.guest || !j.run || j.points.empty() ||
-        j.points.back().target.node.node_count || j.sequence!=j.points.back().seq ||
+        (battle ? (!j.points.back().target.battle() || !j.points.back().opening)
+                : j.points.back().target.node.node_count!=0) || j.sequence!=j.points.back().seq ||
         !continuity::inspect(path,0)) return false;
     auto v=continuity::view();
     if (v.panel!=continuity::Panel::Slot || v.review || v.guest!=guest || v.generation!=j.sequence) return false;
     run=j.run; generation=j.sequence; client=guest; mirror=path;
+    combat=battle;
+    if (battle) return true; // The two players own the slot and lobby buttons.
     connecting=true;
     continuity::request(continuity::Action::Resume);
     return true;
@@ -56,6 +59,9 @@ bool bound_resume() {
     auto& t=expedition::trip();
     return run && t.id()==run && t.guest()==client && t.slot()==0 && t.path()==mirror &&
         (t.stage()!=Stage::Loading || continuity::view().generation==generation);
+}
+bool resumed_battle() {
+    return combat && bound_resume() && expedition::trip().stage()==Stage::Adventure;
 }
 bool settlement_ready(Op op,const Arguments& a) {
     const auto& t=expedition::trip();

@@ -165,6 +165,13 @@ class LocalResume(LocalBox):
     def stage_homes(self):
         lab.check(self.source.resolve() == self.source and self.source.is_relative_to(lab.RESULTS)
                   and not self.root.is_relative_to(self.source), "unsafe_resume_source")
+        self.recovery = None
+        if getattr(self, "agent", None):
+            if __package__:
+                from .local_reconnect import Recovery
+            else:
+                from local_reconnect import Recovery
+            self.recovery = Recovery(self)
         for side in duo.SIDES:
             account = self.accounts[side].name
             base = self.source / side / "mgmp-lab"
@@ -174,7 +181,9 @@ class LocalResume(LocalBox):
             checker = self.bin.parent / "tests/Release/test_journal.exe"
             result = lab.run([checker, "--check-copy", pending / account / "campaign01.sav"])
             lab.check(not result.returncode and manifest(pending, account) == files, "bad_journal")
-            info = verify_copy(result.stdout, side, self.generation)
+            info = verify_copy(result.stdout, side, self.generation, self.recovery.target if self.recovery else None)
+            if self.recovery:
+                lab.check(info == self.recovery.expected, "unbound_opening", "FAIL")
             lab.check(self.expected in (None, info), "different_checkpoints")
             self.expected = info
             self.fixtures[side] = files["campaign01.sav"]
@@ -194,6 +203,10 @@ class LocalResume(LocalBox):
 
     def check_control(self, role, command):
         lab.check(not (self.review_ui and command.startswith("settlement ")), "ui_owns_review")
+        if getattr(self, "recovery", None):
+            lab.check(command == "session resume-battle" or (role == "host" and command == "session disconnect"),
+                      "wrong_reconnect_command")
+            return self.controller(role)
         lab.check(command in ("settlement pick", "settlement approve",
                               "settlement apply", "settlement reopen") or
                   (role == "host" and command in ("session disconnect", "session host", "map select")) or
@@ -247,7 +260,7 @@ class LocalResume(LocalBox):
             lab.check(len(set(entries)) == 1, "return_rng_changed", "FAIL")
 
     def wait_pair(self, name, ready, *, restored=True):
-        attended = (self.review_ui and name in ("pick", "approval", "delivery", "home")) or name in ("cross_area", "opening")
+        attended = (self.review_ui and name in ("pick", "approval", "delivery", "home")) or name in ("cross_area", "opening", "reconnect")
         if attended:
             print("Waiting for game UI:", name, len(self.report.get("picks", [])), flush=True)
         until = time.monotonic() + (120 if attended else 45)
@@ -275,6 +288,8 @@ class LocalResume(LocalBox):
         for s in duo.SIDES:
             folder = self.root / s
             (folder / "pending").rename(folder / "mgmp-lab")
+        if self.recovery:
+            return self.recovery.rejoin()
         self.dispatch("host", "session host")
         lab.loopback_listener(self.clients["host"]["pid"], self.port)
         self.dispatch("guest", "session join")
@@ -377,6 +392,9 @@ class LocalResume(LocalBox):
         self.report.update(area_map=first["host"]["map"]["fingerprint"], route_frontier=edges)
         self.mark("both_on_next_map")
         print("Both windows: vote to suspend", self.report["area_map"], edges, flush=True)
+        self.wait_exit()
+
+    def wait_exit(self):
         until = time.monotonic()+120
         while time.monotonic() < until:
             states = [self.read(s)["state"] for s in duo.SIDES]
@@ -466,6 +484,8 @@ class LocalResume(LocalBox):
 
     def cleanup(self):
         super().cleanup()
+        if getattr(self, "recovery", None) and "both_at_menu" in self.report["checks"]:
+            self.recovery.closed()
         if self.interactive and "both_at_menu" in self.report["checks"]:
             gen = self.report["next_checkpoint"] = self.generation + 3
             self.journal_pair(gen)

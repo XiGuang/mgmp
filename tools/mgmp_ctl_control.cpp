@@ -21,6 +21,7 @@ constexpr const char* help=
     "map select (fingerprint, at, node, type)\n"
 #ifdef MGMP_LOCAL_HOME_PROBE
     "settlement pick (review,picked,index) | settlement approve | settlement apply | settlement reopen (review,picked) [local resume only]\n"
+    "session resume-battle [local only, present the reserved slot for UI confirmation]\n"
     "session suspend (run) [local encounter only, host proposes then guest accepts]\n"
     "event select (offer, sequence, node, count, index) [local WorldEvent owner only]\n"
     "event finish (offer, sequence, node, count, index) [local resolved event only]\n"
@@ -48,6 +49,7 @@ Op parse(const std::string& name) {
     if (name=="settlement approve") return Op::Approve;
     if (name=="settlement apply") return Op::Apply;
     if (name=="settlement reopen") return Op::Reopen;
+    if (name=="session resume-battle") return Op::ResumeBattle;
     if (name=="session suspend") return Op::Suspend;
     if (name=="event select") return Op::EventSelect;
     if (name=="event finish") return Op::EventFinish;

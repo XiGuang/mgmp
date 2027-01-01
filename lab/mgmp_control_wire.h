@@ -14,7 +14,7 @@ enum class Op : uint32_t {
     SteamHost,SteamJoin,SteamApprove,PrepFocus,ClassSelect,ClassConfirm,Launch,EndTurn,SoloEndTurn,MapSelect,
     SelectSkill,SoloSelectSkill,ConfirmTarget,SoloConfirmTarget,LevelSelect,
 #ifdef MGMP_LOCAL_HOME_PROBE
-    Suspend,EventSelect,EventFinish,TreasureOpen,ShopExit,Pick,Approve,Apply,Reopen
+    Suspend,EventSelect,EventFinish,TreasureOpen,ShopExit,Pick,Approve,Apply,Reopen,ResumeBattle
 #endif
 };
 struct Arguments {
@@ -42,6 +42,7 @@ inline bool event_op(Op op) {return op==Op::EventSelect || op==Op::EventFinish |
 #endif
 inline bool allowed(Op op,const Arguments& a) {
 #ifdef MGMP_LOCAL_HOME_PROBE
+    if (op==Op::ResumeBattle) return a==Arguments{};
     if (settlement_op(op)) return a.run && a.round<=4096 && !a.act && !a.level &&
         (op==Op::Pick?a.cat<4096:!a.cat);
     if (op==Op::Suspend) return a.run && !a.cat && !a.round && !a.act && !a.level;

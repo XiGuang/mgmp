@@ -35,6 +35,31 @@ class ResumeTests(unittest.TestCase):
             with self.assertRaisesRegex(lab.Stop, "map_changed"):
                 console.frontier("current", [], changed)
 
+    def test_reconnect_requires_verified_opening_and_next_map(self):
+        from automation import local_reconnect, paired
+        t = dict(type=5, node=1)
+        lines = [("RESUME", "entry verified gen=30 type=5 node=1 rng=1234567890abcdef attempt=0"),
+                 ("RESUME", "opening verified gen=30 hash=0123456789abcdef")]
+        local_reconnect.verify_opening(lines, t, 30, "0123456789abcdef")
+        for bad in (lines[:1], lines + lines, [lines[0], ("RESUME", lines[1][1].replace("verified", "observed"))]):
+            with self.assertRaises(lab.Stop):
+                local_reconnect.verify_opening(bad, t, 30, "0123456789abcdef")
+        team = {s: [dict(tag=str(i+j)*32, owner=s, source="verified_launch") for j in range(2)]
+                for s, i in (("host", 1), ("guest", 3))}
+        rows = {s: dict(state=dict(role=s, connected=True, pair=dict(matched=True), stage="adventure", scene="Map",
+                                   controllable=True, switching=False, starts=0),
+                        map=dict(observed=True, checkpoint=31, journey="a"*32, count=21, at=1, frame=2,
+                                 fingerprint="b"*16, receipt="c"*32, party=dict(four=True, members=sum(team.values(), []))))
+                for s in team}
+        choice = dict(checkpoint=30, journey="a"*32)
+        self.assertEqual(paired.map_checkpoint(rows, team, choice)[0][1], 1)
+        for bad in (dict(choice, checkpoint=29), dict(choice, journey="d"*32), dict(act="alley")):
+            with self.assertRaises(lab.Stop):
+                paired.map_checkpoint(rows, team, bad)
+        rows["guest"]["state"]["starts"] = 1
+        with self.assertRaises(lab.Stop):
+            paired.map_checkpoint(rows, team, choice)
+
     def test_area_receipts(self):
         lines = [("RESUME", "entry verified gen=27 type=3 node=20 rng=1234567890abcdef attempt=0"),
                  ("RESUME", "joint suspend ticket=1 gen=29")]
