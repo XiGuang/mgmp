@@ -12,6 +12,22 @@ else:
     import paired
 
 
+def hover_only(prior, current):
+    """Classify an invalidated prompt. Never use the adjusted copy for a grant."""
+    owner = prior['host']['owner']
+    state = prior[owner]
+    battle = state['battle']
+    poll = battle['input']
+    old = poll.get('preview')
+    new = current[owner]['battle']['input'].get('preview')
+    if not old or not new or not battle_sync.vector(new.get('target')) or old['target'] == new['target']:
+        return False
+    adjusted = dict(prior)
+    updated = dict(poll, preview=dict(old, target=new['target']))
+    adjusted[owner] = dict(state, battle=dict(battle, input=updated))
+    return battle_sync.stable(adjusted, current)['status'] == 'PASS'
+
+
 class Console:
     def __init__(self):
         self.lines = queue.Queue(maxsize=1)
@@ -57,7 +73,7 @@ class Console:
         refresh()
         return 'unattended_timeout'
 
-    def ask(self, driver, prompt, board=None):
+    def ask(self, driver, prompt, board=None, *, selected=None):
         paired.emit(prompt)
         until = time.monotonic()+120
         prior = driver.last_agreed['readings'][-1]
@@ -67,6 +83,20 @@ class Console:
             except queue.Empty:
                 current = {s: r['state'] for s, r in driver.both('battle status').items()}
                 check = battle_sync.stable(prior, current)
+                if selected and check['reason'] == 'point_changed' and hover_only(prior, current):
+                    fresh = driver.sync_check()
+                    lab.check(fresh['status'] == 'PASS', fresh['reason'], fresh['status'])
+                    latest = driver.last_agreed['readings'][-1]
+                    check = battle_sync.stable(current, latest)
+                    lab.check(check['status'] == 'PASS', check['reason'], check['status'])
+                    lab.check(fresh.get('confirm_point') and fresh['confirm_point'] != prompt['at']
+                              and all(fresh.get(k) == selected[k] for k in ('confirm_from', 'confirm_skill', 'targets')),
+                              'preview_grant_changed', 'INCONCLUSIVE')
+                    selected = fresh
+                    prompt = dict(prompt, at=fresh['confirm_point'])
+                    paired.emit(prompt)
+                    prior = latest
+                    continue
                 lab.check(check['status'] == 'PASS', check['reason'], check['status'])
                 prior = current
                 continue
@@ -79,7 +109,7 @@ class Console:
                 if board is None:
                     index = item.get('target')
                     if type(index) is int and 0 <= index < len(prompt['targets']):
-                        return index
+                        return selected, selected['targets'][index]
                 elif item.get('inspect') is True:
                     paired.emit(dict(at=prompt['at'], actors=board))
                     continue
@@ -120,7 +150,7 @@ class Console:
         options = selected['targets']
         prompt = dict(at=selected['confirm_point'], origin=origin, skill=selected['confirm_skill'],
                       targets=[[t['mode'], t['x'], t['y']] for t in options])
-        return options[self.ask(driver, prompt)]
+        return self.ask(driver, prompt, selected=selected)
 
     def receipt(self, row):
         paired.emit(dict(step=row['step'], agent=row['reason'] == 'agent', auto=self.auto,

@@ -235,8 +235,10 @@ def run(driver, limit, seed=57, spells=False, interrupted=lambda: False, *, leve
                 if plan['ranking']['basis'] == 'poll':
                     check(data and data['origin'] == plan['ranking']['tile'],
                           'actor_moved_before_target', 'INCONCLUSIVE')
-                goal = (agent.target(driver, selected, data['origin']) if plan['reason'] == 'agent'
-                        else target(plan, data, selected['targets'], seed+record['step']))
+                if plan['reason'] == 'agent':
+                    selected, goal = agent.target(driver, selected, data['origin'])
+                else:
+                    goal = target(plan, data, selected['targets'], seed+record['step'])
                 record.update(goal=goal, origin=data['origin'], candidates=len(selected['targets']))
                 driver.save(driver)
                 check(not interrupted(), 'policy_interrupted', 'INCONCLUSIVE')

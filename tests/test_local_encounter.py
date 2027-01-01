@@ -65,7 +65,7 @@ class LocalEncounter(unittest.TestCase):
                 plan = console.choose(driver, point, [], 'attack', {})
                 self.assertEqual(console.auto, 0)
                 self.assertEqual(plan, dict(reason='agent', skill=skill))
-                self.assertEqual(console.target(driver, preview, [3, 4]), target)
+                self.assertEqual(console.target(driver, preview, [3, 4]), (preview, target))
                 self.assertEqual(sum(c.args[0].get('event') == 'rejected' for c in emit.call_args_list), 7)
         console.lines.put('quit')
         with patch.object(paired, 'emit'), self.assertRaisesRegex(lab.Stop, 'agent_stopped'):
