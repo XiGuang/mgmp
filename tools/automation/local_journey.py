@@ -133,7 +133,10 @@ def event_trace(lines, side, entry, decision=None):
                 lab.check(entry["type"] == 12 and side == "host" and nodes and not shop_exit
                           and checkpoints[-1][2] == "1", "unexpected_shop_exit", "FAIL")
                 shop_exit = True
-            if "shop purchase" in text:
+            # Opening a chest can suppress the guest's native purchase callback.
+            # It is not a purchase in the host-only shop exit scenario.
+            if "shop purchase" in text and (entry["type"] == 12 or
+                    text.startswith(("-> shop purchase", "applied host's shop purchase"))):
                 raise lab.Stop("unexpected_shop_purchase", "FAIL")
             m = re.fullmatch(r"(-> event option|applied the host's event choice: option) (\d+)/(\d+) \('([^']*)'\)",
                              text)

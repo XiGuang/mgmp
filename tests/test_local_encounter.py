@@ -181,6 +181,8 @@ class LocalEncounter(unittest.TestCase):
                 return result
             if command == 'treasure open':
                 self.assertEqual(probe.report['operations'][-1]['reason'], 'treasure_returned')
+                if side == 'guest':
+                    append(side, 'suppressed local shop purchase -- the host owns the run', 'CHOICE')
                 append(side, 'checkpoint confirmed gen=6 id=000000000000abd0 target=0')
             if command == 'map select':
                 self.assertEqual(side, 'host')
