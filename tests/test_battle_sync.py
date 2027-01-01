@@ -510,6 +510,12 @@ class Previews(unittest.TestCase):
         return event['confirm_point']
 
     def test_hover_invalidates_prompt_and_requires_fresh_consent(self):
+        self.check_hover([0, 1])
+
+    def test_rotated_hover_still_requires_fresh_consent(self):
+        self.check_hover([-1, 0])
+
+    def check_hover(self, direction):
         old = self.select_target()
         console = local_agent.Console()
         # Three polls for the changed cursor and new grant before the usual preflight.
@@ -518,7 +524,7 @@ class Previews(unittest.TestCase):
             for row in pair.values():
                 row['battle']['input']['frame'] = frame
             if frame < 22:
-                pair['guest']['battle']['input']['preview']['target'] = [4, 4]
+                pair['guest']['battle']['input']['preview'].update(target=[4, 4], direction=direction)
 
         def answer(timeout):
             token = next(tokens)
@@ -535,6 +541,18 @@ class Previews(unittest.TestCase):
         self.driver.confirm_target(fresh['confirm_point'], goal)
         self.assertEqual(len(self.writes), 2)
         self.assertEqual(sync.target_audit(self.report.report)['reason'], 'ability_applied_both')
+
+    def test_rotated_hover_rejects_invalid_direction_or_changed_skill(self):
+        self.select_target()
+        prior = self.driver.last_agreed['readings'][-1]
+        current = self.readings[0]
+        poll = current['guest']['battle']['input']
+        poll['preview'].update(target=[-6, 4], direction=[True, 0])
+        self.assertFalse(local_agent.hover_only(prior, current))
+        poll['preview'].update(direction=[2, 0])
+        self.assertFalse(local_agent.hover_only(prior, current))
+        poll['preview'].update(direction=[-1, 0], skill=dict(kind='attack', index=0))
+        self.assertFalse(local_agent.hover_only(prior, current))
 
     def test_hover_cannot_hide_new_legal_list(self):
         self.select_target()
