@@ -1629,10 +1629,11 @@ int savefile_autoselect(void* ss) {
         const auto& t=expedition::trip();
         const bool resume=!g.resume_image.empty() && t.stage()==expedition::Stage::Loading;
 #ifdef MGMP_LOCAL_HOME_PROBE
+        if (!probe_play_run || probe_play_run!=t.id() || t.slot()!=0) return -1;
 #ifdef MGMP_LIVE_CONTROL
-        if (resume ? !control::bound_resume() : (!probe_requested || probe_play_run!=t.id() || t.slot()!=0)) return -1;
+        if (resume ? !control::bound_resume() : !probe_requested) return -1;
 #else
-        if (resume || !probe_requested || probe_play_run!=t.id() || t.slot()!=0) return -1;
+        if (resume || !probe_requested) return -1;
 #endif
 #endif
         if (!session_ready() || !g.enter_local || (!resume && t.stage()!=expedition::Stage::Local)) return -1;
@@ -1779,13 +1780,14 @@ void savefile_on_button_update(void* button) {
 #ifdef MGMP_LOCAL_HOME_PROBE
     // The test runner publishes the lab directory only after verifying both
     // processes, the same live run and the established loopback connection.
+    bool allow_play=expedition::trip().stage()==expedition::Stage::Picking;
 #ifdef MGMP_LIVE_CONTROL
-    if (!g.resume_image.empty() && control::bound_resume()) {
-        if (expedition::trip().stage()!=expedition::Stage::Loading) return;
-    } else
+    // A resumed slot must pass the same private profile and button checks.
+    if (!g.resume_image.empty()) allow_play=g.enter_local && control::bound_resume() &&
+        expedition::trip().stage()==expedition::Stage::Loading;
 #endif
     if (!probe_play_run && button && g.button_click && g.on && session_ready() && session_native_box() &&
-        config().test_copy && expedition::trip().stage()==expedition::Stage::Picking &&
+        config().test_copy && allow_play &&
         hooks_is_live(T_SaveSelUpdate) && hooks_is_live(T_SaveSlotClick) && hooks_is_live(T_MewDirectorInit)) {
         char label[64]{};
         if (!mem_read_std_string((const uint8_t*)button+kBtn_Name,label,sizeof(label)) ||
@@ -1808,8 +1810,8 @@ void savefile_on_button_update(void* button) {
         probe_play_run=expedition::trip().id();
         log_line("HOME","verified private profile and Play button");
         g.button_click(button,false);
-        return;
-    } else return;
+    }
+    return;
 #endif
     // THE CHEAP TESTS FIRST, AND THE ORDER IS THE POINT. This runs for every
     // button in the game on every frame, so everything above the name read is

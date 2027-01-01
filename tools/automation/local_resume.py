@@ -5,12 +5,13 @@ import time
 from pathlib import Path
 
 if __package__:
-    from . import battle_return, duo, lab, local_profiles, strict_trace
+    from . import battle_return, duo, lab, local_agent, local_profiles, strict_trace
     from .local_menu import LocalBox
 else:
     import battle_return
     import duo
     import lab
+    import local_agent
     import local_profiles
     import strict_trace
     from local_menu import LocalBox
@@ -44,7 +45,7 @@ def verify_copy(output, side, generation):
     return str(int(match[2], 16)), match[3].decode()
 
 
-def home_choice(readings, generation):
+def checked_edges(readings, generation):
     maps = [v["map"] for pair in readings for v in pair.values()]
     states = [v for pair in readings for v in pair.values()]
     lab.check(all(v["resume"]["generation"] == generation for v in states), "fallback_checkpoint", "FAIL")
@@ -54,11 +55,22 @@ def home_choice(readings, generation):
     lab.check(len({(m["at"], m["count"], m["fingerprint"]) for m in maps}) == 1 and
               all(readings[0][s]["map"]["sample_ms"] < readings[1][s]["map"]["sample_ms"] for s in duo.SIDES),
               "unstable_return_map", "FAIL")
-    edges = battle_return.stable_edges(readings)
+    return battle_return.stable_edges(readings)
+
+
+def home_choice(readings, generation, *, refresh=None):
+    edges = checked_edges(readings, generation)
+    point = readings[0]["host"]["map"]
     choices = [e["index"] for e in edges or [] if e["stable"] and e["type"] == 4 and
                e["host"] == "available" and e["guest"] == "available"]
-    lab.check(len(choices) == 1, "no_unique_home_exit", "INCONCLUSIVE")
-    return dict(fingerprint=maps[0]["fingerprint"], at=maps[0]["at"], node=choices[0], type=4)
+    if len(choices) != 1:
+        if refresh:
+            console = local_agent.Console()
+            console.start()
+            # No movement since resume. The protected journal already holds this map.
+            console.frontier(f"{point['fingerprint']}-{point['at']}", edges, refresh, stop="stop")
+        raise lab.Stop("no_unique_home_exit", "INCONCLUSIVE")
+    return dict(fingerprint=point["fingerprint"], at=point["at"], node=choices[0], type=4)
 
 
 def review(states):
@@ -152,22 +164,26 @@ class LocalResume(LocalBox):
             lab.check(selected == [f"selected gen={self.generation} fallback=0 image={self.expected[1]}"],
                       "resume_image_mismatch", "FAIL")
             if "approved" not in self.report:
+                lab.check(not completed, "missing_approval", "INCONCLUSIVE")
                 continue
             node = self.report["return_choice"]["node"]
             prefix = f"entry verified gen={self.generation+1} type=4 node={node} rng="
             evidence = [msg for tag, msg in messages if tag == "RESUME" and msg.startswith("entry verified")]
-            lab.check(len(evidence) == 1 and evidence[0].startswith(prefix), "missing_home_entry", "INCONCLUSIVE")
+            lab.check(len(evidence) == 1 and re.fullmatch(prefix + r"[0-9a-f]{16} attempt=0", evidence[0]),
+                      "missing_home_entry", "INCONCLUSIVE")
             entries.extend(evidence)
             events = [msg for tag, msg in messages if tag == "EXPEDITION"]
             picks = self.report["picks"]
+            expected = []
             for i, p in enumerate(picks):
                 arrow = "->" if p["side"] == side else "<-"
-                receipt = f"{arrow} Pick hash={p['review']} pick={p['index']} step={i} stage=8"
-                lab.check(receipt in events, "missing_pick_receipt", "INCONCLUSIVE")
+                expected.append(f"{arrow} Pick hash={p['review']} pick={p['index']} step={i} stage=8")
+            lab.check([m for m in events if m.startswith(("-> Pick ", "<- Pick "))] == expected,
+                      "unverified_picks", "INCONCLUSIVE")
             for event in (("Approve", "Applied", "HomeAgain", "HomeLoaded") if completed else ("Approve",)):
                 for arrow in ("->", "<-"):
                     prefix = f"{arrow} {event} hash={self.report['approved']} pick=0 step={len(picks)} "
-                    lab.check(any(msg.startswith(prefix) for msg in events), "missing_" + event, "INCONCLUSIVE")
+                    lab.check(sum(msg.startswith(prefix) for msg in events) == 1, "unverified_" + event, "INCONCLUSIVE")
             if completed:
                 lab.check(("RESUME", "both settlements verified, slot unlocked") in messages,
                           "missing_unlock", "INCONCLUSIVE")
@@ -214,8 +230,14 @@ class LocalResume(LocalBox):
         readings = [self.wait_pair("resume", on_map, restored=False)]
         time.sleep(.3)
         readings.append(self.wait_pair("resume", on_map))
-        selection = self.report["return_choice"] = home_choice(readings, self.generation)
         self.logs()
+
+        def refresh():
+            now = self.wait_pair("resume", on_map)
+            self.logs()
+            return checked_edges([readings[-1], now], self.generation)
+
+        selection = self.report["return_choice"] = home_choice(readings, self.generation, refresh=refresh)
         self.mark("exact_map_restored")
         self.dispatch("host", "map select", selection=selection)
         result = self.report["operations"][-1]

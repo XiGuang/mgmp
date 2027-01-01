@@ -13,6 +13,28 @@ from automation import lab, local_menu, local_profiles, local_resume, steam_laun
 
 
 class ResumeTests(unittest.TestCase):
+    def test_frontier_waits_for_bound_decision(self):
+        from automation import local_agent
+        import queue
+        console = local_agent.Console()
+        console.auto = 12
+        stale = json.dumps(dict(at="previous", action="suspend"))
+        inspect = json.dumps(dict(at="current", action="inspect"))
+        stop = json.dumps(dict(at="current", action="suspend"))
+        with patch.object(console.lines, "get", side_effect=[stale, queue.Empty, inspect, stop]), \
+                patch.object(local_agent.paired, "emit") as emit:
+            refreshed = []
+            result = console.frontier("current", [], lambda: refreshed.append(True))
+            self.assertEqual(result, "agent")
+            self.assertEqual(len(refreshed), 3)
+            self.assertEqual([e.args[0]["event"] for e in emit.call_args_list],
+                             ["route_frontier", "rejected", "route_frontier"])
+        with patch.object(local_agent.paired, "emit"), patch.object(console.lines, "get", return_value=stop):
+            def changed():
+                raise lab.Stop("map_changed", "FAIL")
+            with self.assertRaisesRegex(lab.Stop, "map_changed"):
+                console.frontier("current", [], changed)
+
     def test_checkpoint_identity(self):
         row = (b"Resume host 0000000000000001 0000000000000002 26 0 0\n"
                b"Verified slot 1, generation 26, target 0, party 4, map 61440 bytes")
