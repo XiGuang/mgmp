@@ -61,6 +61,18 @@ int main() {
     const std::string queen="sfunlockcounter_boss_unlock_queenhippo";
     old.flags[queen]=next.flags[queen]=3;
     auto beginner=state(1,9,false,"alley"),veteran=beginner;
+    // An Alley-only guest's first Sewers clear. The host had all four
+    // unlocks before departure, so a diff of host unlocks alone is empty.
+    auto first=p::merge(beginner,prior,earned);
+    CHECK(!first.partial && first.unlocks==expected.unlocks && first.flags.at("mapflag_CavesUnlocked")==1);
+    CHECK(first.flags.at("mapflag_HardPathUnlocked")==1 && first.flags.at("sfunlockcounter_boss_unlock_ratking")==1);
+    auto credited=beginner;
+    credited.npc=first.npc;
+    credited.unlocks=first.unlocks;
+    for (const auto& [k,n]:first.flags) credited.flags[k]=n;
+    CHECK(p::audit(beginner,credited,delta) && !delta.partial);
+    CHECK(delta.milestones==std::vector<std::string>{"clear sewers"});
+    CHECK(p::merge(credited,earned,earned).entries.empty());
     veteran.flags[queen]=2;
     auto a=p::merge(veteran,old,next),b=p::merge(beginner,old,next);
     CHECK(a.flags.at(queen)==3 && b.flags.at(queen)==1 && !a.unlocks.empty() && b.unlocks.empty());
