@@ -1137,8 +1137,10 @@ void draw_resume_lobby(const continuity::View& v) {
         ImGui::EndDisabled();
         if (net_active() && menu::skin::button(tr("Disconnect","断开连接"))) session_request_disconnect();
     }
-    if (strcmp(session_status(),"off")) ImGui::TextWrapped("%s",problem(session_status()));
-    if (session_last_action()[0]=='!') ImGui::TextWrapped("%s",problem(session_last_action()));
+    const auto status=problem(session_status());
+    if (strcmp(status,"off")) ImGui::TextWrapped("%s",status);
+    const auto action=session_last_action();
+    if (action[0]=='!' && strcmp(problem(action),status)) ImGui::TextWrapped("%s",problem(action));
 }
 
 // These notices must never absorb clicks on the real Next / Close buttons.
