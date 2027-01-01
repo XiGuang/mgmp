@@ -117,6 +117,30 @@ class LocalEncounter(unittest.TestCase):
             self.assertIs(local_reconnect.play_attended(driver), limit)
             more.assert_not_called()
 
+    def test_agent_timeout_preserves_failure_during_read_only_inspection(self):
+        from automation import local_reconnect
+        from unittest.mock import Mock
+        probe = Mock(interactive=True, report=dict(operations=[]))
+        probe.wait_pair.return_value = {s: dict(scene='Battle') for s in duo.SIDES}
+        recovery = object.__new__(local_reconnect.Recovery)
+        recovery.probe = probe
+        recovery.expected = ('1', 'a'*16, 'b'*16)
+        failure = lab.Stop('ability_sync_timeout', 'INCONCLUSIVE')
+        with patch.object(local_adventure, 'run', side_effect=failure):
+            with self.assertRaises(lab.Stop) as stopped:
+                recovery.run(1)
+            self.assertIs(stopped.exception, failure)
+            probe.agent.frontier.assert_called_once()
+            self.assertEqual(probe.agent.frontier.call_args.kwargs['stop'], 'stop')
+            probe.wait_pair.assert_called_once()
+            self.assertTrue(probe.wait_pair.call_args.args[1]({}))
+            probe.dispatch.assert_not_called()
+        probe.agent.frontier.reset_mock()
+        with patch.object(local_adventure, 'run', side_effect=lab.Stop('unexpected_action_count', 'FAIL')):
+            with self.assertRaisesRegex(lab.Stop, 'unexpected_action_count'):
+                recovery.run(1)
+            probe.agent.frontier.assert_not_called()
+
     def test_late_ai_receipt(self):
         peer, _ = self.server('solo')
 
