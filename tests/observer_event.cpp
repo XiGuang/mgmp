@@ -11,6 +11,7 @@ namespace fixture {
 using namespace mgmp;
 void adventure_layers(const char*,const std::string&);
 void event_tag(void*,bool,bool=false);
+void chest_tag(void*);
 bool battle_scene(const std::string&);
 extern void (*prep_click_in_fixture)(void*,bool);
 
@@ -19,7 +20,7 @@ template<class T> void put(void* p,unsigned offset,T value) {
     std::memcpy(static_cast<uint8_t*>(p)+offset,&value,sizeof value);
 }
 struct Event {
-    bool visible=false,clicked=false,ignored=false,ending=false;
+    bool visible=false,clicked=false,ignored=false,ending=false,treasure=false;
     struct Bucket {uint32_t capacity,count;void** data;} buckets[kCompId_Button+1]{};
     struct Handler {uintptr_t* vt;void* screen;void* option;uint8_t action[32];} handlers[2]{};
     uintptr_t vt[3]{};
@@ -31,9 +32,11 @@ struct Event {
         ignored=mode=="ignored";
         // The native WorldEvent component lives on Event above a paused Map.
         // PauseMenu is also attached and controllable throughout the event.
-        adventure_layers("Map","event");
+        treasure=mode.rfind("treasure-",0)==0;
+        if (treasure) adventure_layers("Shop","ready");
+        else adventure_layers("Map","event");
         const void* layer=nullptr;
-        if (!leave_find_scene("Event",&layer,nullptr) || !layer) std::abort();
+        if (!leave_find_scene(treasure?"Shop":"Event",&layer,nullptr) || !layer) std::abort();
         put(const_cast<void*>(layer),kScene_ComponentBuckets,buckets);
         put(screen,kComp_Scene,layer);
         put(screen,kEvt_OptBegin,options+0);
@@ -84,6 +87,15 @@ struct Event {
             for (auto& handler:handlers) event_tag(&handler,false,true);
         }
         if (mode=="disabled") put(buttons[0],kBtn_State,kBtnState_Disabled);
+        if (treasure) {
+            vt[2]=addr_of(T_ShopExit);
+            if (mode!="treasure-wrong") for (auto& h:handlers) chest_tag(&h);
+            buckets[kCompId_Button].count=mode=="treasure-double"?2:1;
+            put(screen,kShop_IsTreasure,uint8_t(mode!="treasure-shop"));
+            put(screen,kShop_IsTreasure+1,uint8_t(mode=="treasure-opened"));
+            put(screen,kShop_IsHouse,uint8_t(mode=="treasure-house"));
+            put(screen,kShop_StealCount,int(mode=="treasure-stolen"));
+        }
     }
 };
 Event current;
@@ -96,6 +108,10 @@ void event_scene(const std::string& mode) {
     prep_click_in_fixture=[](void* button,bool press) {
         if (!press || current.clicked || !current.visible) std::abort();
         current.clicked=true;
+        if (current.treasure) {
+            if (button!=current.controls[0] || !battle_scene("after-treasure")) std::abort();
+            return;
+        }
         if (current.ending) {
             if (button!=current.controls[0] || !battle_scene("after-event")) std::abort();
             return;

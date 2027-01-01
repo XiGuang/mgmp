@@ -188,18 +188,23 @@ struct Board {
 };
 Board board;
 struct Route {
-    Storage<0x180> screen,marker,nodes[3];
+    Storage<0x180> screen,marker,nodes[4];
     Storage<0x400> button;
     Storage<0x20> handler,graphic;
-    void* pointers[3]{};
+    void* pointers[4]{};
     bool tick=false,bound=false,clicked=false;
     std::string mode;
     void start() {
         *this={};
-        screen.put(kMap_NodeCount,3u);
+#ifdef MGMP_LOCAL_HOME_PROBE
+        constexpr unsigned count=4;
+#else
+        constexpr unsigned count=3;
+#endif
+        screen.put(kMap_NodeCount,count);
         screen.put(kMap_NodeData,pointers);
         screen.put(kMap_Marker,marker.data);
-        for (unsigned i=0;i<3;++i) {
+        for (unsigned i=0;i<count;++i) {
             pointers[i]=nodes[i].data;
             nodes[i].put(kNode_Type,i==0?2u:i==1?5u:12u);
             for (unsigned j=0;j<4;++j) nodes[i].put(kNode_Seed+j*8,uint64_t(11+i*4+j));
@@ -207,6 +212,7 @@ struct Route {
         marker.put(kMarker_AtNode,pointers[0]);
 #ifdef MGMP_LOCAL_HOME_PROBE
         nodes[2].put(kNode_Type,9u);
+        nodes[3].put(kNode_Type,13u);
 #endif
         marker.put(kMarker_Selected,pointers[1]);
         tick=true;
@@ -420,6 +426,22 @@ void poll_battle_fixture() {
 bool battle_scene(const std::string& name) {
     auto& f=board;
 #ifdef MGMP_LOCAL_HOME_PROBE
+    if (name.rfind("treasure-",0)==0) {
+        if (route.tick) map_updated(route.screen.data,route.pointers[3]);
+        route.tick=false;
+        event_scene(name);
+        return true;
+    }
+    if (name=="after-treasure") {
+        event_scene("");
+        route.start();
+        route.marker.put(kMarker_AtNode,route.pointers[3]);
+        route.marker.put(kMarker_Selected,static_cast<void*>(nullptr));
+        route.nodes[3].put(kNode_Map,route.screen.data);
+        route.nodes[3].put(kNode_Complete,uint8_t(1));
+        scene("Map",false,false);
+        return true;
+    }
     if (name.rfind("event-",0)==0) {
         if (route.tick) map_updated(route.screen.data,route.pointers[2]);
         route.tick=false;
@@ -433,6 +455,18 @@ bool battle_scene(const std::string& name) {
         route.marker.put(kMarker_Selected,static_cast<void*>(nullptr));
         route.nodes[2].put(kNode_Map,route.screen.data);
         route.nodes[2].put(kNode_Complete,uint8_t(1));
+        route.nodes[2].put(kNode_OutData,route.pointers+3);
+        route.nodes[2].put(kNode_OutCount,1u);
+        route.nodes[3].put(kNode_Map,route.screen.data);
+        route.nodes[3].put(kNode_InData,route.pointers+2);
+        route.nodes[3].put(kNode_InCount,1u);
+        route.bound=true;
+        route.bind_button(3,"treasure");
+        prep_click_in_fixture=[](void* b,bool press) {
+            if (route.clicked || b!=route.button.data || press) std::abort();
+            route.clicked=true;
+            battle_scene("treasure-ready");
+        };
         scene("Map",false,false);
         return true;
     }

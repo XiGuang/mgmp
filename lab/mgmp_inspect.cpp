@@ -321,6 +321,8 @@ Json snapshot() {
 #if defined(MGMP_LOCAL_HOME_PROBE) && defined(MGMP_LIVE_CONTROL)
     if (out["scene"]=="Event" && config().live_control)
         out["event"]=control::event_snapshot();
+    if (out["scene"]=="Shop" && config().live_control)
+        out["treasure"]=control::treasure_snapshot();
 #endif
 #ifdef MGMP_GEAR_EVIDENCE
     if (t.stage()==Stage::Aborted && gear::last.cause!=gear::Cause::None) {
