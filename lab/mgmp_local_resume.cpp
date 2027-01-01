@@ -35,7 +35,9 @@ bool select_resume(bool guest,bool battle) {
     if (path.empty() || j.open(path,0)!=expedition::Suspended::Adventure || j.guest!=guest ||
         j.partners.host || j.partners.guest || !j.run || j.points.empty() ||
         (battle ? (!j.points.back().target.battle() || !j.points.back().opening)
-                : j.points.back().target.node.node_count!=0) || j.sequence!=j.points.back().seq ||
+                // Native continuity restores an event on its pre-choice map.
+                : (j.points.back().target.node.node_count!=0 && j.points.back().target.node.type!=9)) ||
+        j.sequence!=j.points.back().seq ||
         !continuity::inspect(path,0)) return false;
     auto v=continuity::view();
     if (v.panel!=continuity::Panel::Slot || v.review || v.guest!=guest || v.generation!=j.sequence) return false;
