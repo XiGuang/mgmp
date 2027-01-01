@@ -61,8 +61,8 @@ def preflight(probe, issues):
                              "node_entry_observed", "skill_preview_observed", "ability_applied", "occupants",
                              "end_turn_observed", "suspend_proposed", "suspend_committed", "pause_peer_unavailable")}
     if probe.goal == "run":
-        required["mgmp_ctl.exe"] += ("event select", "event finish", "treasure open")
-        required["mgmp.dll"] += ("local_events", "event_choice_observed", "event_closed", "treasure_returned")
+        required["mgmp_ctl.exe"] += ("event select", "event finish", "treasure open", "shop exit")
+        required["mgmp.dll"] += ("local_events", "event_choice_observed", "event_closed", "treasure_returned", "shop_returned")
     for side in duo.SIDES:
         folder = probe.root / side
         if side in probe.accounts:

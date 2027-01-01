@@ -498,7 +498,7 @@ class LocalBox(LocalHome):
         lab.check(command in ("box add", "box remove") or
                   (self.goal == "run" and "joint_map_return" in self.report["checks"] and
                    (command in ("event select", "event finish", "treasure open") or
-                    (command == "map select" and role == "host"))) or
+                    (command in ("map select", "shop exit") and role == "host"))) or
                   (boundary and command == "session suspend" and boundary in self.report["checks"]),
                   "control_process_changed")
         return self.controller(role)

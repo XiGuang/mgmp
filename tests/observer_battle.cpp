@@ -188,16 +188,16 @@ struct Board {
 };
 Board board;
 struct Route {
-    Storage<0x180> screen,marker,nodes[4];
+    Storage<0x180> screen,marker,nodes[5];
     Storage<0x400> button;
     Storage<0x20> handler,graphic;
-    void* pointers[4]{};
+    void* pointers[5]{};
     bool tick=false,bound=false,clicked=false;
     std::string mode;
     void start() {
         *this={};
 #ifdef MGMP_LOCAL_HOME_PROBE
-        constexpr unsigned count=4;
+        constexpr unsigned count=5;
 #else
         constexpr unsigned count=3;
 #endif
@@ -426,6 +426,22 @@ void poll_battle_fixture() {
 bool battle_scene(const std::string& name) {
     auto& f=board;
 #ifdef MGMP_LOCAL_HOME_PROBE
+    if (name.rfind("shop-",0)==0) {
+        if (route.tick) map_updated(route.screen.data,route.pointers[4]);
+        route.tick=false;
+        event_scene(name);
+        return true;
+    }
+    if (name=="after-shop") {
+        event_scene("");
+        route.start();
+        route.marker.put(kMarker_AtNode,route.pointers[4]);
+        route.marker.put(kMarker_Selected,static_cast<void*>(nullptr));
+        route.nodes[4].put(kNode_Map,route.screen.data);
+        route.nodes[4].put(kNode_Complete,uint8_t(1));
+        scene("Map",false,false);
+        return true;
+    }
     if (name.rfind("treasure-",0)==0) {
         if (route.tick) map_updated(route.screen.data,route.pointers[3]);
         route.tick=false;
@@ -439,6 +455,18 @@ bool battle_scene(const std::string& name) {
         route.marker.put(kMarker_Selected,static_cast<void*>(nullptr));
         route.nodes[3].put(kNode_Map,route.screen.data);
         route.nodes[3].put(kNode_Complete,uint8_t(1));
+        route.nodes[3].put(kNode_OutData,route.pointers+4);
+        route.nodes[3].put(kNode_OutCount,1u);
+        route.nodes[4].put(kNode_Map,route.screen.data);
+        route.nodes[4].put(kNode_InData,route.pointers+3);
+        route.nodes[4].put(kNode_InCount,1u);
+        route.bound=true;
+        route.bind_button(4,"shop");
+        prep_click_in_fixture=[](void* b,bool press) {
+            if (route.clicked || b!=route.button.data || press) std::abort();
+            route.clicked=true;
+            battle_scene("shop-ready");
+        };
         scene("Map",false,false);
         return true;
     }

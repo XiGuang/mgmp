@@ -124,7 +124,7 @@ bool permitted(Op op) {
     if (!enabled() || !redirect_ready() || session_request_pending()) return false;
 #ifdef MGMP_LOCAL_HOME_PROBE
     if (!local_pair()) return false;
-    if (event_op(op)) return prepared.valid() && event_page(prepared.run,op==Op::TreasureOpen);
+    if (event_op(op)) return prepared.valid() && event_page(prepared.run,shop_op(op));
     if (op==Op::Suspend) {
         const auto v=continuity::view();
         if (!prepared.valid() || !prepared.run || !combat_session(prepared.run) ||
@@ -319,7 +319,8 @@ void start(Op op,const Arguments& args) {
         if (auto why=event_button(op,args,nullptr,unused)) return finish("refused",why);
     }
     if (op==Op::MapSelect && ((args.act==9 && !local_events()) ||
-        (args.act==13 && (!local_events() || !hooks_is_live(T_ShopUpdate)))))
+        ((args.act==12 || args.act==13) && (!local_events() || !hooks_is_live(T_ShopUpdate))) ||
+        (args.act==12 && !hooks_is_live(T_ShopExit))))
         return finish("refused","event_unavailable");
 #endif
 #ifdef MGMP_LAB_PAIR
@@ -447,9 +448,10 @@ void advance() {
 #ifdef MGMP_LOCAL_HOME_PROBE
         case Op::EventFinish:
         case Op::TreasureOpen:
+        case Op::ShopExit:
             if (!combat_session(prepared.run)) return finish("failed","roster_or_session_changed");
-            if (!leave_scene_attached(r.op==Op::TreasureOpen?"Shop":"Event") && leave_scene_attached("Map"))
-                finish("success",r.op==Op::TreasureOpen?"treasure_returned":"event_closed");
+            if (!leave_scene_attached(shop_op(r.op)?"Shop":"Event") && leave_scene_attached("Map"))
+                finish("success",r.op==Op::TreasureOpen?"treasure_returned":r.op==Op::ShopExit?"shop_returned":"event_closed");
             break;
         case Op::Suspend: {
             const auto v=continuity::view();

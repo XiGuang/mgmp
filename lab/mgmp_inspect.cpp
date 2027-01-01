@@ -321,8 +321,11 @@ Json snapshot() {
 #if defined(MGMP_LOCAL_HOME_PROBE) && defined(MGMP_LIVE_CONTROL)
     if (out["scene"]=="Event" && config().live_control)
         out["event"]=control::event_snapshot();
-    if (out["scene"]=="Shop" && config().live_control)
-        out["treasure"]=control::treasure_snapshot();
+    if (out["scene"]=="Shop" && config().live_control) {
+        const auto& map=out["map"];
+        const bool exit=map.contains("last_entry_request") && map["last_entry_request"].value("type",0)==12;
+        out[exit?"shop_exit":"treasure"]=control::shop_snapshot(!exit);
+    }
 #endif
 #ifdef MGMP_GEAR_EVIDENCE
     if (t.stage()==Stage::Aborted && gear::last.cause!=gear::Cause::None) {
