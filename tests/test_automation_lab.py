@@ -35,6 +35,15 @@ class ResumeTests(unittest.TestCase):
             with self.assertRaisesRegex(lab.Stop, "map_changed"):
                 console.frontier("current", [], changed)
 
+    def test_area_receipts(self):
+        lines = [("RESUME", "entry verified gen=27 type=3 node=20 rng=1234567890abcdef attempt=0"),
+                 ("RESUME", "joint suspend ticket=1 gen=29")]
+        choice = dict(node=20)
+        self.assertEqual(local_resume.area_trace(lines, choice, 26, 29), tuple(v for _, v in lines))
+        for wrong in (lines[:1], lines[::-1], lines + lines, [("RESUME", lines[0][1].replace("20", "15")), lines[1]]):
+            with self.assertRaises(lab.Stop):
+                local_resume.area_trace(wrong, choice, 26, 29)
+
     def test_play_cannot_bind_to_handshake_trip(self):
         selected = ("RESUME", "selected gen=26 fallback=0 image=abc")
         play = ("HOME", "verified private profile and Play button")
@@ -61,7 +70,8 @@ class ResumeTests(unittest.TestCase):
                                      direct_status='observed', direct_combat=[],
                                      direct_other=[dict(index=i, type=k, ready=True, reason="available")
                                                    for i, k in ((15, 4), (20, 3))])) for s in ("host", "guest")}
-        self.assertEqual(local_resume.home_choice([pair(1), pair(2)], 26)["node"], 15)
+        self.assertEqual(local_resume.exit_choice([pair(1), pair(2)], 26)["node"], 15)
+        self.assertEqual(local_resume.exit_choice([pair(1), pair(2)], 26, 3)["node"], 20)
         for change in ("generation", "keys", "exit", "stale"):
             current = pair(2)["guest"]
             if change == "generation":
@@ -73,7 +83,7 @@ class ResumeTests(unittest.TestCase):
             else:
                 current["map"]["sample_ms"] = 1
             with self.assertRaises(lab.Stop):
-                local_resume.home_choice([pair(1), dict(pair(2), guest=current)], 26)
+                local_resume.exit_choice([pair(1), dict(pair(2), guest=current)], 26)
 
     def test_only_verified_retirements_leave_roster(self):
         rows = [dict(id=i, survived=True, retired=True) for i in (3, 4)]

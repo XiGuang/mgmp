@@ -518,7 +518,7 @@ class LocalBox(LocalHome):
         return folder, self.clients[role]["pid"]
 
     def open_pause(self, side):
-        # The legacy build has no overlay to open the native sidebar.
+        # For a CLI vote the controller owns the single foreground Escape.
         # The mod still owns its Quit to Menu button, including the receipt.
         _, pid = self.controller(side)
         state = self.read(side)["state"]
@@ -653,7 +653,7 @@ def main():
     mode.add_argument("--box", action="store_true", help="Verify native placement and both owners over loopback")
     mode.add_argument("--adventure", choices=("map", "encounter", "run"),
                       help="Stop at the shared map, after one battle, or follow verified native route choices")
-    mode.add_argument("--interactive", action="store_true", help="Wait for both native test games to exit")
+    parser.add_argument("--interactive", action="store_true", help="Use native windows, or cross areas and suspend via UI after --resume")
     mode.add_argument("--resume", type=Path, help="Resume a protected two-owner map copy and return home")
     parser.add_argument("--review-ui", action="store_true", help="Leave all return review decisions to the two game windows")
     parser.add_argument("--generation", type=int, help="Require this exact common checkpoint")
@@ -664,6 +664,8 @@ def main():
     args = parser.parse_args()
     if bool(args.resume) != (args.generation is not None) or (args.resume and args.generation < 1):
         parser.error("--resume and a positive --generation must be specified together")
+    if args.interactive and (args.mod or args.home or args.box or args.adventure or args.review_ui):
+        parser.error("--interactive accepts only native windows or --resume")
     if args.review_ui and not args.resume:
         parser.error("--review-ui requires --resume")
     if args.agent and args.adventure != "run":
@@ -678,7 +680,7 @@ def main():
             from .local_resume import LocalResume
         else:
             from local_resume import LocalResume
-        probe = LocalResume(game, build, args.resume, args.generation, review_ui=args.review_ui)
+        probe = LocalResume(game, build, args.resume, args.generation, review_ui=args.review_ui, interactive=args.interactive)
     elif args.box or args.adventure:
         probe = LocalBox(game, build, args.adventure or "box")
         if args.agent:
