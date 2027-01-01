@@ -152,6 +152,7 @@ class LocalResume(LocalBox):
         super().__init__(game, build, "resume")
         self.review_ui = review_ui
         self.interactive = interactive
+        self.recovery = None
         if interactive:
             self.report.update(scenario="local-area-ui", uncovered=["battle", "settlement"])
         else:
@@ -165,7 +166,6 @@ class LocalResume(LocalBox):
     def stage_homes(self):
         lab.check(self.source.resolve() == self.source and self.source.is_relative_to(lab.RESULTS)
                   and not self.root.is_relative_to(self.source), "unsafe_resume_source")
-        self.recovery = None
         if getattr(self, "agent", None):
             if __package__:
                 from .local_reconnect import Recovery
@@ -203,6 +203,8 @@ class LocalResume(LocalBox):
 
     def check_control(self, role, command):
         lab.check(not (self.review_ui and command.startswith("settlement ")), "ui_owns_review")
+        if getattr(self, "interactive", False):
+            lab.check(command in ("session host", "session join", "session disconnect"), "ui_owns_map")
         if getattr(self, "recovery", None):
             lab.check(command == "session resume-battle" or (role == "host" and command == "session disconnect"),
                       "wrong_reconnect_command")
@@ -224,10 +226,13 @@ class LocalResume(LocalBox):
                 fault = strict_trace.fault(tag, msg)
                 lab.check(not fault, fault, "FAIL")
             verify_redirect(messages, self.generation, self.expected[1])
-            if (self.review_ui or self.interactive) and completed:
+            if (self.review_ui or self.interactive or self.recovery) and completed:
                 lab.check(any(tag == "UI" and msg.startswith("panel up --") for tag, msg in messages)
                           and not any(tag == "UI" and msg.startswith("!!") for tag, msg in messages),
                           "ui_unverified", "INCONCLUSIVE")
+            if self.recovery:
+                entries.append(self.recovery.receipt(messages, side))
+                continue
             if self.interactive and completed:
                 evidence = area_trace(messages, self.report["area_exit"], self.generation, self.report["next_checkpoint"])
                 entries.append(evidence)
@@ -315,7 +320,7 @@ class LocalResume(LocalBox):
             edges = checked_edges(readings, self.generation)
             if edges and len(edges) == 1 and 5 <= edges[0]["type"] <= 8:
                 return self.interrupt(readings, edges[0], port)
-            return self.cross_area(readings, on_map, port)
+            return self.cross_area(readings, on_map, port, refresh)
         selection = self.report["return_choice"] = exit_choice(readings, self.generation, refresh=refresh)
         self.mark("exact_map_restored")
         self.dispatch("host", "map select", selection=selection)
@@ -373,8 +378,8 @@ class LocalResume(LocalBox):
         self.report["next_checkpoint"] = gen
         raise lab.Stop("intentional_guest_close", "INCONCLUSIVE")
 
-    def cross_area(self, readings, on_map, port):
-        choice = self.report["area_exit"] = exit_choice(readings, self.generation, 3)
+    def cross_area(self, readings, on_map, port, refresh):
+        choice = self.report["area_exit"] = exit_choice(readings, self.generation, 3, refresh=refresh)
         self.mark("exact_map_restored")
         keys = readings[0]["host"]["resume"]["keys"]
         def arrived(state):

@@ -3,7 +3,7 @@ import json
 import re
 
 if __package__:
-    from . import battle_player, battle_sync, duo, encounter_report, lab, local_adventure, local_profiles, paired, strict_trace
+    from . import battle_player, battle_sync, duo, encounter_report, lab, local_adventure, local_profiles, paired
 else:
     import battle_player
     import battle_sync
@@ -13,7 +13,6 @@ else:
     import local_adventure
     import local_profiles
     import paired
-    import strict_trace
 
 
 def verify_opening(messages, target, generation, opening, side):
@@ -47,6 +46,9 @@ class Recovery:
                   and battle_sync.digest(t["fingerprint"]), "invalid_interruption")
         probe.report.pop("settlement_control", None)
 
+    def receipt(self, messages, side):
+        return verify_opening(messages, self.target, self.probe.generation, self.expected[2], side)
+
     def rejoin(self):
         p = self.probe
         p.connected_run = self.expected[0]
@@ -59,13 +61,6 @@ class Recovery:
         lab.loopback_listener(p.clients["host"]["pid"], p.port)
         port = p.peer_port()
         p.logs()
-        entries = []
-        for side in duo.SIDES:
-            path, = (p.root / side).glob("mgmp_trace_*.log")
-            lines = path.read_text("utf8", errors="replace").splitlines()
-            messages = [(m[2], m[3].strip()) for line in lines if (m := strict_trace.ENTRY.match(line))]
-            entries.append(verify_opening(messages, self.target, p.generation, self.expected[2], side))
-        lab.check(entries[0] == entries[1], "entry_rng_changed", "FAIL")
         p.mark("original_opening_verified")
         p.report["lobby"] = p.report["operations"]
         p.report["operations"] = []
@@ -105,7 +100,7 @@ class Recovery:
 
     def closed(self):
         p = self.probe
-        p.logs()
+        p.logs(completed=True)
         row = p.report
         logs = [next((p.root / side).glob("mgmp_trace_*.log")) for side in duo.SIDES]
         key = row["battle_returns"][-1]["battle_id"]
