@@ -651,19 +651,29 @@ def main():
     mode.add_argument("--adventure", choices=("map", "encounter", "run"),
                       help="Stop at the shared map, after one battle, or follow verified native route choices")
     mode.add_argument("--interactive", action="store_true", help="Wait for both native test games to exit")
+    mode.add_argument("--resume", type=Path, help="Resume a protected two-owner map copy and return home")
+    parser.add_argument("--generation", type=int, help="Require this exact common checkpoint")
     parser.add_argument("--build", type=Path)
     parser.add_argument("--agent", action="store_true", help="Choose local battle inputs on stdin during a run")
     parser.add_argument("--skip-intro", action=argparse.BooleanOptionalAction,
                         help="Hold to skip the opening in mod scenarios (default on)")
     args = parser.parse_args()
+    if bool(args.resume) != (args.generation is not None) or (args.resume and args.generation < 1):
+        parser.error("--resume and a positive --generation must be specified together")
     if args.agent and args.adventure != "run":
         parser.error("--agent requires --adventure run")
-    if args.skip_intro is not None and not (args.mod or args.home or args.box or args.adventure):
+    if args.skip_intro is not None and not (args.mod or args.home or args.box or args.adventure or args.resume):
         parser.error("--skip-intro requires a mod scenario")
     game = args.game / "Mewgenics.exe" if args.game.is_dir() else args.game
-    default = "build_local_control" if args.box or args.adventure else "build_local_home" if args.home else "build_local_menu"
+    default = "build_local_control" if args.box or args.adventure or args.resume else "build_local_home" if args.home else "build_local_menu"
     build = args.build or lab.ROOT / default
-    if args.box or args.adventure:
+    if args.resume:
+        if __package__:
+            from .local_resume import LocalResume
+        else:
+            from local_resume import LocalResume
+        probe = LocalResume(game, build, args.resume, args.generation)
+    elif args.box or args.adventure:
         probe = LocalBox(game, build, args.adventure or "box")
         if args.agent:
             if __package__:

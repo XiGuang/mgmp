@@ -1,0 +1,249 @@
+"""Resume exactly one verified pair of private map journals. Never start a new adventure."""
+import re
+import shutil
+import time
+from pathlib import Path
+
+if __package__:
+    from . import battle_return, duo, lab, local_profiles, strict_trace
+    from .local_menu import LocalBox
+else:
+    import battle_return
+    import duo
+    import lab
+    import local_profiles
+    import strict_trace
+    from local_menu import LocalBox
+
+
+def manifest(root, account):
+    lab.check(root.is_dir() and root.resolve() == root and not root.is_junction(), "unsafe_resume_directory")
+    files = {}
+    for path in root.rglob("*"):
+        lab.check(path.resolve() == path and not path.is_junction() and not path.is_symlink(),
+                  "unsafe_resume_entry")
+        rel = path.relative_to(root)
+        lab.check(rel.parts[0] == account, "wrong_resume_profile")
+        if path.is_dir():
+            lab.check(rel.parts[1:] in ((), ("mgmp_returns",), ("mgmp_runs",)), "unexpected_resume_directory")
+            continue
+        name = rel.relative_to(account).as_posix()
+        lab.check(re.fullmatch(r"campaign01\.sav|mgmp_runs/(campaign01\.sav\.p51|[a-f0-9]{16}\.[a-f0-9]{16}\.point)"
+                               r"|mgmp_returns/[a-f0-9]{16}\.(launch|home)\.savbackup", name),
+                  "unexpected_resume_file")
+        files[name] = lab.sha(local_profiles.private(path))
+    lab.check({"campaign01.sav", "mgmp_runs/campaign01.sav.p51"} <= files.keys(), "missing_resume_files")
+    return files
+
+
+def verify_copy(output, side, generation):
+    match = re.search(rb"^Resume (host|guest) ([0-9a-f]{16}) ([0-9a-f]{16}) (\d+) 0 0\r?$", output, re.M)
+    lab.check(match and match[1].decode() == side and int(match[4]) == generation and
+              f"Verified slot 1, generation {generation}, target 0, party 4, map ".encode() in output,
+              "wrong_checkpoint")
+    return str(int(match[2], 16)), match[3].decode()
+
+
+def home_choice(readings, generation):
+    maps = [v["map"] for pair in readings for v in pair.values()]
+    states = [v for pair in readings for v in pair.values()]
+    lab.check(all(v["resume"]["generation"] == generation for v in states), "fallback_checkpoint", "FAIL")
+    keys = states[0]["resume"]["keys"]
+    lab.check(len(set(keys)) == 4 and all(keys) and all(v["resume"]["keys"] == keys for v in states),
+              "restored_party_changed", "FAIL")
+    lab.check(len({(m["at"], m["count"], m["fingerprint"]) for m in maps}) == 1 and
+              all(readings[0][s]["map"]["sample_ms"] < readings[1][s]["map"]["sample_ms"] for s in duo.SIDES),
+              "unstable_return_map", "FAIL")
+    edges = battle_return.stable_edges(readings)
+    choices = [e["index"] for e in edges or [] if e["stable"] and e["type"] == 4 and
+               e["host"] == "available" and e["guest"] == "available"]
+    lab.check(len(choices) == 1, "no_unique_home_exit", "INCONCLUSIVE")
+    return dict(fingerprint=maps[0]["fingerprint"], at=maps[0]["at"], node=choices[0], type=4)
+
+
+def review(states):
+    h, g = (states[s]["resume"] for s in duo.SIDES)
+    lab.check(h["review"] and all(h[k] == g[k] for k in ("review", "picked", "choices", "keys")),
+              "review_conflict", "FAIL")
+    n, rows = h["picked"], h["choices"]
+    owners = [r["owner"] for r in rows]
+    lab.check(all(o in (-1, 0, 1) for o in owners) and owners.count(0) == n//2 and
+              owners.count(1) == (n+1)//2 and not (h["pending"] or g["pending"]), "bad_distribution", "FAIL")
+    fields = dict(review=f"{h['review']:016x}", picked=n)
+    if n == len(rows):
+        lab.check(not h["turn"] and not g["turn"], "unexpected_pick_turn", "FAIL")
+        return None, fields
+    lab.check(h["turn"] == bool(n % 2) and g["turn"] != h["turn"], "wrong_pick_turn", "FAIL")
+    fields["index"] = owners.index(-1)
+    return "host" if h["turn"] else "guest", fields
+
+
+class LocalResume(LocalBox):
+    run_prefix = "local-resume-"
+
+    def __init__(self, game, build, source, generation):
+        super().__init__(game, build, "resume")
+        self.source = source.absolute()
+        self.generation = generation
+        self.originals = {}
+        self.expected = None
+        self.report.update(checkpoint=generation, uncovered=["new battle", "settlement", "reopen"])
+
+    def stage_homes(self):
+        lab.check(self.source.resolve() == self.source and self.source.is_relative_to(lab.RESULTS)
+                  and not self.root.is_relative_to(self.source), "unsafe_resume_source")
+        for side in duo.SIDES:
+            account = self.accounts[side].name
+            base = self.source / side / "mgmp-lab"
+            files = self.originals[side] = manifest(base, account)
+            pending = shutil.copytree(base, self.root / side / "pending", symlinks=True)
+            lab.check(manifest(pending, account) == files, "stage_mismatch")
+            checker = self.bin.parent / "tests/Release/test_journal.exe"
+            result = lab.run([checker, "--check-copy", pending / account / "campaign01.sav"])
+            lab.check(not result.returncode and manifest(pending, account) == files, "bad_journal")
+            info = verify_copy(result.stdout, side, self.generation)
+            lab.check(self.expected in (None, info), "different_checkpoints")
+            self.expected = info
+            self.fixtures[side] = files["campaign01.sav"]
+        self.verify_fixtures()
+        self.mark("common_journal_verified")
+
+    def verify_fixtures(self):
+        super().verify_fixtures()
+        for side, files in self.originals.items():
+            lab.check(manifest(self.source / side / "mgmp-lab", self.accounts[side].name) == files,
+                      "protected_journal_changed", "FAIL")
+
+    def verify_campaigns(self):
+        lab.Lab.verify_campaigns(self)
+        self.verify_fixtures()
+        self.mark("protected_source_and_expected_slots_verified")
+
+    def check_control(self, role, command):
+        lab.check(command in ("session disconnect", "settlement pick", "settlement approve",
+                              "settlement apply", "settlement reopen") or
+                  (role == "host" and command in ("session host", "map select")) or
+                  (role == "guest" and command == "session join"), "wrong_resume_command")
+        return self.controller(role)
+
+    def logs(self, completed=False):
+        for side in duo.SIDES:
+            paths = list((self.root / side).glob("mgmp_trace_*.log"))
+            lab.check(len(paths) == 1, "missing_trace", "INCONCLUSIVE")
+            lines = paths[0].read_text("utf8", errors="replace").splitlines()
+            messages = [(m[2], m[3].strip()) for line in lines if (m := strict_trace.ENTRY.match(line))]
+            for tag, msg in messages:
+                fault = strict_trace.fault(tag, msg)
+                lab.check(not fault, fault, "FAIL")
+            selected = [msg for tag, msg in messages if tag == "RESUME" and msg.startswith("selected gen=")]
+            lab.check(selected == [f"selected gen={self.generation} fallback=0 image={self.expected[1]}"],
+                      "resume_image_mismatch", "FAIL")
+            if completed:
+                lab.check(("RESUME", "both settlements verified, slot unlocked") in messages,
+                          "missing_unlock", "INCONCLUSIVE")
+
+    def wait_pair(self, name, ready, *, restored=True):
+        until = time.monotonic()+45
+        while time.monotonic() < until:
+            states = {s: self.read(s)["state"] for s in duo.SIDES}
+            self.report["last_pair"] = {s: {k: v.get(k) for k in ("stage", "role", "scene", "connected",
+                                        "switching", "tick_ms", "resume")} for s, v in states.items()}
+            for s, v in states.items():
+                lab.check(v["stage"] != "aborted" and not v.get("battle", {}).get("halted"), "session_aborted", "FAIL")
+                if restored:
+                    lab.check(v["connected"] and v["role"] == s and v.get("run") == self.connected_run
+                              and v["pair"]["matched"], "resume_session_changed", "FAIL")
+            if all(ready(v) for v in states.values()):
+                return states
+            time.sleep(.2)
+        raise lab.Stop(name + "_timeout", "INCONCLUSIVE")
+
+    def finish_session(self, last_tick, peer_port):
+        for s in ("guest", "host"):
+            if self.read(s)["state"]["role"] != "solo":
+                self.dispatch(s, "session disconnect")
+        self.wait_pair("disconnect", lambda v: v["role"] == "solo" and not v["connected"]
+                       and v["scene"] == "MainMenu", restored=False)
+        self.verify_fixtures()
+        for s in duo.SIDES:
+            folder = self.root / s
+            (folder / "pending").rename(folder / "mgmp-lab")
+        self.dispatch("host", "session host")
+        lab.loopback_listener(self.clients["host"]["pid"], self.port)
+        self.dispatch("guest", "session join")
+        port = self.peer_port()
+        self.connected_run = self.expected[0]
+        self.mark("loopback_rejoined")
+
+        def on_map(v):
+            return (v["stage"] == "adventure" and v["scene"] == "Map" and v["scene_controllable"]
+                    and not v["switching"] and v.get("resume") and v["map"].get("direct_status") == "observed")
+
+        readings = [self.wait_pair("resume", on_map, restored=False)]
+        time.sleep(.3)
+        readings.append(self.wait_pair("resume", on_map))
+        selection = self.report["return_choice"] = home_choice(readings, self.generation)
+        self.logs()
+        self.mark("exact_map_restored")
+        self.dispatch("host", "map select", selection=selection)
+        lab.check(self.report["operations"][-1]["reason"] == "node_entry_observed", "missing_return_receipt")
+        self.mark("return_entered")
+        self.distribute()
+        lab.check(self.peer_port() == port, "resume_connection_changed", "FAIL")
+        self.report["homes"] = {}
+        homes = self.wait_pair("home", lambda v: v["stage"] == "home" and v["scene"] == "House", restored=False)
+        self.connected_run = homes["host"]["run"]
+        lab.check(self.connected_run and self.connected_run != self.expected[0], "old_home_run", "FAIL")
+        until = time.monotonic()+30
+        while not all(self.observe_home(s) for s in duo.SIDES):
+            lab.check(time.monotonic() < until, "home_not_verified", "INCONCLUSIVE")
+            time.sleep(.2)
+        self.mark("both_updated_homes")
+        self.report["uncovered"] = ["new battle"]
+
+    def distribute(self):
+        def ready(v):
+            return v["stage"] == "review" and not v["resume"]["pending"]
+
+        states = self.wait_pair("review", ready)
+        picks = self.report["picks"] = []
+        while True:
+            s, fields = review(states)
+            if s is None:
+                break
+            self.dispatch(s, "settlement pick", selection=fields)
+            states = self.wait_pair("pick", lambda v: ready(v) and v["resume"]["picked"] == len(picks)+1)
+            index = fields["index"]
+            lab.check(all(v["resume"]["choices"][index]["owner"] == int(s == "guest") for v in states.values()),
+                      "wrong_item_owner", "FAIL")
+            picks.append(dict(side=s, index=index))
+        self.mark("shared_distribution_verified")
+        for s in duo.SIDES:
+            self.dispatch(s, "settlement approve", selection=fields)
+        states = self.wait_pair("approval", lambda v: ready(v) and v["resume"]["ready"]
+                                and v["resume"]["approved"] and v["resume"]["peer_approved"])
+        lab.check(review(states) == (None, fields), "approval_changed", "FAIL")
+        self.report["rewards"] = {s: {k: v["resume"][k] for k in ("gold", "food", "stored", "worn", "overflow")}
+                                  for s, v in states.items()}
+        self.logs()
+        for s in duo.SIDES:
+            self.dispatch(s, "settlement apply", selection=fields)
+            lab.check(self.report["operations"][-1]["reason"] == "private_save_verified", "missing_write_receipt")
+            slot = self.root / s / "mgmp-lab" / self.accounts[s].name / "campaign01.sav"
+            digest = lab.sha(local_profiles.private(slot))
+            lab.check(digest != self.fixtures[s], "unchanged_settlement", "FAIL")
+            self.fixtures[s] = digest
+            self.verify_fixtures()
+        states = self.wait_pair("delivery", lambda v: v["stage"] == "applied" and v["resume"]["peer_applied"]
+                                and not v["resume"]["pending"])
+        lab.check(review(states) == (None, fields) and len(set(self.fixtures.values())) == 2,
+                  "settlement_mismatch", "FAIL")
+        self.mark("independent_writes_verified")
+        for s in duo.SIDES:
+            self.dispatch(s, "settlement reopen", selection=fields)
+
+    def cleanup(self):
+        super().cleanup()
+        if "both_updated_homes" in self.report["checks"]:
+            self.logs(completed=True)
+            self.mark("both_journals_closed")

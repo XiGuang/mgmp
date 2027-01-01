@@ -45,6 +45,7 @@ PREP_ERRORS = ("outside_prep", "prep_blocked", "prep_detached", "prep_controller
 PREP_BUTTONS = ("class_tag", "item_box", "selector_1", "selector_2", "selector_3",
                 "chooser_1", "storage_1", "storage_2", "storage_3", "storage_4", "storage_5")
 OUTCOMES = ("picker_observed", "lab_home_observed", "loopback_listener", "connected",
+            "private_save_verified", "review_observed", "home_requested", "invalid_resume", "stale_review",
             "suspend_proposed", "suspend_committed", "stale_run", "suspend_changed",
             "event_choice_observed", "event_closed", "missing_event_callback", "event_offer_changed", "not_event_owner",
             "treasure_returned", "treasure_spent", "treasure_entry_changed", "wrong_treasure_binding",
@@ -281,6 +282,10 @@ def control(folder, pid, key, request_id, command, timeout_ms=10000, *, cat=None
                 "event select": {"offer", "node", "sequence", "count", "index"},
                 "shop exit": {"fingerprint", "node", "sequence"},
                 "treasure open": {"fingerprint", "node", "sequence"},
+                "settlement pick": {"review", "picked", "index"},
+                "settlement approve": {"review", "picked"},
+                "settlement apply": {"review", "picked"},
+                "settlement reopen": {"review", "picked"},
                 "session suspend": {"run"},
                 "battle end-turn": {"ordinal", "turn", "actor", "request", "native_applies"},
                 "battle select": {"ordinal", "turn", "actor", "request", "native_applies", "skill", "index"}}

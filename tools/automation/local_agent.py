@@ -30,6 +30,33 @@ class Console:
     def start(self):
         threading.Thread(target=self.read, daemon=True).start()
 
+    def frontier(self, at, edges, refresh):
+        """A route stop requires a fresh, bound decision. Never infer consent from auto turns."""
+        prompt = dict(event='route_frontier', at=at, edges=edges, actions=['inspect', 'suspend'])
+        paired.emit(prompt)
+        until = time.monotonic()+120
+        while time.monotonic() < until:
+            try:
+                line = self.lines.get(timeout=2)
+            except queue.Empty:
+                refresh()
+                continue
+            try:
+                item = json.loads(line, object_pairs_hook=paired.unique) if len(line) <= 512 else None
+            except (ValueError, lab.Stop):
+                item = None
+            if item == dict(at=at, action='suspend'):
+                refresh()
+                return 'agent'
+            if item == dict(at=at, action='inspect'):
+                prompt['edges'] = refresh()
+                until = time.monotonic()+120
+                paired.emit(prompt)
+            else:
+                paired.emit(dict(event='rejected', at=at))
+        refresh()
+        return 'unattended_timeout'
+
     def ask(self, driver, prompt, board=None):
         paired.emit(prompt)
         until = time.monotonic()+120

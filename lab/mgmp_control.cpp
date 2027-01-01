@@ -4,6 +4,7 @@
 #include "mgmp_control.h"
 #ifdef MGMP_LOCAL_HOME_PROBE
 #include "mgmp_local_event.h"
+#include "mgmp_local_resume.h"
 #endif
 #ifdef MGMP_LAB_PAIR
 #include "mgmp_pair.h"
@@ -123,7 +124,13 @@ bool permitted(Op op) {
 #endif
     if (!enabled() || !redirect_ready() || session_request_pending()) return false;
 #ifdef MGMP_LOCAL_HOME_PROBE
+    if (op==Op::Disconnect) return net_active() && session_native_box() &&
+        expedition::trip().stage()==expedition::Stage::Picking && page()==Page::Menu;
+    if (op==Op::Host || op==Op::Join)
+        return solo() && !savefile_local_selected() && page()==Page::Menu;
     if (!local_pair()) return false;
+    if (settlement_op(op)) return bound_resume();
+    if (op==Op::MapSelect && bound_resume()) return map_page(expedition::trip().id());
     if (event_op(op)) return prepared.valid() && event_page(prepared.run,shop_op(op));
     if (op==Op::Suspend) {
         const auto v=continuity::view();
@@ -311,6 +318,8 @@ void start(Op op,const Arguments& args) {
     Departure d;
     if (!permitted(op) || (depart_op(op) && !departure(op,d))) return finish("refused","precondition");
 #ifdef MGMP_LOCAL_HOME_PROBE
+    if (settlement_op(op) && !settlement_ready(op,args)) return finish("refused","stale_review");
+    if (op==Op::MapSelect && (bound_resume()!=(args.act==4))) return finish("refused","wrong_route");
     if (op==Op::Suspend && args.run!=prepared.run) return finish("refused","stale_run");
     if (op==Op::Suspend && !local_pause_partner(config().net_port,expedition::trip().guest(),false))
         return finish("refused","pause_peer_unavailable");
@@ -386,8 +395,14 @@ void start(Op op,const Arguments& args) {
     if (op==Op::SteamJoin) session_request_room(code.c_str());
     if (op==Op::SteamApprove) session_room_decide(pair::link().peer(),attempt,true);
 #endif
+#ifdef MGMP_LOCAL_HOME_PROBE
+    if ((op==Op::Host || op==Op::Join) && !select_resume(op==Op::Join))
+        return finish("refused","invalid_resume");
+    if (settlement_op(op)) settle(op,args);
+#else
     if (op==Op::Host) session_request_host(config().net_port);
     if (op==Op::Join) session_request_join("127.0.0.1",config().net_port);
+#endif
     if (op==Op::Disconnect) session_request_disconnect();
 #ifdef MGMP_LOCAL_HOME_PROBE
     if (op==Op::Suspend) continuity::request(expedition::trip().guest()?
@@ -446,6 +461,14 @@ void advance() {
     }
     switch (r.op) {
 #ifdef MGMP_LOCAL_HOME_PROBE
+        case Op::Pick:
+        case Op::Approve:
+        case Op::Apply:
+        case Op::Reopen:
+            if (!local_pair()) return finish("failed","roster_or_session_changed");
+            if (settled(r.op,r.args)) finish("success",r.op==Op::Apply?"private_save_verified":
+                r.op==Op::Reopen?"home_requested":"review_observed");
+            break;
         case Op::EventFinish:
         case Op::TreasureOpen:
         case Op::ShopExit:
@@ -469,6 +492,11 @@ void advance() {
                 return finish("failed","level_choice_changed");
             return finish("success","level_choice_observed");
         case Op::MapSelect: {
+#ifdef MGMP_LOCAL_HOME_PROBE
+            if (r.map.type==4) {
+                if (!local_pair() || !bound_resume()) return finish("failed","roster_or_session_changed");
+            } else
+#endif
             if (!combat_session(prepared.run)) return finish("failed","roster_or_session_changed");
             const auto result=inspect::map_result(r.map);
             if (result==inspect::MapResult::Entered) finish("success","node_entry_observed");
@@ -587,6 +615,9 @@ void advance() {
             break;
         case Op::Host:
         case Op::Join:
+#ifdef MGMP_LOCAL_HOME_PROBE
+            if (connect_resume(r.op==Op::Join)) break;
+#endif
             if (session_request_pending()) break;
             if (!net_active()) finish("failed",r.op==Op::Join?join_failure():"connection_unavailable");
             else if (r.op==Op::Host && net_role()==NetRole::Host)

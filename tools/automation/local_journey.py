@@ -304,6 +304,16 @@ def continue_route(driver, probe, first):
             result = None
             continue
         probe.report["route_frontier"] = edges
+        if __package__:
+            from . import local_agent
+        else:
+            import local_agent
+        console = getattr(probe, "agent", None)
+        if not console:
+            console = local_agent.Console()
+            console.start()
+        probe.report["frontier_stop"] = console.frontier(
+            f"{key[4]}-{key[1]}", edges, lambda: stable_map(driver)[2])
         driver.mark("route_frontier")
         return dict(status="INCONCLUSIVE", reason="unhandled_route_node")
     raise lab.Stop("journey_time_limit", "INCONCLUSIVE")

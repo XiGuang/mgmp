@@ -9,7 +9,43 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from automation import lab, local_menu, local_profiles, steam_launch
+from automation import lab, local_menu, local_profiles, local_resume, steam_launch
+
+
+class ResumeTests(unittest.TestCase):
+    def test_checkpoint_identity(self):
+        row = (b"Resume host 0000000000000001 0000000000000002 26 0 0\n"
+               b"Verified slot 1, generation 26, target 0, party 4, map 61440 bytes")
+        self.assertEqual(local_resume.verify_copy(row, "host", 26), ("1", "0000000000000002"))
+        for bad in (row.replace(b"host", b"guest"), row.replace(b"26", b"25"),
+                    row.replace(b"0 0", b"1 0"), row.replace(b"0 0", b"0 1"), row[:60]):
+            with self.assertRaises(lab.Stop):
+                local_resume.verify_copy(bad, "host", 26)
+
+    def test_synchronized_distribution(self):
+        states = {s: dict(resume=dict(review=1, picked=0, choices=[dict(item="x", owner=-1) for _ in range(2)],
+                                     turn=s=="guest", pending=False, keys=[1, 2, 3, 4])) for s in ("host", "guest")}
+        self.assertEqual(local_resume.review(states)[0], "guest")
+        for s in ("host", "guest"):
+            r = states[s]["resume"]
+            r.update(turn=s=="host", picked=1, review=2)
+            r["choices"][0]["owner"] = 1
+            if s == "host":
+                with self.assertRaises(lab.Stop):
+                    local_resume.review(states)
+        who, fields = local_resume.review(states)
+        self.assertEqual((who, fields["index"]), ("host", 1))
+        states["guest"]["resume"]["pending"] = True
+        with self.assertRaises(lab.Stop):
+            local_resume.review(states)
+        for v in states.values():
+            v["resume"].update(turn=False, picked=2, review=3, pending=False)
+            v["resume"]["choices"][1]["owner"] = 0
+        self.assertIsNone(local_resume.review(states)[0])
+        for v in states.values():
+            v["resume"]["choices"][1]["owner"] = 1
+        with self.assertRaises(lab.Stop):
+            local_resume.review(states)
 
 
 class LocalMenuTests(unittest.TestCase):

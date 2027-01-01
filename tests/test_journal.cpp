@@ -861,6 +861,9 @@ int wmain(int argc,wchar_t** argv) {
         Bytes map;
         CHECK(book.read(book.points.back(),trip.party(),map));
         CHECK(before==get(path));
+        printf("Resume %s %016llx %016llx %llu %u %u\n", book.guest?"guest":"host", book.run,
+               book.points.back().image, book.points.back().seq, unsigned(book.points.back().target.node.node_count),
+               unsigned(bool(book.partners.host || book.partners.guest)));
         printf("Verified slot %d, generation %llu, target %u, party %zu, map %zu bytes\n",
                slot+1,book.sequence,book.points.back().target.node.type,trip.party().keys.size(),map.size());
         for (int i=0;i<2;++i) {

@@ -227,7 +227,8 @@ if(MGMP_LOCAL_HOME_PROBE AND MGMP_LIVE_CONTROL)
     # Keep fixture-only identities out of both the real CLI and the DLL.
     get_target_property(peer_sources test_ctl_observer SOURCES)
     add_executable(test_local_peer ${peer_sources} observer_event.cpp
-        ${CMAKE_SOURCE_DIR}/lab/mgmp_local_pause.cpp ${CMAKE_SOURCE_DIR}/lab/mgmp_local_event.cpp)
+        ${CMAKE_SOURCE_DIR}/lab/mgmp_local_pause.cpp ${CMAKE_SOURCE_DIR}/lab/mgmp_local_event.cpp
+        ${CMAKE_SOURCE_DIR}/lab/mgmp_local_resume.cpp)
     target_compile_definitions(test_local_peer PRIVATE MGMP_OBSERVER_FIXTURE MGMP_LOCAL_HOME_PROBE MGMP_LIVE_CONTROL)
     target_compile_options(test_local_peer PRIVATE /utf-8 /W3)
     target_link_libraries(test_local_peer PRIVATE mgmp_link_fixture advapi32 iphlpapi)
