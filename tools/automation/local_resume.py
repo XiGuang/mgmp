@@ -99,6 +99,12 @@ def exit_choice(readings, generation, kind=4, *, refresh=None, console=None):
     return dict(fingerprint=point["fingerprint"], at=point["at"], node=choices[0], type=kind)
 
 
+def route_stop(available):
+    # A hard battle can be offered beside the normal noncombat path.
+    other = [k for k in available if k not in range(5, 9)]
+    return other[0] if other in ([9], [12], [13]) else 3
+
+
 def area_trace(messages, choice, generation, final):
     entries = [m for tag, m in messages if tag == "RESUME" and m.startswith(("entry verified", "joint suspend"))]
     prefix = f"entry verified gen={generation+1} type={choice['type']} node={choice['node']} rng="
@@ -354,8 +360,7 @@ class LocalResume(LocalBox):
                 kind = available[0] if len(available) == 1 and 5 <= available[0] <= 8 else None
                 choice = exit_choice(readings, self.generation, kind, refresh=refresh, console=self.agent)
                 return self.enter_combat(readings, choice, port)
-            kind = available[0] if available in ([9], [12], [13]) else 3
-            return self.follow_exit(readings, on_map, port, refresh, kind)
+            return self.follow_exit(readings, on_map, port, refresh, route_stop(available))
         selection = self.report["return_choice"] = exit_choice(readings, self.generation, refresh=refresh)
         self.mark("exact_map_restored")
         self.dispatch("host", "map select", selection=selection)

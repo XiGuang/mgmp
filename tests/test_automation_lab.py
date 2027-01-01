@@ -261,6 +261,10 @@ class ResumeTests(unittest.TestCase):
                                      direct_status='observed', direct_combat=[],
                                      direct_other=[dict(index=i, type=k, ready=True, reason="available")
                                                    for i, k in ((15, 4), (20, 3))])) for s in ("host", "guest")}
+        self.assertEqual(local_resume.route_stop([6, 9]), 9)
+        self.assertEqual(local_resume.route_stop([9, 6]), 9)
+        for ambiguous in ([9, 9], [12, 13], [3, 4]):
+            self.assertEqual(local_resume.route_stop(ambiguous), 3)
         self.assertEqual(local_resume.exit_choice([pair(1), pair(2)], 26)["node"], 15)
         self.assertEqual(local_resume.exit_choice([pair(1), pair(2)], 26, 3)["node"], 20)
         for change in ("generation", "keys", "exit", "stale"):
