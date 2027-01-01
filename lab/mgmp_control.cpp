@@ -124,7 +124,7 @@ bool permitted(Op op) {
     if (!enabled() || !redirect_ready() || session_request_pending()) return false;
 #ifdef MGMP_LOCAL_HOME_PROBE
     if (!local_pair()) return false;
-    if (op==Op::EventSelect) return prepared.valid() && event_page(prepared.run);
+    if (event_op(op)) return prepared.valid() && event_page(prepared.run);
     if (op==Op::Suspend) {
         const auto v=continuity::view();
         if (!prepared.valid() || !prepared.run || !combat_session(prepared.run) ||
@@ -314,9 +314,9 @@ void start(Op op,const Arguments& args) {
     if (op==Op::Suspend && args.run!=prepared.run) return finish("refused","stale_run");
     if (op==Op::Suspend && !local_pause_partner(config().net_port,expedition::trip().guest(),false))
         return finish("refused","pause_peer_unavailable");
-    if (op==Op::EventSelect) {
+    if (event_op(op)) {
         EventClick unused;
-        if (auto why=event_button(args,nullptr,unused)) return finish("refused",why);
+        if (auto why=event_button(op,args,nullptr,unused)) return finish("refused",why);
     }
     if (op==Op::MapSelect && args.act==9 && !local_events()) return finish("refused","event_unavailable");
 #endif
@@ -364,7 +364,7 @@ void start(Op op,const Arguments& args) {
         if (op==Op::MapSelect && consumed(map)) return latest.finish("refused","map_choice_spent");
         if (op==Op::Play || op==Op::LoadLab || box_op(op) || depart_op(op) || prep_op(op) ||
 #ifdef MGMP_LOCAL_HOME_PROBE
-            op==Op::EventSelect ||
+            event_op(op) ||
 #endif
             battle_op(op) || op==Op::MapSelect || op==Op::LevelSelect) {
             latest.map=map;
@@ -419,9 +419,9 @@ void advance() {
         return finish("failed","safety_gate");
     if (!r.dispatched) {
 #ifdef MGMP_LOCAL_HOME_PROBE
-        if (r.op==Op::EventSelect) {
+        if (event_op(r.op)) {
             EventClick unused;
-            if (auto why=event_button(r.args,nullptr,unused)) return finish("refused",why);
+            if (auto why=event_button(r.op,r.args,nullptr,unused)) return finish("refused",why);
         }
 #endif
         if ((prep_op(r.op) || battle_op(r.op) || r.op==Op::MapSelect || r.op==Op::LevelSelect) && !permitted(r.op))
@@ -443,6 +443,11 @@ void advance() {
     }
     switch (r.op) {
 #ifdef MGMP_LOCAL_HOME_PROBE
+        case Op::EventFinish:
+            if (!combat_session(prepared.run)) return finish("failed","roster_or_session_changed");
+            if (!leave_scene_attached("Event") && leave_scene_attached("Map"))
+                finish("success","event_closed");
+            break;
         case Op::Suspend: {
             const auto v=continuity::view();
             if (expedition::trip().id()!=r.args.run || v.retry || v.review)
@@ -801,18 +806,19 @@ void level_updated(void* screen) noexcept {
 void button_updated(void* button) {
     const auto op=armed.load();
 #ifdef MGMP_LOCAL_HOME_PROBE
-    if (button && op==Op::EventSelect) {
+    if (button && event_op(op)) {
         Result r;
         {Lock lock;r=latest;}
         if (r.op!=op || r.status || r.dispatched) return;
         EventClick target;
-        if (auto why=event_button(r.args,button,target)) return finish("refused",why);
+        if (auto why=event_button(op,r.args,button,target)) return finish("refused",why);
         if (!target.screen) return;
         const auto click=reinterpret_cast<void(*)(void*,bool)>(addr_of_call(C_ButtonClick));
         if (!click) return finish("refused","button_unavailable");
         if (!claim(op,r.id)) return;
-        if (select_event(target,button,r.args.round,click)) finish("success","event_choice_observed");
-        else finish("failed","missing_event_callback");
+        if (!select_event(target,button,r.args.round,click)) finish("failed","missing_event_callback");
+        else if (op==Op::EventSelect) finish("success","event_choice_observed");
+        // EventFinish waits for native scene removal in tick().
         return;
     }
 #endif

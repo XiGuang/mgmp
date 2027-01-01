@@ -29,6 +29,7 @@ struct Button {
 struct Event {
     uint64_t offer=0,sequence=0;
     unsigned node=0,count=0;
+    bool ending=false;
     uint8_t owner=0;
     std::array<Button,limit> buttons{};
 };
@@ -91,7 +92,9 @@ const char* capture(Event& e) {
         const bool wrapper=!std::strcmp(value,".?AV?$_Func_impl_no_alloc@V<lambda_1>@?CO@"
                                              "??setupActionChoice@WorldEvent@glaiel@@QEAAXXZ@X$$V@std@@");
         if (wrapper && !callback) return "bad_event_handler";
-        if (!wrapper && callback!=expected) {
+        const bool ending=!std::strcmp(value,".?AV?$_Func_impl_no_alloc@V<lambda_1>@?7??setup_end_button@WorldEvent@glaiel@@QEAAXXZ@X$$V@std@@") ||
+                          !std::strcmp(value,".?AV?$_Func_impl_no_alloc@V<lambda_2>@?BC@??setup_end_button@WorldEvent@glaiel@@QEAAXXZ@X$$V@std@@");
+        if (!wrapper && !ending && callback!=expected) {
             if (auto why=dialogue(value)) {
                 bool press=false;
                 if (!inspect::components::click_blocker(button,press))
@@ -99,7 +102,12 @@ const char* capture(Event& e) {
             }
             continue;
         }
-        if (!read(cb,8,screen) || !screen || !read(cb,16,option)) return "bad_event_capture";
+        // On the result page the lambda captures only WorldEvent*. Its
+        // committed option is the one written by T_EventChoice (see addresses).
+        if (!callback || !read(cb,8,screen) || !screen ||
+            !(ending?read(screen,256,option):read(cb,16,option))) return "bad_event_capture";
+        if (found && (e.ending || ending)) return "multiple_event_buttons";
+        e.ending=ending;
         if (!event) {
             event=screen;
             const void* parent=nullptr;
@@ -115,7 +123,7 @@ const char* capture(Event& e) {
         auto& b=e.buttons[index];
         if (b.self) return "duplicate_event_button";
         b.self=button;
-        b.binding={screen,reinterpret_cast<const void*>(option)};
+        b.binding={screen,ending?nullptr:reinterpret_cast<const void*>(option)};
         b.blocked=inspect::components::click_blocker(button,b.binding.press);
         if (wrapper) {
             if (!text(cb,24,data.actions[index])) return "unreadable_event_action";
@@ -125,7 +133,7 @@ const char* capture(Event& e) {
     }
     if (!event && waiting) return waiting;
     if (components.empty()) return "no_active_event_buttons";
-    if (!event || found!=e.count) return "incomplete_event_bindings";
+    if (!event || found!=(e.ending?1:e.count)) return "incomplete_event_bindings";
     // The mod uses the subject's owner, or the host for a party event.
     // An unreadable or unrecognized subject is never a party event.
     const void* cat=nullptr;
@@ -152,7 +160,7 @@ const char* capture(Event& e) {
 const EventClick* in_flight=nullptr;
 unsigned commits=0;
 bool accepted=false;
-uint64_t spent=0;
+uint64_t spent=0,finished=0;
 } // namespace
 
 Json event_snapshot() {
@@ -162,19 +170,22 @@ Json event_snapshot() {
     std::snprintf(token,sizeof(token),"%016llx",static_cast<unsigned long long>(e.offer));
     auto available=Json::array();
     for (unsigned i=0;i<e.count;++i)
-        if (!e.buttons[i].blocked && e.sequence!=spent) available.push_back(i);
-    return {{"observed",true},{"offer",token},{"owner",e.owner?"guest":"host"},
+        if (e.buttons[i].self && !e.buttons[i].blocked && e.sequence!=(e.ending?finished:spent))
+            available.push_back(i);
+    return {{"observed",true},{"ending",e.ending},{"offer",token},{"owner",e.owner?"guest":"host"},
             {"node",e.node},{"sequence",e.sequence},{"count",e.count},{"available",std::move(available)}};
 }
 
-const char* event_button(const Arguments& a,const void* button,EventClick& click) {
+const char* event_button(Op op,const Arguments& a,const void* button,EventClick& click) {
     Event e;
     if (auto why=capture(e)) return why;
-    if (e.owner!=unsigned(expedition::trip().guest())) return "not_event_owner";
+    if (e.ending!=(op==Op::EventFinish)) return "event_offer_changed";
+    if (!e.ending && e.owner!=unsigned(expedition::trip().guest())) return "not_event_owner";
     if (a.run!=e.offer || a.round!=e.sequence || a.act!=e.node || a.level!=e.count || a.cat>=e.count)
         return "event_offer_changed";
-    if (spent==e.sequence) return "event_spent";
+    if ((e.ending?finished:spent)==e.sequence) return "event_spent";
     const auto& b=e.buttons[a.cat];
+    if (!b.self) return "event_offer_changed";
     if (b.blocked) return b.blocked;
     if (b.self==button) click=b.binding;
     return nullptr;
@@ -189,6 +200,11 @@ void event_accepted(const void* handler) noexcept {
 }
 
 bool select_event(const EventClick& click,void* button,uint64_t sequence,void (*native)(void*,bool)) {
+    if (!click.option) {
+        finished=sequence;
+        native(button,click.press);
+        return true; // only the subsequent return to Map confirms this request
+    }
     spent=sequence;
     accepted=false;
     commits=0;

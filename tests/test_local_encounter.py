@@ -65,6 +65,10 @@ class LocalEncounter(unittest.TestCase):
                     self.assertEqual((r['result'], r['dispatched'], r['reason']), ('refused', False, reason))
 
                 refuse('host', params, 'not_event_owner')
+                for role in peers:
+                    seq = probe.sequences[role] = probe.sequences.get(role, 0)+1
+                    reply = lab.control(*probe.controller(role), probe.keys[role], seq, 'event finish', selection=params)
+                    self.assertEqual((reply['dispatched'], reply['reason']), (False, 'event_offer_changed'))
                 refuse('guest', dict(params, sequence=params['sequence']+1), 'event_offer_changed')
                 refuse('guest', dict(params, offer='ffffffffffffffff'), 'event_offer_changed')
             result = dispatch(side, command, **args)
@@ -73,7 +77,8 @@ class LocalEncounter(unittest.TestCase):
                 self.assertEqual(args['selection']['type'], 9)
                 for mode, reason in [('title', 'event_title'), ('unbound', 'incomplete_event_bindings'),
                                      ('unknown', 'unknown_event_subject'), ('wrong-scene', 'wrong_event_scene'),
-                                     ('duplicate', 'duplicate_event_button'), ('short', 'bad_event_options')]:
+                                     ('duplicate', 'duplicate_event_button'), ('short', 'bad_event_options'),
+                                     ('bad-end', 'wrong_event_binding'), ('double-end', 'multiple_event_buttons')]:
                     self.drive(self.g, 'scene event-'+mode)
                     state = probe.read('guest')['state']
                     self.assertIn('PauseMenu', [p['name'] for p in state['scenes'] if p['controllable']])
@@ -92,10 +97,12 @@ class LocalEncounter(unittest.TestCase):
             if command == 'event select':
                 refuse('guest', params, 'event_spent')
                 for s, game in peers.items():
-                    self.drive(game, 'scene after-event')
+                    self.drive(game, 'scene event-end')
                     prefix = '-> event option' if s == 'guest' else "applied the host's event choice: option"
                     append(s, prefix+" 0/2 ('a')", 'CHOICE')
-                    append(s, 'checkpoint confirmed gen=4 id=000000000000abce target=0')
+            if command == 'event finish':
+                self.assertEqual(probe.report['operations'][-1]['reason'], 'event_closed')
+                append(side, 'checkpoint confirmed gen=4 id=000000000000abce target=0')
             return result
 
         return send
@@ -249,7 +256,7 @@ class LocalEncounter(unittest.TestCase):
             transient['battle_checks'][0]['status'] = 'PASS'
             with self.assertRaisesRegex(lab.Stop, 'mixed_battle_window'):
                 local_journey.verify_route(probe)
-            for fault in ('gap', 'stale', 'wrong_owner', 'missing_command', 'broken_receipt'):
+            for fault in ('gap', 'stale', 'wrong_owner', 'missing_command', 'broken_receipt', 'wrong_result', 'missing_end'):
                 probe.report = bad = copy.deepcopy(row)
                 if fault == 'gap':
                     del bad['journey'][0]
@@ -257,7 +264,11 @@ class LocalEncounter(unittest.TestCase):
                     offer = bad['journey'][1]['offers']
                     offer[1] = offer[0]
                 elif fault == 'wrong_owner':
+                    bad['commands'][-3]['side'] = 'host'
+                elif fault == 'missing_end':
                     bad['commands'][-1]['side'] = 'host'
+                elif fault == 'wrong_result':
+                    bad['journey'][1]['results'][1]['guest']['event']['available'] = [1]
                 elif fault == 'broken_receipt':
                     bad['journey'][1]['ends']['guest'] -= 96
                 else:
