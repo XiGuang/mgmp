@@ -107,8 +107,8 @@ class ResumeTests(unittest.TestCase):
                     host = side == "host"
                     if frame == 1:
                         lines = ["RESUME checkpoint confirmed gen=33 id=1111222233334444 target=1",
-                                 "RESUME entry verified gen=33 type=9 node=5 rng=1234567890abcdef attempt=0"]
-                        for point in ("node entry", "the event screen"):
+                                 f"RESUME entry verified gen=33 type={entry['type']} node=5 rng=1234567890abcdef attempt=0"]
+                        for point in (("node entry",) if entry["type"] == 13 else ("node entry", "the event screen")):
                             lines.append(f"NODEHASH node aaaaaaaaaaaaaaaa at {point} AGREES with peer {int(host)} "
                                          "(rng+history+cats+inventory)")
                         file.write_text("".join(f"000001 0000 {l}\n" for l in lines))
@@ -123,6 +123,8 @@ class ResumeTests(unittest.TestCase):
                                  connected=True, pair=pair, stage="adventure", tick_ms=frame,
                                  resume=dict(generation=33), event=offer,
                                  map=dict(last_entry_request=dict(entry, entry_sequence=1)))
+                    if entry["type"] == 13:
+                        state.update(scene="Shop", treasure=dict(ready=True))
                     self.assertTrue(ready(state))
                     states[side] = state
                 return states
@@ -136,6 +138,10 @@ class ResumeTests(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(lab.Stop, "event_receipt_mismatch"):
                             probe.observe_event(entry, files, offsets)
+                entry["type"] = 13
+                probe.wait_pair = Mock(side_effect=sample)
+                self.assertIsNone(probe.observe_event(entry, files, offsets))
+                self.assertEqual(set(probe.report["chest_ready"]), set(files))
 
     def test_exit_warns_about_stranded_guest_without_claiming_menu(self):
         from unittest.mock import Mock

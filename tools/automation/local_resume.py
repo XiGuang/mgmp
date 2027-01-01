@@ -92,7 +92,7 @@ def exit_choice(readings, generation, kind=4, *, refresh=None, console=None):
             # No movement since resume. The protected journal already holds this map.
             console.frontier(f"{point['fingerprint']}-{point['at']}", edges, refresh, stop="stop")
         reason = "no_unique_home_exit" if kind == 4 else "no_unique_area_exit"
-        raise lab.Stop("no_unique_battle_exit" if console and kind not in (3, 4, 9) else reason, "INCONCLUSIVE")
+        raise lab.Stop("no_unique_battle_exit" if kind is None or kind in range(5, 9) else reason, "INCONCLUSIVE")
     return dict(fingerprint=point["fingerprint"], at=point["at"], node=choices[0], type=kind)
 
 
@@ -324,7 +324,7 @@ class LocalResume(LocalBox):
                 kind = available[0] if len(available) == 1 and 5 <= available[0] <= 8 else None
                 choice = exit_choice(readings, self.generation, kind, refresh=refresh, console=self.agent)
                 return self.enter_combat(readings, choice, port)
-            kind = 9 if available == [9] else 3
+            kind = available[0] if available in ([9], [13]) else 3
             return self.follow_exit(readings, on_map, port, refresh, kind)
         selection = self.report["return_choice"] = exit_choice(readings, self.generation, refresh=refresh)
         self.mark("exact_map_restored")
@@ -389,8 +389,12 @@ class LocalResume(LocalBox):
         # The window owns all clicks. Keep the same paired offers, owner and
         # receipt checks used for command-driven events.
         decision = None
-        for ending in (False, True):
+        chest = entry["type"] == 13
+        for ending in ((False,) if chest else (False, True)):
             def ready(state):
+                if chest:
+                    return (state["scene"] == "Shop" and state["scene_controllable"] and not state["switching"]
+                            and (state.get("treasure") or {}).get("ready") is True)
                 offer = state.get("event") or {}
                 return (state["scene"] == "Event" and state["scene_controllable"] and not state["switching"]
                         and offer.get("observed") and offer.get("ending") is ending
@@ -406,7 +410,10 @@ class LocalResume(LocalBox):
                       and all(second[s]["tick_ms"] > first[s]["tick_ms"] for s in duo.SIDES)
                       and local_journey.matching_logs(files, offsets, entry, decision),
                       "unconfirmed_event_ui", "INCONCLUSIVE")
-            if not ending:
+            if chest:
+                self.report["chest_ready"] = result
+                print("Both windows: open the treasure", flush=True)
+            elif not ending:
                 decision = self.report["event_choice"] = result
                 print("Window event choice", decision[0], decision[1]["index"], "of", decision[1]["count"], flush=True)
             else:
@@ -423,12 +430,12 @@ class LocalResume(LocalBox):
         def arrived(state):
             return on_map(state) and state["resume"]["generation"] >= gen
 
-        if kind == 9:
-            self.report["scenario"] = "local-event-ui"
+        if kind in (9, 13):
+            self.report["scenario"] = "local-event-ui" if kind == 9 else "local-treasure-ui"
             files = local_journey.logs(self)
             offsets = {s: path.stat().st_size for s, path in files.items()}
             entry = dict(index=choice["node"], type=kind, count=count, fingerprint=choice["fingerprint"])
-            print("Host window: select event", choice["node"], flush=True)
+            print("Host window: select", "event" if kind == 9 else "treasure", choice["node"], flush=True)
             decision = self.observe_event(entry, files, offsets)
         else:
             print("Host window: select area exit", choice["node"], flush=True)
@@ -437,12 +444,12 @@ class LocalResume(LocalBox):
         second = self.wait_pair("cross_area", arrived)
         edges = checked_edges([first, second], gen)
         point = first["host"]["map"]
-        if kind == 9:
+        if kind in (9, 13):
             lab.check((point["at"], point["fingerprint"], point["count"]) ==
                       (choice["node"], choice["fingerprint"], count), "wrong_event_return", "FAIL")
             lab.check(local_journey.matching_logs(files, offsets, entry, decision, target="0"),
                       "missing_event_receipt", "INCONCLUSIVE")
-            self.mark("joint_event_return")
+            self.mark("joint_event_return" if kind == 9 else "joint_treasure_return")
         else:
             lab.check(point["fingerprint"] != choice["fingerprint"], "area_unchanged", "FAIL")
         lab.check(first["host"]["resume"]["keys"] == keys and edges and self.peer_port() == port,
