@@ -317,6 +317,7 @@ def control(folder, pid, key, request_id, command, timeout_ms=10000, *, cat=None
     r = json.loads(result.stdout)
     check(r["mode"] == "control" and r["id"] == request_id and r["command"] == command and
           r["result"] in ("success", "refused", "timeout", "failed") and
+          (command != "map select" or request.get("type") != 4 or type(r.get("confirmation_dispatched")) is bool) and
           r["ok"] is (r["result"] == "success") and result.returncode == int(not r["ok"]),
           "invalid_control_response", "FAIL")
     return r

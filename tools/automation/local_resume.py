@@ -105,6 +105,30 @@ def area_trace(messages, choice, generation, final):
     return tuple(entries)
 
 
+def return_unlock(state, generation):
+    # The active cutscene can be labelled PauseMenu. Only the actual unlock
+    # card for this entry separates the cinematic from the review handshake.
+    return (state["stage"] == "adventure" and (state.get("resume") or {}).get("generation") == generation
+            and not state["switching"] and any(s["name"] == "UnlockMessage" and s["suspended"] is False
+                                               for s in state["scenes"]))
+
+
+def verify_return(result, edges, node, generation, files):
+    lab.check(result["side"] == "host" and result["operation"] == "map select"
+              and result["result"] == "success" and result["dispatched"] is True
+              and result["reason"] == "node_entry_observed", "missing_return_receipt", "INCONCLUSIVE")
+    if result["confirmation_dispatched"] is True:
+        return
+    # At a dead end the game can enter home without dispatching a prompt.
+    # The caller has already selected the unique jointly available home.
+    lab.check(result["confirmation_dispatched"] is False and all(
+        e["stable"] and e["host"] == e["guest"] == ("available" if e["index"] == node else "closed_node")
+        for e in edges), "missing_return_receipt", "INCONCLUSIVE")
+    entry = dict(type=4, index=node, generation=generation)
+    lab.check(local_journey.matching_logs(files, dict.fromkeys(files, 0), entry),
+              "missing_home_entry", "INCONCLUSIVE")
+
+
 def review(states):
     h, g = (states[s]["resume"] for s in duo.SIDES)
     lab.check(h["review"] and all(h[k] == g[k] for k in ("review", "picked", "choices", "keys")),
@@ -329,11 +353,7 @@ class LocalResume(LocalBox):
         selection = self.report["return_choice"] = exit_choice(readings, self.generation, refresh=refresh)
         self.mark("exact_map_restored")
         self.dispatch("host", "map select", selection=selection)
-        result = self.report["operations"][-1]
-        lab.check(result["reason"] == "node_entry_observed" and result["confirmation_dispatched"],
-                  "missing_return_receipt", "INCONCLUSIVE")
-        self.mark("return_entered")
-        self.distribute()
+        self.distribute(checked_edges(readings, self.generation))
         lab.check(self.peer_port() == port, "resume_connection_changed", "FAIL")
         self.report["homes"] = {}
         homes = self.wait_pair("home", lambda v: v["stage"] == "home" and v["scene"] == "House", restored=False)
@@ -493,11 +513,20 @@ class LocalResume(LocalBox):
             time.sleep(.2)
         raise lab.Stop("ui_suspend_timeout", "INCONCLUSIVE")
 
-    def distribute(self):
+    def distribute(self, edges):
         def ready(v):
             return v["stage"] == "review" and not v["resume"]["pending"]
 
-        states = self.wait_pair("review", ready)
+        if self.review_ui:
+            print("Waiting for game UI: review 0", flush=True)
+        states = self.wait_pair("review", lambda v: ready(v) or return_unlock(v, self.generation+1))
+        verify_return(self.report["operations"][-1], edges, self.report["return_choice"]["node"],
+                      self.generation+1, local_journey.logs(self))
+        self.mark("return_entered")
+        if not all(ready(v) for v in states.values()):
+            self.mark("return_unlock_observed")
+            print("Waiting for game UI: check the host unlock card before settlement", flush=True)
+            states = self.wait_pair("after_unlock", ready)
         picks = self.report["picks"] = []
         while True:
             s, fields = review(states)

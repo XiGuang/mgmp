@@ -122,6 +122,8 @@ def event_trace(lines, side, entry, decision=None):
                 lab.check(m and (int(m[2]), int(m[3])) == (entry["type"], entry["index"])
                           and checkpoints and (m[1], "1") == (checkpoints[-1][0], checkpoints[-1][2]),
                           "event_entry_changed", "FAIL")
+                if entry["type"] == 4:
+                    lab.check(int(m[1]) == entry["generation"], "wrong_return_generation", "FAIL")
                 nodes.append(m.groups())
         if tag == "NODEHASH":
             if m := re.fullmatch(r"node ([0-9a-f]{16}) at (node entry|the event screen) AGREES with peer (\d+) "
@@ -150,7 +152,7 @@ def event_trace(lines, side, entry, decision=None):
                 picks.append(m[4])
     if entry["type"] == 12 and side == "host" and checkpoints and checkpoints[-1][2] == "0":
         lab.check(shop_exit, "missing_shop_exit_receipt", "FAIL")
-    points = {"node entry"} if entry["type"] in (12, 13) else {"node entry", "the event screen"}
+    points = {"node entry"} if entry["type"] in (4, 12, 13) else {"node entry", "the event screen"}
     lab.check(len(nodes) <= 1 and len(screens) <= len(points) and len(picks) <= 1, "duplicate_event_receipt", "FAIL")
     if not nodes or len(screens) < len(points) or (decision and not picks):
         return None
