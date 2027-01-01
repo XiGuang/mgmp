@@ -148,6 +148,17 @@ class ResumeTests(unittest.TestCase):
                     if direct == 1:
                         self.assertIsNone(probe.observe_event(entry, files, offsets))
                         self.assertIn("direct_result", probe.report)
+                        after = sample("", lambda _: True)
+                        journey = local_resume.local_journey
+                        closes = journey.event_point(after, entry)
+                        self.assertEqual(closes, probe.report["direct_result"])
+                        self.assertEqual(closes["guest"]["node"], entry["index"])
+                        after["guest"]["event"]["ending"] = False
+                        self.assertIsNone(journey.event_point(after, entry))
+                        with files["host"].open("a") as out:
+                            out.write("000005 0000 CHOICE -> event option 0/1 ('A')\n")
+                        with self.assertRaisesRegex(lab.Stop, "unexpected_event_choice"):
+                            journey.matching_logs(files, offsets, entry)
                         self.assertNotIn("event_choice", probe.report)
                     else:
                         with self.assertRaisesRegex(lab.Stop, "wrong_event_result"):
@@ -192,6 +203,11 @@ class ResumeTests(unittest.TestCase):
                  ("RESUME", "joint suspend ticket=1 gen=29")]
         choice = dict(node=20, type=3)
         self.assertEqual(local_resume.area_trace(lines, choice, 26, 29), tuple(v for _, v in lines))
+        fork = dict(candidates=[21, 20], type=3)
+        self.assertEqual(local_resume.area_trace(lines, fork, 26, 29), tuple(v for _, v in lines))
+        for bad in (dict(fork, candidates=[21, 22]), dict(fork, type=9)):
+            with self.assertRaises(lab.Stop):
+                local_resume.area_trace(lines, bad, 26, 29)
         event = dict(node=20, type=9)
         with self.assertRaises(lab.Stop):
             local_resume.area_trace(lines, event, 26, 29)
@@ -219,6 +235,18 @@ class ResumeTests(unittest.TestCase):
             with self.assertRaises(lab.Stop):
                 local_resume.verify_copy(bad, "host", 26)
 
+    def test_interrupted_event_requires_exact_interactive_target(self):
+        row = (b"Resume guest 0000000000000001 0000000000000002 4 22 0\n"
+               b"Event node 1 type 9\nVerified slot 1, generation 4, target 9, party 4, map 73728 bytes")
+        self.assertEqual(local_resume.verify_copy(row, "guest", 4, event=True),
+                         ("1", "0000000000000002", 1, 22))
+        with self.assertRaises(lab.Stop):
+            local_resume.verify_copy(row, "guest", 4)
+        for bad in (row.replace(b"node 1", b"node 22"), row.replace(b"type 9", b"type 5"),
+                    row.replace(b"target 9", b"target 0"), row.replace(b"guest", b"host")):
+            with self.assertRaises(lab.Stop):
+                local_resume.verify_copy(bad, "guest", 4, event=True)
+
     def test_interrupted_opening_is_not_a_map(self):
         row = (b"Resume host 0000000000000001 0000000000000002 30 15 0\n"
                b"Battle node 1 type 5 opening 00000000000000ab\n"
@@ -238,8 +266,19 @@ class ResumeTests(unittest.TestCase):
                                      direct_status='observed', direct_combat=[],
                                      direct_other=[dict(index=i, type=k, ready=True, reason="available")
                                                    for i, k in ((15, 4), (20, 3))])) for s in ("host", "guest")}
+        self.assertEqual(local_resume.route_stop([6, 9]), 9)
+        self.assertEqual(local_resume.route_stop([9, 6]), 9)
+        for ambiguous in ([9, 9], [12, 13], [3, 4]):
+            self.assertEqual(local_resume.route_stop(ambiguous), 3)
         self.assertEqual(local_resume.exit_choice([pair(1), pair(2)], 26)["node"], 15)
         self.assertEqual(local_resume.exit_choice([pair(1), pair(2)], 26, 3)["node"], 20)
+        fork = [pair(1), pair(2)]
+        for sample in fork:
+            for state in sample.values():
+                state['map']['direct_other'][0].update(index=21, type=3)
+        self.assertCountEqual(local_resume.exit_choice(fork, 26, 3)['candidates'], [20, 21])
+        with self.assertRaises(lab.Stop):
+            local_resume.exit_choice(fork, 26)
         for change in ("generation", "keys", "exit", "stale"):
             current = pair(2)["guest"]
             if change == "generation":
@@ -708,6 +747,25 @@ class LocalMenuTests(unittest.TestCase):
             self.assertEqual(lab.sha(slot), probe.before[self.root / name / "saves/campaign01.sav"])
             self.assertEqual(slot.stat().st_nlink, 1)
 
+        reverse = local_menu.LocalBox(self.game, self.root, "run")
+        reverse.accounts, reverse.before = probe.accounts, probe.before
+        reverse.root = self.root / "reverse"
+        for path in reverse.before:
+            name = path.parent.parent.name
+            saved = reverse.root / "campaign-backup" / name / path.name
+            saved.parent.mkdir(parents=True)
+            saved.write_bytes((probe.root / "campaign-backup" / name / path.name).read_bytes())
+        reverse.reverse_homes = True
+        reverse.stage_homes()
+        self.assertEqual(reverse.fixtures, dict(host=probe.fixtures["guest"], guest=probe.fixtures["host"]))
+        reverse.verify_fixtures()
+        probe.verify_fixtures()
+        with patch.object(sys, "argv", ["local_menu", "game", "--resume", "copy", "--generation", "1",
+                                       "--reverse-homes"]), patch("sys.stderr"):
+            with self.assertRaises(SystemExit) as exc:
+                local_menu.main()
+            self.assertEqual(exc.exception.code, 2)
+
     def test_local_encounter_collects_static_blockers_before_launch(self):
         probe = local_menu.LocalBox(self.game, self.root, "encounter")
         probe.keys["guest"] = probe.keys["host"]
@@ -744,6 +802,14 @@ class LocalMenuTests(unittest.TestCase):
         data = {"cats": [{"live_location": "assigned"}]}
         with patch.object(probe, "read", return_value=dict(state=state, data=data)):
             self.assertEqual(probe.observe_home("host"), 13)
+            for flags in (None, {"frank": 1, "tracy": False}, {"frank": True}):
+                with patch.dict(state, npc_unlocked=flags):
+                    self.assertEqual(probe.observe_home("host"), 13)
+                    self.assertNotIn("npc_unlocked", probe.report["homes"]["host"])
+            for flags in ({"frank": True, "tracy": False}, {"frank": True, "tracy": True}):
+                with patch.dict(state, npc_unlocked=flags):
+                    self.assertEqual(probe.observe_home("host"), 13)
+                    self.assertEqual(probe.report["homes"]["host"]["npc_unlocked"], flags)
             for field in ("lab_mirror_live", "empty_box_verified", "scene_controllable", "app_layout", "save_idle"):
                 with patch.dict(state, {field: False}):
                     self.assertIsNone(probe.observe_home("host"))

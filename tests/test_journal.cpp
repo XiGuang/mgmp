@@ -867,6 +867,8 @@ int wmain(int argc,wchar_t** argv) {
         const auto& point=book.points.back();
         if (point.target.battle())
             printf("Battle node %u type %u opening %016llx\n",point.target.node.index,point.target.node.type,point.opening);
+        if (point.target.node.type==9)
+            printf("Event node %u type 9\n",point.target.node.index);
         printf("Verified slot %d, generation %llu, target %u, party %zu, map %zu bytes\n",
                slot+1,book.sequence,book.points.back().target.node.type,trip.party().keys.size(),map.size());
         for (int i=0;i<2;++i) {

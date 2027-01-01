@@ -218,12 +218,19 @@ View observe(const Bytes& npc,const Bytes& unlocks) {
         for (const auto& name:chapters) if (has(j.visited,name)) v.visited.push_back(name);
         for (const auto& job:classes)
             if (has(j.pending,Sequence{1,"class_unlock_"+lower(job)})) v.pending_jobs.push_back(job);
+        // Scene membership in v38 is distinct from a goal or tomorrow's availability.
+        for (const auto& intro:{Sequence{3,"frank_caves_intro"},Sequence{5,"tracy_introduction"}}) {
+            if (has(j.pending,intro)) v.pending_intros.push_back(intro.second);
+            if (has(j.seen,intro)) v.seen_intros.push_back(intro.second);
+        }
         for (const auto* npc_id:{"jack","tracy","beanies","steven"})
             if (has(j.goals,Text("unlock_")+npc_id)) v.npc_goals.emplace_back(npc_id);
-        for (const auto& w:j.wins)
-            if (has(chapters,w.chapter) && w.job=="any" && !w.fields[0] &&
-                w.fields[1]==UINT32_MAX && !w.fields[3] && !w.fields[4])
-                v.normal_clears.emplace(w.chapter,w.fields[2]);
+        for (const auto& w:j.wins) {
+            if (!has(chapters,w.chapter) || w.job!="any" || w.fields[0] || w.fields[3] || w.fields[4]) continue;
+            // Both marks set: the total can advance without proving which route won.
+            if (w.fields[1]==UINT32_MAX) v.normal_clears.emplace(w.chapter,w.fields[2]);
+            else if (!w.fields[1]) v.mixed_clears.emplace(w.chapter,w.fields[2]);
+        }
         v.read_journal=true;
     } catch (const Invalid&) {}
     return v;

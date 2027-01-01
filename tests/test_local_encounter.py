@@ -136,6 +136,18 @@ class LocalEncounter(unittest.TestCase):
             self.assertTrue(probe.wait_pair.call_args.args[1]({}))
             probe.dispatch.assert_not_called()
         probe.agent.frontier.reset_mock()
+        probe.report.update(writes_frozen=True, pending_level=dict(readings=[]))
+        probe.wait_pair.return_value = {s: dict(scene='LevelUp') for s in duo.SIDES}
+        failure = lab.Stop('missing_level_offer', 'INCONCLUSIVE')
+        with patch.object(local_adventure, 'run', side_effect=failure):
+            with self.assertRaises(lab.Stop) as stopped:
+                recovery.run(1)
+            self.assertIs(stopped.exception, failure)
+            probe.agent.frontier.assert_called_once()
+            self.assertEqual(probe.agent.frontier.call_args.args[1],
+                             [dict(side=s, scene='LevelUp') for s in duo.SIDES])
+            probe.dispatch.assert_not_called()
+        probe.agent.frontier.reset_mock()
         with patch.object(local_adventure, 'run', side_effect=lab.Stop('unexpected_action_count', 'FAIL')):
             with self.assertRaisesRegex(lab.Stop, 'unexpected_action_count'):
                 recovery.run(1)
@@ -166,7 +178,13 @@ class LocalEncounter(unittest.TestCase):
     def test_suspend_on_first_stable_map(self):
         self.exercise('map')
 
+    def direct_result_after_upgrades(self):  # Separate TCP session, like rejoined_trace.
+        self.run_events(direct=True)
+
     def test_local_event_after_upgrades(self):
+        self.run_events(direct=False)
+
+    def run_events(self, direct):
         console = local_agent.Console()
         responses = []
 
@@ -180,10 +198,10 @@ class LocalEncounter(unittest.TestCase):
                 console.lines.put(json.dumps(dict(at=msg['at'], **item)))
 
         with patch.object(paired, 'emit', answer):
-            self.exercise('run', console)
+            self.exercise('run', console, direct=direct)
         self.assertEqual(responses, [True, False])
 
-    def event_transition(self, probe, peers, logs, dispatch):
+    def event_transition(self, probe, peers, logs, dispatch, direct):
         def append(side, msg, tag='RESUME'):
             with logs[side].open('ab') as stream:
                 stream.write(f'000033 0000 {tag} {msg}\n'.encode('ascii'))
@@ -271,7 +289,11 @@ class LocalEncounter(unittest.TestCase):
                     self.assertEqual(state['event'], dict(observed=False, reason=reason))
                 self.drive(self.g, 'scene event-home')
                 self.assertEqual(probe.read('guest')['state']['event']['available'], [1])
-                self.drive(self.g, 'scene event-guest')
+                if direct:
+                    for game in peers.values():
+                        self.drive(game, 'scene event-direct')
+                else:
+                    self.drive(self.g, 'scene event-guest')
                 for s in peers:
                     append(s, 'checkpoint confirmed gen=3 id=000000000000abcd target=1')
                     append(s, 'entry verified gen=3 type=9 node=2 rng=000000000000abcd attempt=0')
@@ -291,7 +313,7 @@ class LocalEncounter(unittest.TestCase):
 
         return send
 
-    def exercise(self, goal, console=None):
+    def exercise(self, goal, console=None, *, direct=False):
         self.h, port = self.server('control-pair-local')
         key = self.env['MGMP_FIXTURE_KEY']
         self.env['MGMP_FIXTURE_KEY'] = secrets.token_hex(16)
@@ -330,7 +352,7 @@ class LocalEncounter(unittest.TestCase):
         refused('host', int(probe.connected_run), 'precondition')
         probe.roster = probe.pack()
         if goal == 'run':
-            probe.dispatch = self.event_transition(probe, peers, logs, probe.dispatch)
+            probe.dispatch = self.event_transition(probe, peers, logs, probe.dispatch, direct)
         original = paired.Driver.enter_battle
         send = local_adventure.LocalEndpoint.request
 
@@ -457,6 +479,15 @@ class LocalEncounter(unittest.TestCase):
             transient['battle_checks'][0]['status'] = 'PASS'
             with self.assertRaisesRegex(lab.Stop, 'mixed_battle_window'):
                 local_journey.verify_route(probe)
+            if direct:
+                self.assertNotIn('event_id', row['journey'][1])
+                self.assertEqual([v['command'] for v in row['commands'] if v['command'].startswith('event ')],
+                                 ['event finish', 'event finish'])
+                probe.report = bad = copy.deepcopy(row)
+                bad['journey'][1]['event_id'] = 1
+                with self.assertRaises(lab.Stop):
+                    local_journey.verify_route(probe)
+                return
             for fault in ('gap', 'stale', 'wrong_owner', 'missing_command', 'broken_receipt', 'wrong_result',
                           'missing_end', 'shop', 'missing_exit', 'wrong_node', 'truncated_treasure', 'guest_exit', 'missing_shop', 'bad_shop_node'):
                 probe.report = bad = copy.deepcopy(row)

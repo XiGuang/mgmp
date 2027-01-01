@@ -77,6 +77,8 @@ python -B tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --home
 
 已有隔离档案且预检通过时，运行 `python -B -u tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --adventure run --agent`。仅限本机终端，继续使用原有双端控制器、同步检查和退出清理。未加 `--agent` 时仍按原策略执行。
 
+测试双方进度差异时，新开 `--adventure` 可加 `--reverse-homes`，交换两份已核验住宅的分配顺序。事先从离线读数确认哪份进度较高。续接时不可交换。住宅报告 `homes` 中的 `npc_unlocked` 仅记录本机隔离版当前住宅里 Frank、Tracy 的解锁位。字段缺失表示未知。另查个人批准档的 `npc_goals`、`pending_intros`、`seen_intros`，不能用共同冒险档或次日之前的在家状态代替次日到访验证。
+
 - 输入每行一个 JSON 对象，以下 `A` 和 `B` 分别换成本次提示的 `at`。每次确认后重新读取提示。列表下标从 0 开始。
 - 行动提示给出双方已核对的回合、操作者、哈希、队列及可选技能。`current` 各列为槽位、归属、控制器、x、y、当前 HP。`{"at":"A","inspect":true}` 显示此检查点全部分页角色，含不可读和死亡槽位。边界位置可能已过时，当前站位看 `current`。控制器类型不证明敌我关系。
 - `{"at":"A","use":0}` 选择 `skills[0]`，按列表中的 move、attack 或 spell 操作。原版预览会消耗选择机会。收到目标提示后用 `{"at":"B","target":0}` 确认 `targets[0]`。三列为模式、x、y，模式 0 是格子，方向模式按 `origin` 加偏移。预览中不能换技能或切自动。仅当 `end` 为真可用 `{"at":"A","use":"end"}` 结束回合。
@@ -104,9 +106,9 @@ python -B -u tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --resume build/
 
 ### 从地图跨区与战斗重连
 
-本地双端测试人员可在上述续接命令后加 `--interactive`。控制器不代点地图。房主在窗口选唯一可用的跨区出口，两端加载新地图后打开「队伍」，一端点「保存并退出联机冒险」，另一端同意。两端轮流置前，按游戏提示退出到菜单。脚本核对原节点、入场 RNG、四猫、新地图、共同投票及双端断点。新副本可用报告中的 `next_checkpoint` 继续。
+本地双端测试人员可在上述续接命令后加 `--interactive`。控制器不代点地图。房主在窗口从两端共同可用的跨区出口中选一个，两端加载新地图后打开「队伍」，一端点「保存并退出联机冒险」，另一端同意。两端轮流置前，按游戏提示退出到菜单。脚本核对原节点、入场 RNG、四猫、新地图、共同投票及双端断点。新副本可用报告中的 `next_checkpoint` 继续。
 
-若唯一可前进的节点是问号事件，`--interactive` 会提示房主点击节点。等 `Window event choice` 出现后，由指定端在窗口点对应选项（序号从 0 开始）。看到 `Both windows: close the event result` 后，对照两端显示，各自点继续。直接显示结果的事件需要两端均只有继续按钮，不计作玩家选择。若唯一出口是宝箱，等待 `Both windows: open the treasure` 后分别检查原版按钮并开箱。若唯一出口是普通商店，等 `Host window: leave the shop without buying`，只在房主窗口点离店，不购物。核对房主退出回执和客机跟随。两端必须回到原地图的所选节点，再共同暂停。验收复用原有事件归属、可选项、节点哈希和选择回执。自动流程能同时验收按钮禁用和两端显示后可合并此路径。
+若唯一可用的非战斗节点是问号事件，`--interactive` 会提示房主点击节点。等 `Window event choice` 出现后，由指定端在窗口点对应选项（序号从 0 开始）。看到 `Both windows: close the event result` 后，对照两端显示，各自点继续。直接显示结果的事件需要两端均只有继续按钮，不计作玩家选择。事件中断后可从双方记录一致的入场断点重进原事件，须核对原节点和地图大小。若唯一出口是宝箱，等待 `Both windows: open the treasure` 后分别检查原版按钮并开箱。若唯一出口是普通商店，等 `Host window: leave the shop without buying`，只在房主窗口点离店，不购物。核对房主退出回执和客机跟随。两端必须回到原地图的所选节点，再共同暂停。验收复用原有事件归属、可选项、节点哈希和选择回执。自动流程能同时验收按钮禁用和两端显示后可合并此路径。
 
 两端投票后保持值守。若一端仍在地图，脚本会提示检查对应窗口。仅当游戏明确提示手动退出时，才在该窗口按一次 Esc。不得点击放弃冒险。两端提交了暂停断点也不能代替回菜单证明。
 
@@ -118,7 +120,7 @@ python -B -u tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --resume build/
 
 本地 `--resume` 配合 `--agent` 时，长战斗完成同一场的 64 次已同步操作后，清除剩余自动操作，只接受新提示下的逐步手动决策，最多再操作 64 次。旧提示及 `auto` 不生效。等待超时、异常、缺失回执仍停止，达到上限仍为 `INCONCLUSIVE`。普通自动场景和独立策略回放保持原上限。
 
-战斗续接中出现 `Read-only inspection after` 时，本次操作已超时，控制通道已关闭。沿用 `route_frontier` 的当前 `at`，只用 `inspect` 核对两端场景、`stop` 结束观察。无人回应 120 秒后清理。此阶段不得继续发送游戏操作，观察到后续界面也不补判原回执。
+战斗续接中出现 `Read-only inspection after` 时，操作或战后升级采样未确认，控制通道已关闭。沿用 `route_frontier` 的当前 `at`，只用 `inspect` 核对两端场景、`stop` 结束观察。无人回应 120 秒后清理。此阶段不得继续发送游戏操作，观察到后续界面也不补判原回执。
 
 当原生槽位选择可在隔离构建内提供同等的路径、身份和授权保护时，退役专用开面板命令。统一地图驱动能覆盖同等窗口交互与双日志验证时再合并此入口。
 

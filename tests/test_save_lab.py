@@ -99,14 +99,49 @@ class Saves(unittest.TestCase):
         images = [image('journal'), image('hard-journal')]
         a, b = saves.project(*images)
         self.assertEqual(a['journal'], dict(visited=['sewers'], normal_clears={'sewers': 3},
-                                            pending_jobs=[], npc_goals=[]))
+                                            pending_jobs=[], npc_goals=[], pending_intros=[], seen_intros=[],
+                                            mixed_clears={}))
         self.assertEqual(b['journal']['normal_clears'], {})
+        self.assertEqual(b['journal']['mixed_clears'], {'sewers': 3})
+        other, = saves.project(images[1])
+        other['journal']['mixed_clears']['sewers'] += 1
+        self.assertTrue(templates.differences([b, other], [[1, 2]] * 2)['journal'])
         self.assertEqual(set(a['unlocks']['classes']), {'Colorless', 'Medic', 'Thief'})
         self.assertEqual(a['unlocks']['bosses'], ['ratking'])
         delta = saves.difference(images, [a, b])
         self.assertEqual(set(delta['progress']), {'journal'})
         self.assertEqual(delta['progress']['journal']['after'], b['journal'])
         self.assertNotIn('special_healthidol', json.dumps(a))
+
+    def test_scene_queue_is_distinct_from_goals_and_seen_scenes(self):
+        original = image('intro')
+        with sqlite3.connect(':memory:') as db:
+            db.deserialize(original)
+            blob, = db.execute("SELECT data FROM files WHERE key='npc_progress'").fetchone()
+        db.close()
+        # Move the boundary between pending and seen, leaving goals unchanged.
+        import struct
+        scene = struct.pack('<IQ', 5, 18) + b'tracy_introduction'
+        frank = struct.pack('<IQ', 3, 17) + b'frank_caves_intro'
+        def count(n):
+            return struct.pack('<Q', n)
+        before = count(2) + frank + scene + count(1)
+        self.assertEqual(blob.count(before), 1)
+        def change(after):
+            return altered(original, "UPDATE files SET data=? WHERE key='npc_progress'", (blob.replace(before, after),))
+        seen = change(count(1) + frank + count(2) + scene)
+        wrong = change(before.replace(scene, b'\x03' + scene[1:]))
+        a, b = saves.project(original, seen)
+        c, = saves.project(wrong)
+        for view in (a, b, c):
+            self.assertEqual(view['journal']['npc_goals'], ['tracy'])
+        self.assertEqual(a['journal']['pending_intros'], ['frank_caves_intro', 'tracy_introduction'])
+        self.assertEqual(a['journal']['seen_intros'], [])
+        self.assertEqual(b['journal']['seen_intros'], ['tracy_introduction'])
+        for view in (b, c):
+            self.assertEqual(view['journal']['pending_intros'], ['frank_caves_intro'])
+        self.assertEqual(c['journal']['seen_intros'], [])
+        self.assertTrue(templates.differences([b, c], [[1, 2]] * 2)['tasks'])
 
     def test_missing_and_unknown_sections_do_not_claim_locked_or_earned(self):
         home, normal = saves.project(self.original, image('journal'))

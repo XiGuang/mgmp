@@ -362,6 +362,7 @@ class LocalHome(LocalMenu):
         super().__init__(game, build)
         self.report.update(scenario="local-home", uncovered=["adventure", "battle", "settlement"])
         self.fixtures = {}
+        self.reverse_homes = False
 
     def stage_homes(self):
         # Only copies of uniquely identified, backed-up homes. Neither private
@@ -386,7 +387,7 @@ class LocalHome(LocalMenu):
                 raise lab.Stop("invalid_home")
             homes[backup] = digest
         lab.check(len(homes) == 2 and len(set(homes.values())) == 2, "need_two_distinct_homes")
-        for role, source in zip(("host", "guest"), sorted(homes)):
+        for role, source in zip(("host", "guest"), sorted(homes, reverse=self.reverse_homes)):
             account = self.accounts[role]
             pending = self.root / role / "pending" / account.name / "campaign01.sav"
             pending.parent.mkdir(parents=True)
@@ -432,6 +433,9 @@ class LocalHome(LocalMenu):
                 and evidence["app_layout"] is True and evidence["save_idle"] is True
                 and not state.get("cats_truncated") and roster and matched == len(cats)
                 and evidence["empty_box"] is True):
+            flags = state.get("npc_unlocked")
+            if isinstance(flags, dict) and all(type(flags.get(k)) is bool for k in ("frank", "tracy")):
+                evidence["npc_unlocked"] = {k: flags[k] for k in ("frank", "tracy")}
             return state["tick_ms"]
         return None
 
@@ -655,6 +659,8 @@ def main():
                       help="Stop at the shared map, after one battle, or follow verified native route choices")
     parser.add_argument("--interactive", action="store_true", help="Use native windows, or cross areas and suspend via UI after --resume")
     mode.add_argument("--resume", type=Path, help="Resume a protected two-owner map copy and return home")
+    parser.add_argument("--reverse-homes", action="store_true",
+                        help="Swap the two verified home sources for a fresh local adventure only")
     parser.add_argument("--review-ui", action="store_true", help="Leave all return review decisions to the two game windows")
     parser.add_argument("--generation", type=int, help="Require this exact common checkpoint")
     parser.add_argument("--build", type=Path)
@@ -666,6 +672,8 @@ def main():
         parser.error("--resume and a positive --generation must be specified together")
     if args.interactive and (args.mod or args.home or args.box or args.adventure or args.review_ui):
         parser.error("--interactive accepts only native windows or --resume")
+    if args.reverse_homes and not args.adventure:
+        parser.error("--reverse-homes requires a fresh --adventure")
     if args.review_ui and not args.resume:
         parser.error("--review-ui requires --resume")
     if args.agent and args.adventure != "run" and (not args.resume or args.review_ui):
@@ -683,6 +691,9 @@ def main():
         probe = LocalResume(game, build, args.resume, args.generation, review_ui=args.review_ui, interactive=args.interactive)
     elif args.box or args.adventure:
         probe = LocalBox(game, build, args.adventure or "box")
+        if args.reverse_homes:
+            probe.reverse_homes = True
+            probe.report["reverse_homes"] = True
     elif args.home:
         probe = LocalHome(game, build)
     else:

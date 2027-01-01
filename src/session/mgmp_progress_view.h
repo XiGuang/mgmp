@@ -7,7 +7,8 @@ namespace mgmp::expedition::progress {
 struct View {
     bool read_unlocks=false,read_journal=false;
     std::vector<std::string> jobs,bosses,visited,pending_jobs,npc_goals;
-    std::map<std::string,uint32_t> normal_clears;
+    std::vector<std::string> pending_intros,seen_intros;
+    std::map<std::string,uint32_t> normal_clears,mixed_clears;
 };
 View observe(const Bytes& npc,const Bytes& unlocks);
 } // namespace mgmp::expedition::progress

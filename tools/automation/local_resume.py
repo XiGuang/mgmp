@@ -41,11 +41,14 @@ def manifest(root, account):
     return files
 
 
-def verify_copy(output, side, generation, battle=None):
+def verify_copy(output, side, generation, battle=None, *, event=False):
     match = re.search(rb"^Resume (host|guest) ([0-9a-f]{16}) ([0-9a-f]{16}) (\d+) (\d+) 0\r?$", output, re.M)
-    kind = battle["type"] if battle else 0
+    # Interrupted events reopen the map before the choice. Only the attended
+    # event path may use this point, and both journals must name the same node.
+    node = re.search(rb"^Event node (\d+) type 9\r?$", output, re.M) if event and not battle else None
+    kind = battle["type"] if battle else (9 if node else 0)
     lab.check(match and match[1].decode() == side and int(match[4]) == generation and
-              int(match[5]) == (battle["count"] if battle else 0) and
+              (int(node[1]) < int(match[5]) if node else int(match[5]) == (battle["count"] if battle else 0)) and
               f"Verified slot 1, generation {generation}, target {kind}, party 4, map ".encode() in output,
               "wrong_checkpoint")
     pair = str(int(match[2], 16)), match[3].decode()
@@ -54,7 +57,7 @@ def verify_copy(output, side, generation, battle=None):
         found = re.search(rb"^" + prefix + rb"([0-9a-f]{16})\r?$", output, re.M)
         lab.check(5 <= kind <= 8 and found and int(found[1], 16), "missing_opening")
         return (*pair, found[1].decode())
-    return pair
+    return (*pair, int(node[1]), int(match[5])) if node else pair
 
 
 def verify_redirect(messages, generation, image):
@@ -84,6 +87,10 @@ def exit_choice(readings, generation, kind=4, *, refresh=None, console=None):
     point = readings[0]["host"]["map"]
     choices = [e["index"] for e in edges or [] if e["stable"] and e["type"] == kind and
                e["host"] == "available" and e["guest"] == "available"]
+    # Only the human-operated area crossing may branch. The actual node
+    # is bound by both native entry receipts, never chosen by index order.
+    if kind == 3 and len(choices) > 1:
+        return dict(fingerprint=point["fingerprint"], at=point["at"], candidates=choices, type=kind)
     if len(choices) != 1:
         if refresh:
             if console is None:
@@ -96,10 +103,18 @@ def exit_choice(readings, generation, kind=4, *, refresh=None, console=None):
     return dict(fingerprint=point["fingerprint"], at=point["at"], node=choices[0], type=kind)
 
 
+def route_stop(available):
+    # A hard battle can be offered beside the normal noncombat path.
+    other = [k for k in available if k not in range(5, 9)]
+    return other[0] if other in ([9], [12], [13]) else 3
+
+
 def area_trace(messages, choice, generation, final):
     entries = [m for tag, m in messages if tag == "RESUME" and m.startswith(("entry verified", "joint suspend"))]
-    prefix = f"entry verified gen={generation+1} type={choice['type']} node={choice['node']} rng="
-    lab.check(len(entries) == 2 and re.fullmatch(prefix + r"[0-9a-f]{16} attempt=0", entries[0])
+    nodes = choice.get("candidates", [choice.get("node")]) if choice["type"] == 3 else [choice.get("node")]
+    prefix = f"entry verified gen={generation+1} type={choice['type']} node="
+    lab.check(len(entries) == 2 and any(re.fullmatch(prefix + str(node) + r" rng=[0-9a-f]{16} attempt=0",
+                                                    entries[0]) for node in nodes)
               and re.fullmatch(r"joint suspend ticket=\d+ gen=" + str(final), entries[1]),
               "missing_area_receipts", "INCONCLUSIVE")
     return tuple(entries)
@@ -206,7 +221,8 @@ class LocalResume(LocalBox):
             checker = self.bin.parent / "tests/Release/test_journal.exe"
             result = lab.run([checker, "--check-copy", pending / account / "campaign01.sav"])
             lab.check(not result.returncode and manifest(pending, account) == files, "bad_journal")
-            info = verify_copy(result.stdout, side, self.generation, self.recovery.target if self.recovery else None)
+            info = verify_copy(result.stdout, side, self.generation, self.recovery.target if self.recovery else None,
+                               event=self.interactive and not self.agent)
             if self.recovery:
                 lab.check(info == self.recovery.expected, "unbound_opening", "FAIL")
             lab.check(self.expected in (None, info), "different_checkpoints")
@@ -288,6 +304,8 @@ class LocalResume(LocalBox):
                           "missing_unlock", "INCONCLUSIVE")
         if entries:
             lab.check(len(set(entries)) == 1, "return_rng_changed", "FAIL")
+            if "candidates" in self.report.get("area_exit", {}):
+                self.report["area_exit"]["node"] = int(re.search(r"node=(\d+)", entries[0][0])[1])
 
     def wait_pair(self, name, ready, *, restored=True):
         attended = (self.review_ui and name in ("pick", "approval", "delivery", "home")) or name in ("cross_area", "opening", "reconnect", "event_ui")
@@ -343,13 +361,14 @@ class LocalResume(LocalBox):
 
         if self.interactive:
             edges = checked_edges(readings, self.generation)
+            if len(self.expected) == 4:
+                return self.follow_exit(readings, on_map, port, refresh, 9)
             available = [e["type"] for e in edges or [] if e["host"] == "available"]
             if self.agent or (edges and len(edges) == 1 and 5 <= edges[0]["type"] <= 8):
                 kind = available[0] if len(available) == 1 and 5 <= available[0] <= 8 else None
                 choice = exit_choice(readings, self.generation, kind, refresh=refresh, console=self.agent)
                 return self.enter_combat(readings, choice, port)
-            kind = available[0] if available in ([9], [12], [13]) else 3
-            return self.follow_exit(readings, on_map, port, refresh, kind)
+            return self.follow_exit(readings, on_map, port, refresh, route_stop(available))
         selection = self.report["return_choice"] = exit_choice(readings, self.generation, refresh=refresh)
         self.mark("exact_map_restored")
         self.dispatch("host", "map select", selection=selection)
@@ -425,18 +444,12 @@ class LocalResume(LocalBox):
             second = self.wait_pair("event_ui", ready)
             lab.check(all(state["resume"]["generation"] == self.generation+1 for views in (first, second)
                           for state in views.values()), "wrong_event_generation", "FAIL")
-            # Some nodes open directly on the sole result. Validate that
-            # button like an ending, but require NO choice in either log.
-            direct = not button and not ending and first["host"]["event"]["ending"] is True
-            expected = decision
-            if direct:
-                expected = first["host"]["event"]["owner"], dict(index=0, count=1)
-            result = local_journey.event_point(second, entry, expected)
-            lab.check(result and result == local_journey.event_point(first, entry, expected)
+            result = local_journey.event_point(second, entry, decision)
+            lab.check(result and result == local_journey.event_point(first, entry, decision)
                       and all(second[s]["tick_ms"] > first[s]["tick_ms"] for s in duo.SIDES)
                       and local_journey.matching_logs(files, offsets, entry, decision),
                       "unconfirmed_event_ui", "INCONCLUSIVE")
-            if direct:
+            if not button and not ending and isinstance(result, dict):
                 self.report["direct_result"] = result
                 print("Both windows: close the sole event result", flush=True)
                 return None
@@ -458,6 +471,8 @@ class LocalResume(LocalBox):
         self.mark("exact_map_restored")
         keys = readings[0]["host"]["resume"]["keys"]
         count = readings[0]["host"]["map"]["count"]
+        if len(self.expected) == 4:
+            lab.check((choice["node"], count) == self.expected[2:], "restored_event_changed", "FAIL")
         gen = self.generation + 2
 
         def arrived(state):
@@ -472,7 +487,7 @@ class LocalResume(LocalBox):
             print("Host window: select", stop, choice["node"], flush=True)
             decision = self.observe_event(entry, files, offsets)
         else:
-            print("Host window: select area exit", choice["node"], flush=True)
+            print("Host window: select area exit", choice.get("node", choice.get("candidates")), flush=True)
         first = self.wait_pair("cross_area", arrived)
         time.sleep(.3)
         second = self.wait_pair("cross_area", arrived)

@@ -116,7 +116,9 @@ struct Labels {
         r["unlocks"]=nullptr;
         if (view.read_journal)
             r["journal"]={{"visited",view.visited},{"normal_clears",view.normal_clears},
-                          {"pending_jobs",view.pending_jobs},{"npc_goals",view.npc_goals}};
+                          {"mixed_clears",view.mixed_clears},
+                          {"pending_jobs",view.pending_jobs},{"npc_goals",view.npc_goals},
+                          {"pending_intros",view.pending_intros},{"seen_intros",view.seen_intros}};
         if (view.read_unlocks)
             r["unlocks"]={{"classes",view.jobs},{"bosses",view.bosses}};
         return r;

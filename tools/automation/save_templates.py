@@ -267,8 +267,10 @@ def differences(views, pairs):
         result.update(journal=None, tasks=None)
     else:
         result['journal'] = (set(left['visited']) != set(right['visited'])
-                             or left['normal_clears'] != right['normal_clears'])
-        result['tasks'] = any(set(left[k]) != set(right[k]) for k in ('pending_jobs', 'npc_goals'))
+                             or left['normal_clears'] != right['normal_clears']
+                             or left['mixed_clears'] != right['mixed_clears'])
+        result['tasks'] = any(set(left[k]) != set(right[k]) for k in
+                              ('pending_jobs', 'npc_goals', 'pending_intros', 'seen_intros'))
     # Match the native progression merger's value() for absent counters.
     result['flags'] = any(a['flags'].get(k, 0) != b['flags'].get(k, 0)
                           for k in a['flags'].keys() | b['flags'].keys())
