@@ -169,6 +169,14 @@ void legacy_layout(Json& out) {
         && director && read(director,kDir_SaveFile_Db,db) && db
         && read(director,kDir_SaveFile_Db+kSQLSF_TransactionStack,depth) && depth==0
         && read(director,kDir_SaveFile_Backup,backup) && backup==0;
+    // Same personal NPC slots as HousePipe. A missing read is not a locked NPC.
+    const void* progress=nullptr;
+    uint8_t frank=2,tracy=2;
+    constexpr auto unlocked=kGProg_NpcProgress+kNpcProg_Unlocked;
+    if (out.at("save_idle")==true && read(director,kDir_GlobalProg,progress)
+        && read(progress,unlocked+3*kNpcProg_Stride,frank) && frank<=1
+        && read(progress,unlocked+5*kNpcProg_Stride,tracy) && tracy<=1)
+        out["npc_unlocked"]={{"frank",frank==1},{"tracy",tracy==1}};
 }
 #endif
 

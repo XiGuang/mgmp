@@ -433,6 +433,9 @@ class LocalHome(LocalMenu):
                 and evidence["app_layout"] is True and evidence["save_idle"] is True
                 and not state.get("cats_truncated") and roster and matched == len(cats)
                 and evidence["empty_box"] is True):
+            flags = state.get("npc_unlocked")
+            if isinstance(flags, dict) and all(type(flags.get(k)) is bool for k in ("frank", "tracy")):
+                evidence["npc_unlocked"] = {k: flags[k] for k in ("frank", "tracy")}
             return state["tick_ms"]
         return None
 

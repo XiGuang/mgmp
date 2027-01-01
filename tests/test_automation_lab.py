@@ -802,6 +802,14 @@ class LocalMenuTests(unittest.TestCase):
         data = {"cats": [{"live_location": "assigned"}]}
         with patch.object(probe, "read", return_value=dict(state=state, data=data)):
             self.assertEqual(probe.observe_home("host"), 13)
+            for flags in (None, {"frank": 1, "tracy": False}, {"frank": True}):
+                with patch.dict(state, npc_unlocked=flags):
+                    self.assertEqual(probe.observe_home("host"), 13)
+                    self.assertNotIn("npc_unlocked", probe.report["homes"]["host"])
+            for flags in ({"frank": True, "tracy": False}, {"frank": True, "tracy": True}):
+                with patch.dict(state, npc_unlocked=flags):
+                    self.assertEqual(probe.observe_home("host"), 13)
+                    self.assertEqual(probe.report["homes"]["host"]["npc_unlocked"], flags)
             for field in ("lab_mirror_live", "empty_box_verified", "scene_controllable", "app_layout", "save_idle"):
                 with patch.dict(state, {field: False}):
                     self.assertIsNone(probe.observe_home("host"))
