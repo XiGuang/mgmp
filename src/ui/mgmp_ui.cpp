@@ -20,6 +20,9 @@
 #include "backends/imgui_impl_opengl3.h"
 
 #include "mgmp_config.h"
+#if defined(MGMP_LOCAL_HOME_PROBE) && defined(MGMP_LIVE_CONTROL)
+#include "mgmp_control.h"
+#endif
 #include "mgmp_build.h"
 #include "mgmp_tuning.h"
 #include "mgmp_log.h"
@@ -1134,8 +1137,10 @@ void draw_resume_lobby(const continuity::View& v) {
         ImGui::EndDisabled();
         if (net_active() && menu::skin::button(tr("Disconnect","断开连接"))) session_request_disconnect();
     }
-    if (strcmp(session_status(),"off")) ImGui::TextWrapped("%s",problem(session_status()));
-    if (session_last_action()[0]=='!') ImGui::TextWrapped("%s",problem(session_last_action()));
+    const auto status=problem(session_status());
+    if (strcmp(status,"off")) ImGui::TextWrapped("%s",status);
+    const auto action=session_last_action();
+    if (action[0]=='!' && strcmp(problem(action),status)) ImGui::TextWrapped("%s",problem(action));
 }
 
 // These notices must never absorb clicks on the real Next / Close buttons.
@@ -1540,10 +1545,10 @@ void ui_on_swap(void* window) {
     }
 
     const bool halted = lockstep_halted();
-#if !defined(MGMP_LOCAL_MENU_PROBE) || !defined(MGMP_LIVE_CONTROL)
-    // The local dual controller owns the one foreground Escape per peer.
-    pump_pause_key();
+#if defined(MGMP_LOCAL_HOME_PROBE) && defined(MGMP_LIVE_CONTROL)
+    if (!control::owns_pause()) // Only CLI votes have a separate foreground Escape sender.
 #endif
+        pump_pause_key();
     const bool resume=continuity::blocks_input();
     const bool rewards=expedition::native_review();
     if (resume || rewards || expedition::route_view().active()) g.visible=false;

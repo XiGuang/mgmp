@@ -118,6 +118,12 @@ bool owns_prep() {
         box.fingerprint()==prepared.roster && box.local().cats[0].key==prepared.ids[0] &&
         box.local().cats[1].key==prepared.ids[1];
 }
+uint64_t action_run() {
+#ifdef MGMP_LOCAL_HOME_PROBE
+    if (resumed_battle()) return expedition::trip().id();
+#endif
+    return prepared.run;
+}
 bool permitted(Op op) {
 #ifdef MGMP_LAB_PAIR
     if (!pair::writes_allowed()) return false;
@@ -126,10 +132,14 @@ bool permitted(Op op) {
 #ifdef MGMP_LOCAL_HOME_PROBE
     if (op==Op::Disconnect) return net_active() && session_native_box() &&
         expedition::trip().stage()==expedition::Stage::Picking && page()==Page::Menu;
-    if (op==Op::Host || op==Op::Join)
+    if (op==Op::Host || op==Op::Join || op==Op::ResumeBattle)
         return solo() && !savefile_local_selected() && page()==Page::Menu;
     if (!local_pair()) return false;
     if (settlement_op(op)) return bound_resume();
+    if (resumed_battle()) {
+        if (op==Op::LevelSelect) return level_page(action_run());
+        if (battle_op(op)) return !solo_battle_op(op) && combat_page(action_run());
+    }
     if (op==Op::MapSelect && bound_resume()) return map_page(expedition::trip().id());
     if (event_op(op)) return prepared.valid() && event_page(prepared.run,shop_op(op));
     if (op==Op::Suspend) {
@@ -405,6 +415,10 @@ void start(Op op,const Arguments& args) {
     if (op==Op::SteamApprove) session_room_decide(pair::link().peer(),attempt,true);
 #endif
 #ifdef MGMP_LOCAL_HOME_PROBE
+    if (op==Op::ResumeBattle) {
+        if (!select_resume(false,true) && !select_resume(true,true)) return finish("refused","invalid_resume");
+        return finish("success","battle_slot_presented");
+    }
     if ((op==Op::Host || op==Op::Join) && !select_resume(op==Op::Join))
         return finish("refused","invalid_resume");
     if (settlement_op(op)) settle(op,args);
@@ -497,7 +511,7 @@ void advance() {
         }
 #endif
         case Op::LevelSelect:
-            if (!combat_session(prepared.run) || !inspect::level::confirmed(upgrade(r.args)))
+            if (!combat_session(action_run()) || !inspect::level::confirmed(upgrade(r.args)))
                 return finish("failed","level_choice_changed");
             return finish("success","level_choice_observed");
         case Op::MapSelect: {
@@ -514,7 +528,7 @@ void advance() {
         }
         case Op::SelectSkill:
         case Op::SoloSelectSkill: {
-            if (!combat_page(prepared.run)) return finish("failed","scene_or_profile_changed");
+            if (!combat_page(action_run())) return finish("failed","scene_or_profile_changed");
             const auto result=observe_selection(r.args,r.battle,r.other);
             if (result==BattleResult::Observed) finish("success","skill_preview_observed");
             else if (result==BattleResult::Changed) finish("failed","skill_preview_changed");
@@ -524,7 +538,7 @@ void advance() {
         case Op::ConfirmTarget:
         case Op::SoloEndTurn:
         case Op::EndTurn: {
-            if (!combat_session(prepared.run))
+            if (!combat_session(action_run()))
                 return finish("failed","roster_or_session_changed");
             const auto verdict=observe_action(r.args,r.battle,confirm_op(r.op));
             if (verdict==BattleResult::Observed)
@@ -743,6 +757,7 @@ struct Server {
 } // namespace
 
 #ifdef MGMP_LOCAL_HOME_PROBE
+bool owns_pause() noexcept {return suspend_run!=0;}
 bool local_pair() noexcept {
     const auto& t=expedition::trip();
     return enabled() && redirect_ready() && !steam::active() && !session_request_pending() &&

@@ -35,6 +35,63 @@ class ResumeTests(unittest.TestCase):
             with self.assertRaisesRegex(lab.Stop, "map_changed"):
                 console.frontier("current", [], changed)
 
+    def test_reconnect_requires_verified_opening_and_next_map(self):
+        from automation import local_reconnect, paired
+        t = dict(type=5, node=1)
+        lines = [("RESUME", "entry verified gen=30 type=5 node=1 rng=1234567890abcdef attempt=0"),
+                 ("RESUME", "opening verified gen=30 hash=0123456789abcdef")]
+        prefix = [("RESUME", "both maps ready gen=30 attempt=0 auto_entry=1"),
+                  ("NODEHASH", "node 0123456789abcdea at node entry AGREES with peer 1 (rng+history+cats+inventory)")]
+        local_reconnect.verify_opening(prefix + lines, t, 30, "0123456789abcdef", "host")
+        for bad in (prefix[:1], prefix[1:], prefix + prefix):
+            with self.assertRaises(lab.Stop):
+                local_reconnect.verify_opening(bad + lines, t, 30, "0123456789abcdef", "host")
+        for bad in (lines[:1], lines + lines, [lines[0], ("RESUME", lines[1][1].replace("verified", "observed"))]):
+            with self.assertRaises(lab.Stop):
+                local_reconnect.verify_opening(prefix + bad, t, 30, "0123456789abcdef", "host")
+        team = {s: [dict(tag=str(i+j)*32, owner=s, source="verified_launch") for j in range(2)]
+                for s, i in (("host", 1), ("guest", 3))}
+        rows = {s: dict(state=dict(role=s, connected=True, pair=dict(matched=True), stage="adventure", scene="Map",
+                                   controllable=True, switching=False, starts=0),
+                        map=dict(observed=True, checkpoint=31, journey="a"*32, count=21, at=1, frame=2,
+                                 fingerprint="b"*16, receipt="c"*32, party=dict(four=True, members=sum(team.values(), []))))
+                for s in team}
+        choice = dict(checkpoint=30, journey="a"*32)
+        self.assertEqual(paired.map_checkpoint(rows, team, choice)[0][1], 1)
+        for bad in (dict(choice, checkpoint=29), dict(choice, journey="d"*32), dict(act="alley")):
+            with self.assertRaises(lab.Stop):
+                paired.map_checkpoint(rows, team, bad)
+        rows["guest"]["map"]["checkpoint"] = 30
+        self.assertIsNone(paired.map_checkpoint(rows, team, choice))
+        rows["guest"]["map"]["checkpoint"] = 31
+        rows["guest"]["state"]["starts"] = 1
+        with self.assertRaises(lab.Stop):
+            paired.map_checkpoint(rows, team, choice)
+
+    def test_missing_or_foreign_restart_trace_stops_before_play(self):
+        from automation.local_reconnect import check_record
+        point = dict(turn=0, battle_id="b"*16)
+        target = dict(node=1, type=5)
+        rows = {s: dict(trace=dict(source="open", combat=dict(
+            **target, entered=True, generation=30, battle_id=point["battle_id"], host=s=="host",
+            control_checked=True, barrier_open=True, issue=None, turns=1, agreed=1))) for s in ("host", "guest")}
+        check_record(rows, target, 30, point)
+        good = rows["guest"]["trace"]["combat"]
+        for bad in (None, dict(good, agreed=0), dict(good, issue="missing_opening"),
+                    dict(good, host=True), dict(good, generation=31), dict(good, battle_id="a"*16)):
+            rows["guest"]["trace"]["combat"] = bad
+            with self.assertRaises(lab.Stop):
+                check_record(rows, target, 30, point)
+
+    def test_area_receipts(self):
+        lines = [("RESUME", "entry verified gen=27 type=3 node=20 rng=1234567890abcdef attempt=0"),
+                 ("RESUME", "joint suspend ticket=1 gen=29")]
+        choice = dict(node=20)
+        self.assertEqual(local_resume.area_trace(lines, choice, 26, 29), tuple(v for _, v in lines))
+        for wrong in (lines[:1], lines[::-1], lines + lines, [("RESUME", lines[0][1].replace("20", "15")), lines[1]]):
+            with self.assertRaises(lab.Stop):
+                local_resume.area_trace(wrong, choice, 26, 29)
+
     def test_play_cannot_bind_to_handshake_trip(self):
         selected = ("RESUME", "selected gen=26 fallback=0 image=abc")
         play = ("HOME", "verified private profile and Play button")
@@ -54,6 +111,18 @@ class ResumeTests(unittest.TestCase):
             with self.assertRaises(lab.Stop):
                 local_resume.verify_copy(bad, "host", 26)
 
+    def test_interrupted_opening_is_not_a_map(self):
+        row = (b"Resume host 0000000000000001 0000000000000002 30 15 0\n"
+               b"Battle node 1 type 5 opening 00000000000000ab\n"
+               b"Verified slot 1, generation 30, target 5, party 4, map 61440 bytes")
+        choice = dict(type=5, count=15, node=1)
+        self.assertEqual(local_resume.verify_copy(row, "host", 30, choice)[2], "00000000000000ab")
+        for bad in (None, dict(choice, node=2), dict(choice, count=22), dict(choice, type=6)):
+            with self.assertRaises(lab.Stop):
+                local_resume.verify_copy(row, "host", 30, bad)
+        with self.assertRaises(lab.Stop):
+            local_resume.verify_copy(row.replace(b"ab", b"00"), "host", 30, choice)
+
     def test_exact_resume_and_stable_exit(self):
         def pair(sample):
             return {s: dict(resume=dict(generation=26, keys=[1, 2, 3, 4]),
@@ -61,7 +130,8 @@ class ResumeTests(unittest.TestCase):
                                      direct_status='observed', direct_combat=[],
                                      direct_other=[dict(index=i, type=k, ready=True, reason="available")
                                                    for i, k in ((15, 4), (20, 3))])) for s in ("host", "guest")}
-        self.assertEqual(local_resume.home_choice([pair(1), pair(2)], 26)["node"], 15)
+        self.assertEqual(local_resume.exit_choice([pair(1), pair(2)], 26)["node"], 15)
+        self.assertEqual(local_resume.exit_choice([pair(1), pair(2)], 26, 3)["node"], 20)
         for change in ("generation", "keys", "exit", "stale"):
             current = pair(2)["guest"]
             if change == "generation":
@@ -73,7 +143,7 @@ class ResumeTests(unittest.TestCase):
             else:
                 current["map"]["sample_ms"] = 1
             with self.assertRaises(lab.Stop):
-                local_resume.home_choice([pair(1), dict(pair(2), guest=current)], 26)
+                local_resume.exit_choice([pair(1), dict(pair(2), guest=current)], 26)
 
     def test_only_verified_retirements_leave_roster(self):
         rows = [dict(id=i, survived=True, retired=True) for i in (3, 4)]

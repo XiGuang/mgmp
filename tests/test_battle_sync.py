@@ -1,5 +1,6 @@
 """Synthetic paired input checkpoints, offline CLI and driver stop conditions."""
 import copy
+import queue
 import json
 from pathlib import Path
 import subprocess
@@ -9,7 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
-from automation import battle_player, battle_return, battle_sync as sync, encounter_report, paired, lab, policy_replay
+from automation import local_agent, battle_player, battle_return, battle_sync as sync, encounter_report, paired, lab, policy_replay
 
 
 def samples(frame=1):
@@ -507,6 +508,44 @@ class Previews(unittest.TestCase):
         self.assertEqual(event['targets'], [dict(mode=0, x=5, y=2), dict(mode=0, x=4, y=3)])
         self.assertNotIn('end_point', event)
         return event['confirm_point']
+
+    def test_hover_invalidates_prompt_and_requires_fresh_consent(self):
+        old = self.select_target()
+        console = local_agent.Console()
+        # Three polls for the changed cursor and new grant before the usual preflight.
+        self.readings[:0] = [copy.deepcopy(self.readings[0]) for _ in range(3)]
+        for frame, pair in enumerate(self.readings, 17):
+            for row in pair.values():
+                row['battle']['input']['frame'] = frame
+            if frame < 22:
+                pair['guest']['battle']['input']['preview']['target'] = [4, 4]
+
+        def answer(timeout):
+            token = next(tokens)
+            if token is None:
+                raise queue.Empty
+            return json.dumps(dict(at=token or self.driver.last_agreed['event']['confirm_point'], target=0))
+
+        tokens = iter([None, old, ''])
+        with patch.object(console.lines, 'get', side_effect=answer), patch.object(paired, 'emit') as emit:
+            fresh, goal = console.target(self.driver, self.driver.last_agreed['event'], [3, 4])
+        self.assertNotEqual(fresh['confirm_point'], old)
+        emit.assert_called_with(dict(event='rejected', at=fresh['confirm_point']))
+        self.assertEqual(len(self.writes), 1)
+        self.driver.confirm_target(fresh['confirm_point'], goal)
+        self.assertEqual(len(self.writes), 2)
+        self.assertEqual(sync.target_audit(self.report.report)['reason'], 'ability_applied_both')
+
+    def test_hover_cannot_hide_new_legal_list(self):
+        self.select_target()
+        poll = self.readings[0]['guest']['battle']['input']
+        poll['preview']['target'] = [4, 4]
+        poll['legal_targets']['values'].pop()
+        console = local_agent.Console()
+        with patch.object(console.lines, 'get', side_effect=queue.Empty), patch.object(paired, 'emit'):
+            with self.assertRaisesRegex(lab.Stop, 'point_changed'):
+                console.target(self.driver, self.driver.last_agreed['event'], [3, 4])
+        self.assertEqual(len(self.writes), 1)
 
     def test_dispatched_ability_is_not_a_second_external_action(self):
         self.report.report.update(generation=1, started='unit', kit_commit='c'*40, mode='fixture')

@@ -67,6 +67,9 @@ def preflight(probe, issues):
         required["mgmp.dll"] += ("local_events", "event_choice_observed", "event_closed", "treasure_returned", "shop_returned")
     if probe.goal == "resume":
         required["mgmp_ctl.exe"] += ("settlement pick", "settlement approve", "settlement apply", "settlement reopen")
+        if getattr(probe, "agent", None):
+            required["mgmp_ctl.exe"] += ("session resume-battle",)
+            required["mgmp.dll"] += ("battle_slot_presented",)
         required["mgmp.dll"] += ("private_save_verified", "review_observed", "home_requested", "invalid_resume")
     for side in duo.SIDES:
         folder = probe.root / side
@@ -174,10 +177,10 @@ class LocalEndpoint:
         return attack, {s["index"]: s.get("name") for s in poll["slots"] if s["kind"] == "spell"}
 
 
-def run(probe):
+def run(probe, recovery=None):
     report = probe.report
     report.update(choice=duo.scenario(duo.DEFAULT), uncovered=["battle", "settlement", "equipment"])
-    combat = probe.goal in ("encounter", "run")
+    combat = probe.goal in ("encounter", "run") or recovery is not None
     if combat:
         report.update(scenario=probe.goal, generation=1, kit_commit=report["commit"], two_raw_logs="NOT_RUN")
 
@@ -203,7 +206,7 @@ def run(probe):
 
     with ExitStack() as stack:
         driver = paired.Driver(LocalEndpoint(probe, stack), report["choice"])
-        if probe.goal == "run" and getattr(probe, "agent", None):
+        if (probe.goal == "run" or recovery) and getattr(probe, "agent", None):
             driver.agent = probe.agent
             report["attended"] = True
         driver.marks = report["checks"]
@@ -214,6 +217,8 @@ def run(probe):
             row["command"] = row.pop("operation")
             driver.events.append(row)
         try:
+            if recovery:
+                return recovery(driver)
             homes = driver.both("cats list")
             driver.selected = {side: [c for c in r["cats"] if c["boxed"]] for side, r in homes.items()}
             lab.check(all(len(cats) == 2 and all(paired.TAG.fullmatch(c["tag"]) for c in cats)

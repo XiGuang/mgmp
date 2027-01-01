@@ -864,6 +864,9 @@ int wmain(int argc,wchar_t** argv) {
         printf("Resume %s %016llx %016llx %llu %u %u\n", book.guest?"guest":"host", book.run,
                book.points.back().image, book.points.back().seq, unsigned(book.points.back().target.node.node_count),
                unsigned(bool(book.partners.host || book.partners.guest)));
+        const auto& point=book.points.back();
+        if (point.target.battle())
+            printf("Battle node %u type %u opening %016llx\n",point.target.node.index,point.target.node.type,point.opening);
         printf("Verified slot %d, generation %llu, target %u, party %zu, map %zu bytes\n",
                slot+1,book.sequence,book.points.back().target.node.type,trip.party().keys.size(),map.size());
         for (int i=0;i<2;++i) {

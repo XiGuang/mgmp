@@ -98,15 +98,24 @@ def map_checkpoint(replies, selected, choice):
     expected = {cat['tag']: side for side in SIDES for cat in selected[side]}
     check(len(expected) == 4, 'duplicate_selection', 'FAIL')
     points, frames = [], []
+    recovery = choice.get("checkpoint")
     if any(not replies[side]['map']['observed'] for side in SIDES):
         return None
     for side in SIDES:
         s, point = replies[side]['state'], replies[side]['map']
         check(s['role'] == side and s['connected'] and s['pair']['matched'] and s['stage'] == 'adventure'
-              and s['scene'] == 'Map' and s['controllable'] and not s['switching'] and s['starts'] == 1,
+              and s['scene'] == 'Map' and s['controllable'] and not s['switching'] and s['starts'] == (0 if recovery else 1),
               'invalid_map_boundary', 'FAIL')
-        check(point['act'] == choice['act'] and point['preference'] == choice['preference']
-              and ('round' not in choice or point['round'] == choice['round']), 'route_mismatch', 'FAIL')
+        if recovery:
+            # The first Map frame can precede the joint post-battle disk commit.
+            if point.get('checkpoint') == recovery:
+                return None
+            check(type(recovery) is int and recovery > 0 and point.get('checkpoint') == recovery + 1
+                  and battle_sync.digest(choice.get('journey'), 32) and point.get('journey') == choice['journey'],
+                  'recovery_mismatch', 'FAIL')
+        else:
+            check(point['act'] == choice['act'] and point['preference'] == choice['preference']
+                  and ('round' not in choice or point['round'] == choice['round']), 'route_mismatch', 'FAIL')
         p = point['party']
         check(p['four'] and len(p['members']) == 4 and
               {c['tag']: c['owner'] for c in p['members'] if c['source'] == 'verified_launch'} == expected,
@@ -115,7 +124,8 @@ def map_checkpoint(replies, selected, choice):
               and type(point['frame']) is int and point['frame'] > 0
               and type(point['receipt']) is str and TAG.fullmatch(point['receipt'])
               and type(point['fingerprint']) is str and re.fullmatch('[0-9a-f]{16}', point['fingerprint']), 'invalid_map_observation', 'FAIL')
-        points.append(tuple(point[k] for k in ('count', 'at', 'act', 'round', 'fingerprint', 'receipt')))
+        route = ('resume', recovery) if recovery else (point['act'], point['round'])
+        points.append((point['count'], point['at'], *route, point['fingerprint'], point['receipt']))
         if 'journey' in point:
             check(battle_sync.digest(point['journey'], 32), 'invalid_journey', 'FAIL')
             points[-1] += (point['journey'],)
