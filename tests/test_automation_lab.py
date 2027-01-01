@@ -83,11 +83,62 @@ class ResumeTests(unittest.TestCase):
             with self.assertRaises(lab.Stop):
                 check_record(rows, target, 30, point)
 
+    def test_window_event_follows_owner_and_rejects_wrong_receipt(self):
+        from unittest.mock import Mock
+        probe = object.__new__(local_resume.LocalResume)
+        probe.report, probe.generation = {}, 32
+        entry = dict(index=5, type=9, fingerprint="a"*16, count=21)
+        with tempfile.TemporaryDirectory() as tmp:
+            files = {s: Path(tmp)/s for s in ("host", "guest")}
+            offsets = dict.fromkeys(files, 0)
+
+            def sample(name, ready):
+                frame = probe.wait_pair.call_count
+                ending = frame > 2
+                states = {}
+                for side, file in files.items():
+                    host = side == "host"
+                    if frame == 1:
+                        lines = ["RESUME checkpoint confirmed gen=33 id=1111222233334444 target=1",
+                                 "RESUME entry verified gen=33 type=9 node=5 rng=1234567890abcdef attempt=0"]
+                        for point in ("node entry", "the event screen"):
+                            lines.append(f"NODEHASH node aaaaaaaaaaaaaaaa at {point} AGREES with peer {int(host)} "
+                                         "(rng+history+cats+inventory)")
+                        file.write_text("".join(f"000001 0000 {l}\n" for l in lines))
+                    if frame == 3:
+                        action = "-> event option" if host else "applied the host's event choice: option"
+                        with file.open("a") as out:
+                            out.write(f"000005 0000 CHOICE {action} {index}/2 ('A')\n")
+                    pair = dict(matched=True, ready=True, frozen=False, hosting=host, local_events=True)
+                    offer = dict(observed=True, ending=ending, owner="host", offer="a"*16, sequence=1,
+                                 count=2, node=5, available=[1] if ending or host else [])
+                    state = dict(scene="Event", scene_controllable=True, role=side, switching=False,
+                                 connected=True, pair=pair, stage="adventure", tick_ms=frame,
+                                 resume=dict(generation=33), event=offer,
+                                 map=dict(last_entry_request=dict(entry, entry_sequence=1)))
+                    self.assertTrue(ready(state))
+                    states[side] = state
+                return states
+
+            with patch("builtins.print"), patch.object(time, "sleep"):
+                for index in (1, 0):
+                    probe.wait_pair = Mock(side_effect=sample)
+                    if index:
+                        side, fields = probe.observe_event(entry, files, offsets)
+                        self.assertEqual((side, fields["index"]), ("host", 1))
+                    else:
+                        with self.assertRaisesRegex(lab.Stop, "event_receipt_mismatch"):
+                            probe.observe_event(entry, files, offsets)
+
     def test_area_receipts(self):
         lines = [("RESUME", "entry verified gen=27 type=3 node=20 rng=1234567890abcdef attempt=0"),
                  ("RESUME", "joint suspend ticket=1 gen=29")]
-        choice = dict(node=20)
+        choice = dict(node=20, type=3)
         self.assertEqual(local_resume.area_trace(lines, choice, 26, 29), tuple(v for _, v in lines))
+        event = dict(node=20, type=9)
+        with self.assertRaises(lab.Stop):
+            local_resume.area_trace(lines, event, 26, 29)
+        local_resume.area_trace([("RESUME", lines[0][1].replace("type=3", "type=9")), lines[1]], event, 26, 29)
         for wrong in (lines[:1], lines[::-1], lines + lines, [("RESUME", lines[0][1].replace("20", "15")), lines[1]]):
             with self.assertRaises(lab.Stop):
                 local_resume.area_trace(wrong, choice, 26, 29)

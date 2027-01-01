@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 if __package__:
-    from . import battle_return, duo, lab, local_adventure, local_agent, local_profiles, strict_trace
+    from . import battle_return, duo, lab, local_adventure, local_agent, local_journey, local_profiles, strict_trace
     from .local_menu import LocalBox
 else:
     import battle_return
@@ -14,6 +14,7 @@ else:
     import lab
     import local_adventure
     import local_agent
+    import local_journey
     import local_profiles
     import strict_trace
     from local_menu import LocalBox
@@ -94,7 +95,7 @@ def exit_choice(readings, generation, kind=4, *, refresh=None):
 
 def area_trace(messages, choice, generation, final):
     entries = [m for tag, m in messages if tag == "RESUME" and m.startswith(("entry verified", "joint suspend"))]
-    prefix = f"entry verified gen={generation+1} type=3 node={choice['node']} rng="
+    prefix = f"entry verified gen={generation+1} type={choice['type']} node={choice['node']} rng="
     lab.check(len(entries) == 2 and re.fullmatch(prefix + r"[0-9a-f]{16} attempt=0", entries[0])
               and re.fullmatch(r"joint suspend ticket=\d+ gen=" + str(final), entries[1]),
               "missing_area_receipts", "INCONCLUSIVE")
@@ -265,7 +266,7 @@ class LocalResume(LocalBox):
             lab.check(len(set(entries)) == 1, "return_rng_changed", "FAIL")
 
     def wait_pair(self, name, ready, *, restored=True):
-        attended = (self.review_ui and name in ("pick", "approval", "delivery", "home")) or name in ("cross_area", "opening", "reconnect")
+        attended = (self.review_ui and name in ("pick", "approval", "delivery", "home")) or name in ("cross_area", "opening", "reconnect", "event_ui")
         if attended:
             print("Waiting for game UI:", name, len(self.report.get("picks", [])), flush=True)
         until = time.monotonic() + (120 if attended else 45)
@@ -320,7 +321,9 @@ class LocalResume(LocalBox):
             edges = checked_edges(readings, self.generation)
             if edges and len(edges) == 1 and 5 <= edges[0]["type"] <= 8:
                 return self.interrupt(readings, edges[0], port)
-            return self.cross_area(readings, on_map, port, refresh)
+            available = [e["type"] for e in edges or [] if e["host"] == "available"]
+            kind = 9 if available == [9] else 3
+            return self.follow_exit(readings, on_map, port, refresh, kind)
         selection = self.report["return_choice"] = exit_choice(readings, self.generation, refresh=refresh)
         self.mark("exact_map_restored")
         self.dispatch("host", "map select", selection=selection)
@@ -378,20 +381,66 @@ class LocalResume(LocalBox):
         self.report["next_checkpoint"] = gen
         raise lab.Stop("intentional_guest_close", "INCONCLUSIVE")
 
-    def cross_area(self, readings, on_map, port, refresh):
-        choice = self.report["area_exit"] = exit_choice(readings, self.generation, 3, refresh=refresh)
+    def observe_event(self, entry, files, offsets):
+        # The window owns all clicks. Keep the same paired offers, owner and
+        # receipt checks used for command-driven events.
+        decision = None
+        for ending in (False, True):
+            def ready(state):
+                offer = state.get("event") or {}
+                return (state["scene"] == "Event" and state["scene_controllable"] and not state["switching"]
+                        and offer.get("observed") and offer.get("ending") is ending
+                        and ((not ending and offer.get("owner") != state["role"]) or offer.get("available")))
+
+            first = self.wait_pair("event_ui", ready)
+            time.sleep(.2)
+            second = self.wait_pair("event_ui", ready)
+            lab.check(all(state["resume"]["generation"] == self.generation+1 for views in (first, second)
+                          for state in views.values()), "wrong_event_generation", "FAIL")
+            result = local_journey.event_point(second, entry, decision)
+            lab.check(result and result == local_journey.event_point(first, entry, decision)
+                      and all(second[s]["tick_ms"] > first[s]["tick_ms"] for s in duo.SIDES)
+                      and local_journey.matching_logs(files, offsets, entry, decision),
+                      "unconfirmed_event_ui", "INCONCLUSIVE")
+            if not ending:
+                decision = self.report["event_choice"] = result
+                print("Window event choice", decision[0], decision[1]["index"], "of", decision[1]["count"], flush=True)
+            else:
+                print("Both windows: close the event result", flush=True)
+        return decision
+
+    def follow_exit(self, readings, on_map, port, refresh, kind):
+        choice = self.report["area_exit"] = exit_choice(readings, self.generation, kind, refresh=refresh)
         self.mark("exact_map_restored")
         keys = readings[0]["host"]["resume"]["keys"]
-        def arrived(state):
-            return (on_map(state) and state["map"]["fingerprint"] != choice["fingerprint"]
-                    and state["resume"]["generation"] >= self.generation + 2)
+        count = readings[0]["host"]["map"]["count"]
+        gen = self.generation + 2
 
-        print("Host window: select area exit", choice["node"], flush=True)
+        def arrived(state):
+            return on_map(state) and state["resume"]["generation"] >= gen
+
+        if kind == 9:
+            self.report["scenario"] = "local-event-ui"
+            files = local_journey.logs(self)
+            offsets = {s: path.stat().st_size for s, path in files.items()}
+            entry = dict(index=choice["node"], type=kind, count=count, fingerprint=choice["fingerprint"])
+            print("Host window: select event", choice["node"], flush=True)
+            decision = self.observe_event(entry, files, offsets)
+        else:
+            print("Host window: select area exit", choice["node"], flush=True)
         first = self.wait_pair("cross_area", arrived)
         time.sleep(.3)
         second = self.wait_pair("cross_area", arrived)
-        gen = self.generation + 2
         edges = checked_edges([first, second], gen)
+        point = first["host"]["map"]
+        if kind == 9:
+            lab.check((point["at"], point["fingerprint"], point["count"]) ==
+                      (choice["node"], choice["fingerprint"], count), "wrong_event_return", "FAIL")
+            lab.check(local_journey.matching_logs(files, offsets, entry, decision, target="0"),
+                      "missing_event_receipt", "INCONCLUSIVE")
+            self.mark("joint_event_return")
+        else:
+            lab.check(point["fingerprint"] != choice["fingerprint"], "area_unchanged", "FAIL")
         lab.check(first["host"]["resume"]["keys"] == keys and edges and self.peer_port() == port,
                   "area_session_changed", "FAIL")
         self.report.update(area_map=first["host"]["map"]["fingerprint"], route_frontier=edges)

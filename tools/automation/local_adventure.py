@@ -45,7 +45,7 @@ def preflight(probe, issues):
             issues.append("legacy_ui_slots")
         if b"legacy upgrades: available" not in result.stdout:
             issues.append("legacy_upgrade_sites")
-        if probe.goal == "run" and b"legacy events: available" not in result.stdout:
+        if (probe.goal == "run" or getattr(probe, "interactive", False)) and b"legacy events: available" not in result.stdout:
             issues.append("legacy_event_sites")
     except (OSError, subprocess.SubprocessError):
         issues.append("legacy_resolver_unavailable")
