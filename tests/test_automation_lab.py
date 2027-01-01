@@ -708,6 +708,25 @@ class LocalMenuTests(unittest.TestCase):
             self.assertEqual(lab.sha(slot), probe.before[self.root / name / "saves/campaign01.sav"])
             self.assertEqual(slot.stat().st_nlink, 1)
 
+        reverse = local_menu.LocalBox(self.game, self.root, "run")
+        reverse.accounts, reverse.before = probe.accounts, probe.before
+        reverse.root = self.root / "reverse"
+        for path in reverse.before:
+            name = path.parent.parent.name
+            saved = reverse.root / "campaign-backup" / name / path.name
+            saved.parent.mkdir(parents=True)
+            saved.write_bytes((probe.root / "campaign-backup" / name / path.name).read_bytes())
+        reverse.reverse_homes = True
+        reverse.stage_homes()
+        self.assertEqual(reverse.fixtures, dict(host=probe.fixtures["guest"], guest=probe.fixtures["host"]))
+        reverse.verify_fixtures()
+        probe.verify_fixtures()
+        with patch.object(sys, "argv", ["local_menu", "game", "--resume", "copy", "--generation", "1",
+                                       "--reverse-homes"]), patch("sys.stderr"):
+            with self.assertRaises(SystemExit) as exc:
+                local_menu.main()
+            self.assertEqual(exc.exception.code, 2)
+
     def test_local_encounter_collects_static_blockers_before_launch(self):
         probe = local_menu.LocalBox(self.game, self.root, "encounter")
         probe.keys["guest"] = probe.keys["host"]
