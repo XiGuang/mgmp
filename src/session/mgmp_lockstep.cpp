@@ -3099,9 +3099,7 @@ void lockstep_on_applied(const void* action, const void* actor) {
     const void* who = a.actor ? a.actor : actor;
 
     Guard guard;
-    g.outstanding = false;
-
-    if (g.snapped && actor_control(who).local) ++g.stats.applied;
+    g.stats.on_apply(g.snapped && actor_control(who).local, g.outstanding);
 }
 
 void lockstep_turn_boundary(void* turn_control) {

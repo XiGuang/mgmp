@@ -295,7 +295,7 @@ target_include_directories(test_barrier PRIVATE ${CMAKE_SOURCE_DIR}/src/session)
 add_test(NAME test_barrier COMMAND test_barrier)
 
 add_executable(test_split test_split.cpp)
-target_include_directories(test_split PRIVATE ${CMAKE_SOURCE_DIR}/src/session)
+target_include_directories(test_split PRIVATE ${CMAKE_SOURCE_DIR}/src/session ${CMAKE_SOURCE_DIR}/src/net)
 add_test(NAME test_split COMMAND test_split)
 
 add_executable(test_spawn_control test_spawn_control.cpp)

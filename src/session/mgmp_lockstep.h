@@ -93,8 +93,8 @@ void lockstep_post_player_choice(void* brain, void* out);
 // Native Character::OnSpawnCharacter, before spawn passives can spawn again.
 void lockstep_on_spawn_character(const void* spawner, const void* child);
 
-// Called from the ApplyTurnAction hook, before the original runs. Clears the
-// outstanding-send guard and validates that what landed is what we expected.
+// Called before ApplyTurnAction. Remote input was counted at injection.
+// Only a pending local send can add another player action here.
 void lockstep_on_applied(const void* action, const void* actor);
 
 // Called from the NextTurn hook. Snapshots the cat list on the first call of a
@@ -160,6 +160,12 @@ struct LockstepStats {
     uint32_t desyncs = 0;
     uint32_t cats = 0, local_cats = 0;
     bool     halted = false;
+
+    void on_apply(bool local, bool& outstanding) {
+        // Native reactions can move a locally owned cat without any input.
+        if (local && outstanding) ++applied;
+        outstanding = false;
+    }
 };
 LockstepStats lockstep_stats();
 
