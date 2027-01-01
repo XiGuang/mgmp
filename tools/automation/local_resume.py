@@ -1,6 +1,7 @@
 """Resume exactly one verified pair of private map journals. Never start a new adventure."""
 import re
 import shutil
+import tempfile
 import time
 from pathlib import Path
 
@@ -38,12 +39,20 @@ def manifest(root, account):
     return files
 
 
-def verify_copy(output, side, generation):
-    match = re.search(rb"^Resume (host|guest) ([0-9a-f]{16}) ([0-9a-f]{16}) (\d+) 0 0\r?$", output, re.M)
+def verify_copy(output, side, generation, battle=None):
+    match = re.search(rb"^Resume (host|guest) ([0-9a-f]{16}) ([0-9a-f]{16}) (\d+) (\d+) 0\r?$", output, re.M)
+    kind = battle["type"] if battle else 0
     lab.check(match and match[1].decode() == side and int(match[4]) == generation and
-              f"Verified slot 1, generation {generation}, target 0, party 4, map ".encode() in output,
+              int(match[5]) == (battle["count"] if battle else 0) and
+              f"Verified slot 1, generation {generation}, target {kind}, party 4, map ".encode() in output,
               "wrong_checkpoint")
-    return str(int(match[2], 16)), match[3].decode()
+    pair = str(int(match[2], 16)), match[3].decode()
+    if battle:
+        prefix = f"Battle node {battle['node']} type {kind} opening ".encode()
+        found = re.search(rb"^" + prefix + rb"([0-9a-f]{16})\r?$", output, re.M)
+        lab.check(5 <= kind <= 8 and found and int(found[1], 16), "missing_opening")
+        return (*pair, found[1].decode())
+    return pair
 
 
 def verify_redirect(messages, generation, image):
@@ -238,7 +247,7 @@ class LocalResume(LocalBox):
             lab.check(len(set(entries)) == 1, "return_rng_changed", "FAIL")
 
     def wait_pair(self, name, ready, *, restored=True):
-        attended = (self.review_ui and name in ("pick", "approval", "delivery", "home")) or name == "cross_area"
+        attended = (self.review_ui and name in ("pick", "approval", "delivery", "home")) or name in ("cross_area", "opening")
         if attended:
             print("Waiting for game UI:", name, len(self.report.get("picks", [])), flush=True)
         until = time.monotonic() + (120 if attended else 45)
@@ -288,6 +297,9 @@ class LocalResume(LocalBox):
             return checked_edges([readings[-1], now], self.generation)
 
         if self.interactive:
+            edges = checked_edges(readings, self.generation)
+            if edges and len(edges) == 1 and 5 <= edges[0]["type"] <= 8:
+                return self.interrupt(readings, edges[0], port)
             return self.cross_area(readings, on_map, port)
         selection = self.report["return_choice"] = exit_choice(readings, self.generation, refresh=refresh)
         self.mark("exact_map_restored")
@@ -313,6 +325,38 @@ class LocalResume(LocalBox):
             time.sleep(.2)
         self.mark("both_updated_homes")
         self.report["uncovered"] = ["new battle"]
+
+    def interrupt(self, readings, edge, port):
+        """Observe an attended guest close. This intentionally incomplete trace is not a battle pass."""
+        choice = exit_choice(readings, self.generation, edge["type"])
+        choice["count"] = readings[0]["host"]["map"]["count"]
+        self.report.update(scenario="local-battle-interruption", battle_entry=choice)
+        self.mark("exact_map_restored")
+        print("Host window: enter combat", choice, flush=True)
+        states = self.wait_pair("opening", lambda v: v["scene"] == "Battle"
+                                and v.get("battle", {}).get("waiting_input"))
+        gen = self.generation + 1
+        lab.check(all(v["resume"]["generation"] == gen and
+                      v["resume"]["keys"] == readings[0]["host"]["resume"]["keys"] for v in states.values())
+                  and self.peer_port() == port, "interrupted_run_changed", "FAIL")
+        self.logs()
+        self.report["battle_opening"] = opening = self.journal_pair(gen, battle=choice)
+        self.mark("opening_preserved")
+        print("Ready for guest window close", gen, flush=True)
+        until = time.monotonic()+120
+        while time.monotonic() < until:
+            state = self.read("host")["state"]
+            if not state["connected"] and local_adventure.at_menu(state):
+                lab.check(lab.processes_match(lab.processes(), {"host": self.clients["host"]}),
+                          "guest_close_unverified")
+                self.mark("host_back_at_menu")
+                break
+            time.sleep(.2)
+        else:
+            raise lab.Stop("interruption_unconfirmed", "INCONCLUSIVE")
+        lab.check(self.journal_pair(gen, battle=choice) == opening, "opening_changed", "FAIL")
+        self.report["next_checkpoint"] = gen
+        raise lab.Stop("intentional_guest_close", "INCONCLUSIVE")
 
     def cross_area(self, readings, on_map, port):
         choice = self.report["area_exit"] = exit_choice(readings, self.generation, 3)
@@ -403,21 +447,28 @@ class LocalResume(LocalBox):
                   and lab.sha(local_profiles.private(approved)) == digest, "settlement_archive_mismatch", "FAIL")
         self.fixtures[side] = digest
 
+    def journal_pair(self, gen, battle=None):
+        points = []
+        for side in duo.SIDES:
+            base = self.root / side / "mgmp-lab"
+            account = self.accounts[side].name
+            before = manifest(base, account)
+            with tempfile.TemporaryDirectory(dir=self.root) as tmp:
+                copy = shutil.copytree(base, Path(tmp) / "mgmp-lab", symlinks=True)
+                lab.check(manifest(copy, account) == before, "checkpoint_copy_changed")
+                p = lab.run([self.bin.parent / "tests/Release/test_journal.exe", "--check-copy",
+                             copy / account / "campaign01.sav"])
+            lab.check(not p.returncode and manifest(base, account) == before, "invalid_area_checkpoint")
+            points.append(verify_copy(p.stdout, side, gen, battle))
+        lab.check(points[0] == points[1] and points[0][0] == self.expected[0] and
+                  (battle is not None or points[0][1] != self.expected[1]), "wrong_area_checkpoint", "FAIL")
+        return points[0]
+
     def cleanup(self):
         super().cleanup()
         if self.interactive and "both_at_menu" in self.report["checks"]:
-            points = []
-            for side in duo.SIDES:
-                base = self.root / side / "mgmp-lab"
-                account = self.accounts[side].name
-                before = manifest(base, account)
-                p = lab.run([self.bin.parent / "tests/Release/test_journal.exe", "--check-copy",
-                             base / account / "campaign01.sav"])
-                lab.check(not p.returncode and manifest(base, account) == before, "invalid_area_checkpoint")
-                gen = self.report["next_checkpoint"] = self.generation + 3
-                points.append(verify_copy(p.stdout, side, gen))
-            lab.check(points[0] == points[1] and points[0][0] == self.expected[0] and
-                      points[0][1] != self.expected[1], "wrong_area_checkpoint", "FAIL")
+            gen = self.report["next_checkpoint"] = self.generation + 3
+            self.journal_pair(gen)
             self.logs(completed=True)
             self.mark("area_suspend_verified")
         if "both_updated_homes" in self.report["checks"]:

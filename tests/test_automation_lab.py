@@ -63,6 +63,18 @@ class ResumeTests(unittest.TestCase):
             with self.assertRaises(lab.Stop):
                 local_resume.verify_copy(bad, "host", 26)
 
+    def test_interrupted_opening_is_not_a_map(self):
+        row = (b"Resume host 0000000000000001 0000000000000002 30 15 0\n"
+               b"Battle node 1 type 5 opening 00000000000000ab\n"
+               b"Verified slot 1, generation 30, target 5, party 4, map 61440 bytes")
+        choice = dict(type=5, count=15, node=1)
+        self.assertEqual(local_resume.verify_copy(row, "host", 30, choice)[2], "00000000000000ab")
+        for bad in (None, dict(choice, node=2), dict(choice, count=22), dict(choice, type=6)):
+            with self.assertRaises(lab.Stop):
+                local_resume.verify_copy(row, "host", 30, bad)
+        with self.assertRaises(lab.Stop):
+            local_resume.verify_copy(row.replace(b"ab", b"00"), "host", 30, choice)
+
     def test_exact_resume_and_stable_exit(self):
         def pair(sample):
             return {s: dict(resume=dict(generation=26, keys=[1, 2, 3, 4]),
