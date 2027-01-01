@@ -108,7 +108,7 @@ class ResumeTests(unittest.TestCase):
                     if frame == 1:
                         lines = ["RESUME checkpoint confirmed gen=33 id=1111222233334444 target=1",
                                  f"RESUME entry verified gen=33 type={entry['type']} node=5 rng=1234567890abcdef attempt=0"]
-                        for point in (("node entry",) if entry["type"] == 13 else ("node entry", "the event screen")):
+                        for point in (("node entry",) if entry["type"] in (12, 13) else ("node entry", "the event screen")):
                             lines.append(f"NODEHASH node aaaaaaaaaaaaaaaa at {point} AGREES with peer {int(host)} "
                                          "(rng+history+cats+inventory)")
                         file.write_text("".join(f"000001 0000 {l}\n" for l in lines))
@@ -125,8 +125,9 @@ class ResumeTests(unittest.TestCase):
                                  map=dict(last_entry_request=dict(entry, entry_sequence=1)))
                     if direct:
                         offer.update(ending=True, count=direct, available=[0])
-                    if entry["type"] == 13:
-                        state.update(scene="Shop", treasure=dict(ready=True))
+                    if entry["type"] in (12, 13):
+                        state["scene"] = "Shop"
+                        state["shop_exit" if entry["type"] == 12 else "treasure"] = dict(ready=True)
                     self.assertTrue(ready(state))
                     states[side] = state
                 return states
@@ -156,6 +157,19 @@ class ResumeTests(unittest.TestCase):
                 probe.wait_pair = Mock(side_effect=sample)
                 self.assertIsNone(probe.observe_event(entry, files, offsets))
                 self.assertEqual(set(probe.report["chest_ready"]), set(files))
+                entry["type"] = 12
+                probe.wait_pair = Mock(side_effect=sample)
+                self.assertIsNone(probe.observe_event(entry, files, offsets))
+                self.assertEqual(set(probe.report["shop_ready"]), set(files))
+                returned = "000006 0000 RESUME checkpoint confirmed gen=34 id=1111222233334445 target=0\n"
+                for file in files.values():
+                    with file.open("a") as out:
+                        out.write(returned)
+                with self.assertRaisesRegex(lab.Stop, "missing_shop_exit_receipt"):
+                    local_resume.local_journey.matching_logs(files, offsets, entry, target="0")
+                host = files["host"]
+                host.write_text(host.read_text().replace(returned, "000005 0000 CHOICE -> shop exit\n" + returned))
+                self.assertTrue(local_resume.local_journey.matching_logs(files, offsets, entry, target="0"))
 
     def test_exit_warns_about_stranded_guest_without_claiming_menu(self):
         from unittest.mock import Mock

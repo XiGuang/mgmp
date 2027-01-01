@@ -324,7 +324,7 @@ class LocalResume(LocalBox):
                 kind = available[0] if len(available) == 1 and 5 <= available[0] <= 8 else None
                 choice = exit_choice(readings, self.generation, kind, refresh=refresh, console=self.agent)
                 return self.enter_combat(readings, choice, port)
-            kind = available[0] if available in ([9], [13]) else 3
+            kind = available[0] if available in ([9], [12], [13]) else 3
             return self.follow_exit(readings, on_map, port, refresh, kind)
         selection = self.report["return_choice"] = exit_choice(readings, self.generation, refresh=refresh)
         self.mark("exact_map_restored")
@@ -389,12 +389,12 @@ class LocalResume(LocalBox):
         # The window owns all clicks. Keep the same paired offers, owner and
         # receipt checks used for command-driven events.
         decision = None
-        chest = entry["type"] == 13
-        for ending in ((False,) if chest else (False, True)):
+        button = {12: "shop_exit", 13: "treasure"}.get(entry["type"])
+        for ending in ((False,) if button else (False, True)):
             def ready(state):
-                if chest:
+                if button:
                     return (state["scene"] == "Shop" and state["scene_controllable"] and not state["switching"]
-                            and (state.get("treasure") or {}).get("ready") is True)
+                            and (state.get(button) or {}).get("ready") is True)
                 offer = state.get("event") or {}
                 return (state["scene"] == "Event" and state["scene_controllable"] and not state["switching"]
                         and offer.get("observed") and (not ending or offer.get("ending") is True)
@@ -407,7 +407,7 @@ class LocalResume(LocalBox):
                           for state in views.values()), "wrong_event_generation", "FAIL")
             # Some nodes open directly on the sole result. Validate that
             # button like an ending, but require NO choice in either log.
-            direct = not chest and not ending and first["host"]["event"]["ending"] is True
+            direct = not button and not ending and first["host"]["event"]["ending"] is True
             expected = decision
             if direct:
                 expected = first["host"]["event"]["owner"], dict(index=0, count=1)
@@ -420,7 +420,10 @@ class LocalResume(LocalBox):
                 self.report["direct_result"] = result
                 print("Both windows: close the sole event result", flush=True)
                 return None
-            if chest:
+            if button == "shop_exit":
+                self.report["shop_ready"] = result
+                print("Host window: leave the shop without buying", flush=True)
+            elif button:
                 self.report["chest_ready"] = result
                 print("Both windows: open the treasure", flush=True)
             elif not ending:
@@ -440,12 +443,13 @@ class LocalResume(LocalBox):
         def arrived(state):
             return on_map(state) and state["resume"]["generation"] >= gen
 
-        if kind in (9, 13):
-            self.report["scenario"] = "local-event-ui" if kind == 9 else "local-treasure-ui"
+        stop = {9: "event", 12: "shop", 13: "treasure"}.get(kind)
+        if stop:
+            self.report["scenario"] = f"local-{stop}-ui"
             files = local_journey.logs(self)
             offsets = {s: path.stat().st_size for s, path in files.items()}
             entry = dict(index=choice["node"], type=kind, count=count, fingerprint=choice["fingerprint"])
-            print("Host window: select", "event" if kind == 9 else "treasure", choice["node"], flush=True)
+            print("Host window: select", stop, choice["node"], flush=True)
             decision = self.observe_event(entry, files, offsets)
         else:
             print("Host window: select area exit", choice["node"], flush=True)
@@ -454,12 +458,12 @@ class LocalResume(LocalBox):
         second = self.wait_pair("cross_area", arrived)
         edges = checked_edges([first, second], gen)
         point = first["host"]["map"]
-        if kind in (9, 13):
+        if stop:
             lab.check((point["at"], point["fingerprint"], point["count"]) ==
                       (choice["node"], choice["fingerprint"], count), "wrong_event_return", "FAIL")
             lab.check(local_journey.matching_logs(files, offsets, entry, decision, target="0"),
                       "missing_event_receipt", "INCONCLUSIVE")
-            self.mark("joint_event_return" if kind == 9 else "joint_treasure_return")
+            self.mark(f"joint_{stop}_return")
         else:
             lab.check(point["fingerprint"] != choice["fingerprint"], "area_unchanged", "FAIL")
         lab.check(first["host"]["resume"]["keys"] == keys and edges and self.peer_port() == port,
