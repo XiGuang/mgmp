@@ -35,6 +35,16 @@ class ResumeTests(unittest.TestCase):
             with self.assertRaisesRegex(lab.Stop, "map_changed"):
                 console.frontier("current", [], changed)
 
+    def test_play_cannot_bind_to_handshake_trip(self):
+        selected = ("RESUME", "selected gen=26 fallback=0 image=abc")
+        play = ("HOME", "verified private profile and Play button")
+        redirect = ("RESUME", "redirect ready slot=0, fresh mirror verified")
+        local_resume.verify_redirect([selected, play, redirect], 26, "abc")
+        for bad in ([play, selected], [play, selected, redirect], [selected, play, play, redirect],
+                    [selected, redirect], [selected, play]):
+            with self.assertRaisesRegex(lab.Stop, "resume_binding_mismatch"):
+                local_resume.verify_redirect(bad, 26, "abc")
+
     def test_checkpoint_identity(self):
         row = (b"Resume host 0000000000000001 0000000000000002 26 0 0\n"
                b"Verified slot 1, generation 26, target 0, party 4, map 61440 bytes")

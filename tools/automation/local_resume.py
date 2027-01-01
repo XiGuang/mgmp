@@ -45,6 +45,15 @@ def verify_copy(output, side, generation):
     return str(int(match[2], 16)), match[3].decode()
 
 
+def verify_redirect(messages, generation, image):
+    selected = f"selected gen={generation} fallback=0 image={image}"
+    starts = [msg for tag, msg in messages if
+              (tag == "RESUME" and msg.startswith(("selected gen=", "redirect ready"))) or
+              (tag == "HOME" and msg == "verified private profile and Play button")]
+    lab.check(starts == [selected, "verified private profile and Play button",
+                         "redirect ready slot=0, fresh mirror verified"], "resume_binding_mismatch", "FAIL")
+
+
 def checked_edges(readings, generation):
     maps = [v["map"] for pair in readings for v in pair.values()]
     states = [v for pair in readings for v in pair.values()]
@@ -160,9 +169,7 @@ class LocalResume(LocalBox):
             for tag, msg in messages:
                 fault = strict_trace.fault(tag, msg)
                 lab.check(not fault, fault, "FAIL")
-            selected = [msg for tag, msg in messages if tag == "RESUME" and msg.startswith("selected gen=")]
-            lab.check(selected == [f"selected gen={self.generation} fallback=0 image={self.expected[1]}"],
-                      "resume_image_mismatch", "FAIL")
+            verify_redirect(messages, self.generation, self.expected[1])
             if "approved" not in self.report:
                 lab.check(not completed, "missing_approval", "INCONCLUSIVE")
                 continue

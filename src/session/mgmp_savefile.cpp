@@ -1780,10 +1780,12 @@ void savefile_on_button_update(void* button) {
 #ifdef MGMP_LOCAL_HOME_PROBE
     // The test runner publishes the lab directory only after verifying both
     // processes, the same live run and the established loopback connection.
-    bool allow_play=expedition::trip().stage()==expedition::Stage::Picking;
+    // A reconnect briefly has a fresh Picking trip while authenticating.
+    // Never bind the Play receipt to that transient run.
+    bool allow_play=expedition::trip().stage()==expedition::Stage::Picking && !continuity::block_gameplay();
 #ifdef MGMP_LIVE_CONTROL
     // A resumed slot must pass the same private profile and button checks.
-    if (!g.resume_image.empty()) allow_play=g.enter_local && control::bound_resume() &&
+    if (!g.resume_image.empty()) allow_play=continuity::awaiting_map() && g.enter_local && control::bound_resume() &&
         expedition::trip().stage()==expedition::Stage::Loading;
 #endif
     if (!probe_play_run && button && g.button_click && g.on && session_ready() && session_native_box() &&
