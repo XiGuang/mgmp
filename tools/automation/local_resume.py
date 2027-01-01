@@ -41,11 +41,14 @@ def manifest(root, account):
     return files
 
 
-def verify_copy(output, side, generation, battle=None):
+def verify_copy(output, side, generation, battle=None, *, event=False):
     match = re.search(rb"^Resume (host|guest) ([0-9a-f]{16}) ([0-9a-f]{16}) (\d+) (\d+) 0\r?$", output, re.M)
-    kind = battle["type"] if battle else 0
+    # Interrupted events reopen the map before the choice. Only the attended
+    # event path may use this point, and both journals must name the same node.
+    node = re.search(rb"^Event node (\d+) type 9\r?$", output, re.M) if event and not battle else None
+    kind = battle["type"] if battle else (9 if node else 0)
     lab.check(match and match[1].decode() == side and int(match[4]) == generation and
-              int(match[5]) == (battle["count"] if battle else 0) and
+              (int(node[1]) < int(match[5]) if node else int(match[5]) == (battle["count"] if battle else 0)) and
               f"Verified slot 1, generation {generation}, target {kind}, party 4, map ".encode() in output,
               "wrong_checkpoint")
     pair = str(int(match[2], 16)), match[3].decode()
@@ -54,7 +57,7 @@ def verify_copy(output, side, generation, battle=None):
         found = re.search(rb"^" + prefix + rb"([0-9a-f]{16})\r?$", output, re.M)
         lab.check(5 <= kind <= 8 and found and int(found[1], 16), "missing_opening")
         return (*pair, found[1].decode())
-    return pair
+    return (*pair, int(node[1]), int(match[5])) if node else pair
 
 
 def verify_redirect(messages, generation, image):
@@ -206,7 +209,8 @@ class LocalResume(LocalBox):
             checker = self.bin.parent / "tests/Release/test_journal.exe"
             result = lab.run([checker, "--check-copy", pending / account / "campaign01.sav"])
             lab.check(not result.returncode and manifest(pending, account) == files, "bad_journal")
-            info = verify_copy(result.stdout, side, self.generation, self.recovery.target if self.recovery else None)
+            info = verify_copy(result.stdout, side, self.generation, self.recovery.target if self.recovery else None,
+                               event=self.interactive and not self.agent)
             if self.recovery:
                 lab.check(info == self.recovery.expected, "unbound_opening", "FAIL")
             lab.check(self.expected in (None, info), "different_checkpoints")
@@ -343,6 +347,8 @@ class LocalResume(LocalBox):
 
         if self.interactive:
             edges = checked_edges(readings, self.generation)
+            if len(self.expected) == 4:
+                return self.follow_exit(readings, on_map, port, refresh, 9)
             available = [e["type"] for e in edges or [] if e["host"] == "available"]
             if self.agent or (edges and len(edges) == 1 and 5 <= edges[0]["type"] <= 8):
                 kind = available[0] if len(available) == 1 and 5 <= available[0] <= 8 else None
@@ -458,6 +464,8 @@ class LocalResume(LocalBox):
         self.mark("exact_map_restored")
         keys = readings[0]["host"]["resume"]["keys"]
         count = readings[0]["host"]["map"]["count"]
+        if len(self.expected) == 4:
+            lab.check((choice["node"], count) == self.expected[2:], "restored_event_changed", "FAIL")
         gen = self.generation + 2
 
         def arrived(state):

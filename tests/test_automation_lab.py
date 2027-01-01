@@ -219,6 +219,18 @@ class ResumeTests(unittest.TestCase):
             with self.assertRaises(lab.Stop):
                 local_resume.verify_copy(bad, "host", 26)
 
+    def test_interrupted_event_requires_exact_interactive_target(self):
+        row = (b"Resume guest 0000000000000001 0000000000000002 4 22 0\n"
+               b"Event node 1 type 9\nVerified slot 1, generation 4, target 9, party 4, map 73728 bytes")
+        self.assertEqual(local_resume.verify_copy(row, "guest", 4, event=True),
+                         ("1", "0000000000000002", 1, 22))
+        with self.assertRaises(lab.Stop):
+            local_resume.verify_copy(row, "guest", 4)
+        for bad in (row.replace(b"node 1", b"node 22"), row.replace(b"type 9", b"type 5"),
+                    row.replace(b"target 9", b"target 0"), row.replace(b"guest", b"host")):
+            with self.assertRaises(lab.Stop):
+                local_resume.verify_copy(bad, "guest", 4, event=True)
+
     def test_interrupted_opening_is_not_a_map(self):
         row = (b"Resume host 0000000000000001 0000000000000002 30 15 0\n"
                b"Battle node 1 type 5 opening 00000000000000ab\n"
