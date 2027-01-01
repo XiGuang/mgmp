@@ -86,6 +86,61 @@ class LocalEncounter(unittest.TestCase):
         with patch.object(paired, 'emit'), self.assertRaisesRegex(lab.Stop, 'agent_stopped'):
             console.choose(driver, point, [], 'attack', {})
 
+    def test_agent_continuation_needs_fresh_manual_commands(self):
+        from automation import local_reconnect
+        console = local_agent.Console()
+        console.auto = 9
+        state = dict(battle_id='same', owner='guest')
+        driver = SimpleNamespace(agent=console, kit=None, last_agreed=dict(readings=[dict(guest=state)]),
+                                 policy=[dict(battle_id='same', synchronized=True)] * 64)
+        limit = dict(status='INCONCLUSIVE', reason='action_limit', battle_id='same', actions=64)
+        prompt = dict(battle_id='same', at='new', skills=[], end=True, step=64)
+        lines = ['{"at":"new","auto":1}', '{"at":"old","use":"end"}', '{"at":"new","use":"end"}']
+        with patch.object(paired, 'emit') as emit, patch.object(console.lines, 'get', side_effect=lines):
+            self.assertEqual(console.ask(driver, prompt, []), dict(reason='agent', skill=None))
+            self.assertEqual(sum(c.args[0].get('event') == 'rejected' for c in emit.call_args_list), 2)
+        with patch.object(local_reconnect.battle_player, 'play_node', return_value=limit) as first, \
+                patch.object(local_reconnect.battle_player, 'run', return_value=limit) as more:
+            self.assertIs(local_reconnect.play_attended(driver), limit)
+            self.assertEqual(console.auto, 0)
+            more.assert_called_once_with(driver, 64, levelups=True)
+            more.reset_mock()
+            for rejected in (dict(limit, status='FAIL'), dict(limit, reason='point_changed'),
+                             dict(limit, battle_id='other'), dict(limit, returned=True)):
+                first.return_value = rejected
+                self.assertIs(local_reconnect.play_attended(driver), rejected)
+            first.return_value = limit
+            driver.policy[-1] = dict(battle_id='same', synchronized=False)
+            self.assertIs(local_reconnect.play_attended(driver), limit)
+            driver.policy[-1]['synchronized'] = True
+            driver.agent = None
+            self.assertIs(local_reconnect.play_attended(driver), limit)
+            more.assert_not_called()
+
+    def test_agent_timeout_preserves_failure_during_read_only_inspection(self):
+        from automation import local_reconnect
+        from unittest.mock import Mock
+        probe = Mock(interactive=True, report=dict(operations=[]))
+        probe.wait_pair.return_value = {s: dict(scene='Battle') for s in duo.SIDES}
+        recovery = object.__new__(local_reconnect.Recovery)
+        recovery.probe = probe
+        recovery.expected = ('1', 'a'*16, 'b'*16)
+        failure = lab.Stop('ability_sync_timeout', 'INCONCLUSIVE')
+        with patch.object(local_adventure, 'run', side_effect=failure):
+            with self.assertRaises(lab.Stop) as stopped:
+                recovery.run(1)
+            self.assertIs(stopped.exception, failure)
+            probe.agent.frontier.assert_called_once()
+            self.assertEqual(probe.agent.frontier.call_args.kwargs['stop'], 'stop')
+            probe.wait_pair.assert_called_once()
+            self.assertTrue(probe.wait_pair.call_args.args[1]({}))
+            probe.dispatch.assert_not_called()
+        probe.agent.frontier.reset_mock()
+        with patch.object(local_adventure, 'run', side_effect=lab.Stop('unexpected_action_count', 'FAIL')):
+            with self.assertRaisesRegex(lab.Stop, 'unexpected_action_count'):
+                recovery.run(1)
+            probe.agent.frontier.assert_not_called()
+
     def test_late_ai_receipt(self):
         peer, _ = self.server('solo')
 

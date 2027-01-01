@@ -57,6 +57,18 @@ def check_record(diagnostics, target, generation, point):
                   and combat["type"] == target["type"], "wrong_restored_combat", "FAIL")
 
 
+def play_attended(driver):
+    """One resumed local battle, with a second, manual-only window for long bosses."""
+    result = battle_player.play_node(driver)
+    if (result["status"] != "INCONCLUSIVE" or result.get("reason") != "action_limit"
+            or result.get("returned") or driver.kit is not None or not getattr(driver, "agent", None)
+            or result.get("actions") != 64 or len(driver.policy) != 64
+            or not all(row["synchronized"] and row["battle_id"] == result["battle_id"] for row in driver.policy)):
+        return result
+    driver.agent.auto = 0
+    return battle_player.run(driver, 64, levelups=True)
+
+
 class Recovery:
     def __init__(self, probe):
         self.probe = probe
@@ -97,7 +109,20 @@ class Recovery:
         p.mark("new_opening_verified" if p.interactive else "original_opening_verified")
         p.report["lobby"] = p.report["operations"]
         p.report["operations"] = []
-        result = local_adventure.run(p, self.play)
+        try:
+            result = local_adventure.run(p, self.play)
+        except lab.Stop as exc:
+            # The controller has already closed. Never retry the input or
+            # promote a later screen to a receipt for the timed-out action.
+            if p.agent and exc.status == "INCONCLUSIVE" and str(exc) in (
+                    "ability_sync_timeout", "end_turn_sync_timeout"):
+                def observe():
+                    views = p.wait_pair("inspection", lambda _: True)
+                    return [dict(side=s, scene=v["scene"]) for s, v in views.items()]
+
+                print("Read-only inspection after", str(exc), flush=True)
+                p.agent.frontier("timeout-" + self.expected[2], observe(), observe, stop="stop")
+            raise
         lab.check(result.get("status") == "PASS" and result.get("returned") is True
                   and result.get("reason") == "common_map_return", result.get("reason", "battle_incomplete"),
                   "FAIL" if result.get("status") == "FAIL" else "INCONCLUSIVE")
@@ -131,7 +156,7 @@ class Recovery:
         check_record(driver.diagnostics(), t, self.generation, check)
         driver.mark("joint_map_verified")
         driver.mark("joint_battle_input")
-        return battle_player.play_node(driver)
+        return play_attended(driver)
 
     def closed(self):
         p = self.probe
