@@ -1,4 +1,5 @@
 """Synthetic paired input checkpoints, offline CLI and driver stop conditions."""
+import copy
 import json
 from pathlib import Path
 import subprocess
@@ -96,6 +97,19 @@ def snapshot(a, b):
 
 
 class Actions(unittest.TestCase):
+    def test_late_ai_never_substitutes_for_the_player_receipt(self):
+        after = settled()
+        for v in after.values():
+            v['battle'].update(count=25, roster_tag='b'*32, last_apply=dict(actor=24, turn=8, kind='endturn'))
+        self.assertEqual(sync.end_confirmed(ready(), after)['reason'], 'end_turn_synchronized')
+        for key, value, status in [('last_apply.actor', None, 'INCONCLUSIVE'),
+                                    ('last_apply.actor', 13, 'FAIL'),
+                                    ('roster_tag', 'c'*32, 'FAIL'),
+                                    ('last_player.actor', 24, 'FAIL')]:
+            with self.subTest(key=key, value=value):
+                altered = change(copy.deepcopy(after), 'battle.'+key, value)
+                self.assertEqual(sync.end_confirmed(ready(), altered)['status'], status)
+
     def test_same_turn_is_a_receipt_and_not_a_new_boundary(self):
         for owner in sync.SIDES:
             for action in (ability(), ability('attack'), ability('spell', 4), ability('bonus')):

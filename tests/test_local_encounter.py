@@ -42,6 +42,28 @@ class LocalEncounter(unittest.TestCase):
     def test_local_batch_without_station_version(self):
         self.exercise('encounter')
 
+    def test_late_ai_receipt(self):
+        peer, _ = self.server('solo')
+
+        def sample(scene):
+            self.drive(peer, 'scene '+scene)
+            return live.LiveReader.query(self, peer, 'battle actors')
+
+        self.drive(peer, 'scene network')
+        player = sample('peerchoice')['state']['battle']['last_player']
+        result = sample('late-ai')
+        battle = result['state']['battle']
+        self.assertEqual(battle['last_apply'], dict(actor=2, turn=3, kind='endturn'))
+        self.assertEqual(battle['last_player'], player)
+        row = result['data'][2]
+        self.assertEqual((row['owner'], row['controller'], row['tile']), ('ai', 'generic', [5, 7]))
+        removed = sample('late-removed')
+        self.assertFalse(removed['data'][2]['present'])
+        self.assertEqual(removed['state']['battle']['last_apply'], battle['last_apply'])
+        for mode in ('late-player', 'late-reuse'):
+            self.drive(peer, 'scene network')
+            self.assertIsNone(sample(mode)['state']['battle']['last_apply']['actor'])
+
     def test_suspend_on_first_stable_map(self):
         self.exercise('map')
 

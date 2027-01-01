@@ -653,6 +653,29 @@ bool battle_scene(const std::string& name) {
         if (name=="changedchoice") action.target_y=1;
         f.link.outstanding=false;
         battle_apply(f.tc.data,&action);
+#ifdef MGMP_LOCAL_HOME_PROBE
+    } else if (name=="late-ai" || name=="late-player" || name=="late-reuse" || name=="late-removed") {
+        static Storage<0x100> brain,tile;
+        brain_tag(brain.data,name=="late-player"?3:1);
+        brain.put(kBrain_Character,f.other.data);
+        f.other.put(kChar_Brain,brain.data);
+        f.other.put(kChar_HP,4);
+        f.other.put(kChar_MaxHP,5);
+        f.other.put(kChar_TObj,tile.data);
+        tile.put(kTObj_Owner,f.other.data);
+        tile.put(kTObj_Tile,5);
+        tile.put(kTObj_Tile+4,7);
+        if (name=="late-removed") f.list.put(kList_Count,1u);
+        ++f.boundary.turn;
+        ++f.link.next_turn;
+        battle_boundary(f.tc.data,true);
+        if (name=="late-removed") return true;
+        if (name=="late-reuse") ++f.other.gen;
+        TurnAction a{};
+        a.actor=f.other.data;
+        a.type=TA_EndTurn;
+        battle_apply(f.tc.data,&a);
+#endif
     } else if (name=="reaction") {
         // A local effect can even run on the same human's character.
         TurnAction a{};
