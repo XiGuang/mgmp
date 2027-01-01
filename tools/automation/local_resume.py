@@ -186,7 +186,9 @@ class LocalResume(LocalBox):
         self.logs()
         self.mark("exact_map_restored")
         self.dispatch("host", "map select", selection=selection)
-        lab.check(self.report["operations"][-1]["reason"] == "node_entry_observed", "missing_return_receipt")
+        result = self.report["operations"][-1]
+        lab.check(result["reason"] == "node_entry_observed" and result["confirmation_dispatched"],
+                  "missing_return_receipt", "INCONCLUSIVE")
         self.mark("return_entered")
         self.distribute()
         lab.check(self.peer_port() == port, "resume_connection_changed", "FAIL")

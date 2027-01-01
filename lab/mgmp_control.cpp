@@ -281,15 +281,24 @@ bool claim(Op op,uint64_t id=0,uint64_t other=0,const inspect::Aim* aim=nullptr)
     return latest.dispatched;
 }
 
-void confirm_departure(void* button,void(*click)(void*,bool)) {
+void confirm_prompt(void* button,void(*click)(void*,bool)) {
     Result r;
     {Lock lock;r=latest;}
-    if (r.status || !r.dispatched || !depart_op(r.op) || r.confirmed || page()!=Page::Prompt) return;
-    Departure current;
-    if (!enabled() || !redirect_ready() || session_request_pending() ||
-        !departure(r.op,current,true) || !(current==r.departure))
-        return finish("failed","roster_or_session_changed");
-    if (auto why=departure_prompt(button,current.a,current.b)) return finish("failed",why);
+    if (r.status || !r.dispatched || r.confirmed || page()!=Page::Prompt) return;
+#ifdef MGMP_LOCAL_HOME_PROBE
+    if (r.op==Op::MapSelect && r.map.type==4) {
+        if (!local_pair() || !bound_resume() || net_role()!=NetRole::Host || !combat_session(expedition::trip().id()))
+            return finish("failed","roster_or_session_changed");
+        if (auto why=home_prompt(button,r.map)) return finish("failed",why);
+    } else
+#endif
+    {
+        Departure current;
+        if (!depart_op(r.op) || !enabled() || !redirect_ready() || session_request_pending() ||
+            !departure(r.op,current,true) || !(current==r.departure))
+            return finish("failed","roster_or_session_changed");
+        if (auto why=departure_prompt(button,current.a,current.b)) return finish("failed",why);
+    }
     {
         Lock lock;
         if (latest.id!=r.id || latest.status || !pending_prompt.exchange(false)) return;
@@ -872,7 +881,12 @@ void button_updated(void* button) {
 #endif
         const auto click=reinterpret_cast<void(*)(void*,bool)>(addr_of_call(C_ButtonClick));
         if (!click) return finish("refused","button_unavailable");
-        if (claim(op,r.id)) click(button,r.map.press);
+        if (claim(op,r.id)) {
+            click(button,r.map.press);
+#ifdef MGMP_LOCAL_HOME_PROBE
+            if (r.map.type==4) pending_prompt.store(true);
+#endif
+        }
         return;
     }
     if (button && select_op(op)) {
@@ -961,7 +975,7 @@ void button_updated(void* button) {
     const auto click=reinterpret_cast<void(*)(void*,bool)>(addr_of_call(C_ButtonClick));
     if (!click) return finish("refused","button_unavailable");
     if (prompt) {
-        try {confirm_departure(button,click);}
+        try {confirm_prompt(button,click);}
         catch (...) {finish("failed","control_error");}
     } else if (claim(op)) {
         click(button,false);

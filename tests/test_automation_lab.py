@@ -22,6 +22,27 @@ class ResumeTests(unittest.TestCase):
             with self.assertRaises(lab.Stop):
                 local_resume.verify_copy(bad, "host", 26)
 
+    def test_exact_resume_and_stable_exit(self):
+        def pair(sample):
+            return {s: dict(resume=dict(generation=26, keys=[1, 2, 3, 4]),
+                            map=dict(at=18, count=22, sample_ms=sample, fingerprint='a'*16, direct_count=2,
+                                     direct_status='observed', direct_combat=[],
+                                     direct_other=[dict(index=i, type=k, ready=True, reason="available")
+                                                   for i, k in ((15, 4), (20, 3))])) for s in ("host", "guest")}
+        self.assertEqual(local_resume.home_choice([pair(1), pair(2)], 26)["node"], 15)
+        for change in ("generation", "keys", "exit", "stale"):
+            current = pair(2)["guest"]
+            if change == "generation":
+                current["resume"]["generation"] = 25
+            elif change == "keys":
+                current["resume"]["keys"].reverse()
+            elif change == "exit":
+                current["map"]["direct_other"][0].update(ready=False, reason="closed_node")
+            else:
+                current["map"]["sample_ms"] = 1
+            with self.assertRaises(lab.Stop):
+                local_resume.home_choice([pair(1), dict(pair(2), guest=current)], 26)
+
     def test_synchronized_distribution(self):
         states = {s: dict(resume=dict(review=1, picked=0, choices=[dict(item="x", owner=-1) for _ in range(2)],
                                      turn=s=="guest", pending=False, keys=[1, 2, 3, 4])) for s in ("host", "guest")}

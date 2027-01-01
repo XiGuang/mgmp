@@ -195,6 +195,17 @@ MapMatch map_button(const MapChoice& q,const void* button) noexcept {
     return MapMatch::Ready;
 }
 
+#ifdef MGMP_LOCAL_HOME_PROBE
+bool home_exit(const MapChoice& q,const void* node) noexcept {
+    const void* map=nullptr;
+    MapCopy m;
+    return q.type==4 && map_result(q)==MapResult::Waiting &&
+        read(node,kNode_Map,map) && copy(m,map,node) && m.marker &&
+        m.at==int(q.at) && m.next<0 && m.selected<0 && m.digest==q.fingerprint &&
+        m.entered==int(q.node) && q.node<m.count && m.types[q.node]==q.type;
+}
+#endif
+
 MapResult map_result(const MapChoice& q) noexcept {
     AcquireSRWLockShared(&guard);
     const auto result=serial==q.entry?MapResult::Waiting:

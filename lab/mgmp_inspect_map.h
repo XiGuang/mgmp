@@ -19,5 +19,8 @@ enum class MapMatch { Other, Changed, Ready };
 enum class MapResult { Waiting, Entered, Changed };
 bool map_choice(MapChoice& choice) noexcept;
 MapMatch map_button(const MapChoice&,const void* button) noexcept;
+#ifdef MGMP_LOCAL_HOME_PROBE
+bool home_exit(const MapChoice&,const void* node) noexcept;
+#endif
 MapResult map_result(const MapChoice&) noexcept;
 } // namespace mgmp::inspect

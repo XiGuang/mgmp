@@ -188,10 +188,8 @@ bool prompt_yes_button(void* button) {
 }
 
 // 1.1.21239 YesNoPrompt.
-// The prompt owns the original yes callback at +0x58. Its MSVC std::function
-// target must be the particular ButchBox::depart closure and carry exactly
-// the participating residents. Never invoke the closure or a generic yes.
-const char* departure_prompt(void* button,uint64_t a,uint64_t b) {
+// Validate the owner and the exact native closure before inspecting its captures.
+static const char* prompt_callback(void* button,const char* expected,const void*& callback) {
     const void *scene=nullptr,*owner=nullptr,*handler=nullptr,*prompt=nullptr;
     bool suspended=true;
     if (!leave_find_scene("YesNoPrompt",&scene,&suspended) || !scene || suspended ||
@@ -199,13 +197,27 @@ const char* departure_prompt(void* button,uint64_t a,uint64_t b) {
     if (!prompt_yes_button(button) || !read(button,240,handler) ||
         !read(handler,8,prompt) || !prompt) return "prompt_missing";
     char type[192]{};
-    const void* callback=nullptr;
     if (strcmp(rtti_class_name(prompt,type,sizeof(type)),"glaiel::YesNoPrompt") ||
         !read(prompt,kComp_Scene,owner) || owner!=scene ||
         !read(prompt,0x58+0x38,callback) || !callback ||
-        strcmp(rtti_class_name(callback,type,sizeof(type)),
-               ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?1??depart@ButchBox@glaiel@@QEAA_NXZ@X$$V@std@@"))
-        return "unexpected_prompt";
+        strcmp(rtti_class_name(callback,type,sizeof(type)),expected)) return "unexpected_prompt";
+    return nullptr;
+}
+
+#ifdef MGMP_LOCAL_HOME_PROBE
+const char* home_prompt(void* button,const inspect::MapChoice& q) {
+    const void *callback=nullptr,*node=nullptr;
+    constexpr char name[]=".?AV?$_Func_impl_no_alloc@V<lambda_1>@?P@??Click@MapNode@glaiel@@QEAAXXZ@X$$V@std@@";
+    if (auto why=prompt_callback(button,name,callback)) return why;
+    if (!read(callback,8,node) || !inspect::home_exit(q,node)) return "wrong_exit";
+    return nullptr;
+}
+#endif
+
+const char* departure_prompt(void* button,uint64_t a,uint64_t b) {
+    const void* callback=nullptr;
+    constexpr char name[]=".?AV?$_Func_impl_no_alloc@V<lambda_1>@?1??depart@ButchBox@glaiel@@QEAA_NXZ@X$$V@std@@";
+    if (auto why=prompt_callback(button,name,callback)) return why;
     const void* data=nullptr;
     uint64_t ids[2]{};
     uint32_t n=0;

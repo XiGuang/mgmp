@@ -83,10 +83,10 @@ bool settled(Op op,const Arguments& a) {
     if (op==Op::Approve) return t.approved();
     if (op==Op::Reopen) return t.stage()==Stage::Applied && t.remote_applied();
     if (t.stage()!=Stage::Applied || t.backup().empty()) return false;
-    expedition::Bytes data,backup;
+    expedition::Path backup;
     expedition::Home home;
-    return slot(client)==mirror && !expedition::read_slot(mirror,data) &&
-        data==t.result().updated && data!=t.baseline() && !expedition::read_home(data,home,true) &&
-        !expedition::read_slot(t.backup(),backup) && backup==t.baseline();
+    const auto& updated=t.result().updated;
+    return slot(client)==mirror && updated!=t.baseline() && !expedition::read_home(updated,home,true) &&
+        expedition::applied_before(mirror,run,t.baseline(),updated,backup) && backup==t.backup();
 }
 }
