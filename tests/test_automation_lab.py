@@ -123,6 +123,8 @@ class ResumeTests(unittest.TestCase):
                                  connected=True, pair=pair, stage="adventure", tick_ms=frame,
                                  resume=dict(generation=33), event=offer,
                                  map=dict(last_entry_request=dict(entry, entry_sequence=1)))
+                    if direct:
+                        offer.update(ending=True, count=direct, available=[0])
                     if entry["type"] == 13:
                         state.update(scene="Shop", treasure=dict(ready=True))
                     self.assertTrue(ready(state))
@@ -130,6 +132,7 @@ class ResumeTests(unittest.TestCase):
                 return states
 
             with patch("builtins.print"), patch.object(time, "sleep"):
+                direct = 0
                 for index in (1, 0):
                     probe.wait_pair = Mock(side_effect=sample)
                     if index:
@@ -138,6 +141,17 @@ class ResumeTests(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(lab.Stop, "event_receipt_mismatch"):
                             probe.observe_event(entry, files, offsets)
+                for direct in (1, 2):
+                    probe.report.clear()
+                    probe.wait_pair = Mock(side_effect=sample)
+                    if direct == 1:
+                        self.assertIsNone(probe.observe_event(entry, files, offsets))
+                        self.assertIn("direct_result", probe.report)
+                        self.assertNotIn("event_choice", probe.report)
+                    else:
+                        with self.assertRaisesRegex(lab.Stop, "wrong_event_result"):
+                            probe.observe_event(entry, files, offsets)
+                direct = 0
                 entry["type"] = 13
                 probe.wait_pair = Mock(side_effect=sample)
                 self.assertIsNone(probe.observe_event(entry, files, offsets))

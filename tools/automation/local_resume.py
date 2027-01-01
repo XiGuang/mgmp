@@ -397,19 +397,29 @@ class LocalResume(LocalBox):
                             and (state.get("treasure") or {}).get("ready") is True)
                 offer = state.get("event") or {}
                 return (state["scene"] == "Event" and state["scene_controllable"] and not state["switching"]
-                        and offer.get("observed") and offer.get("ending") is ending
-                        and ((not ending and offer.get("owner") != state["role"]) or offer.get("available")))
+                        and offer.get("observed") and (not ending or offer.get("ending") is True)
+                        and ((not offer.get("ending") and offer.get("owner") != state["role"]) or offer.get("available")))
 
             first = self.wait_pair("event_ui", ready)
             time.sleep(.2)
             second = self.wait_pair("event_ui", ready)
             lab.check(all(state["resume"]["generation"] == self.generation+1 for views in (first, second)
                           for state in views.values()), "wrong_event_generation", "FAIL")
-            result = local_journey.event_point(second, entry, decision)
-            lab.check(result and result == local_journey.event_point(first, entry, decision)
+            # Some nodes open directly on the sole result. Validate that
+            # button like an ending, but require NO choice in either log.
+            direct = not chest and not ending and first["host"]["event"]["ending"] is True
+            expected = decision
+            if direct:
+                expected = first["host"]["event"]["owner"], dict(index=0, count=1)
+            result = local_journey.event_point(second, entry, expected)
+            lab.check(result and result == local_journey.event_point(first, entry, expected)
                       and all(second[s]["tick_ms"] > first[s]["tick_ms"] for s in duo.SIDES)
                       and local_journey.matching_logs(files, offsets, entry, decision),
                       "unconfirmed_event_ui", "INCONCLUSIVE")
+            if direct:
+                self.report["direct_result"] = result
+                print("Both windows: close the sole event result", flush=True)
+                return None
             if chest:
                 self.report["chest_ready"] = result
                 print("Both windows: open the treasure", flush=True)
