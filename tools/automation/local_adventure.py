@@ -63,6 +63,9 @@ def preflight(probe, issues):
     if probe.goal == "run":
         required["mgmp_ctl.exe"] += ("event select", "event finish", "treasure open", "shop exit")
         required["mgmp.dll"] += ("local_events", "event_choice_observed", "event_closed", "treasure_returned", "shop_returned")
+    if probe.goal == "resume":
+        required["mgmp_ctl.exe"] += ("settlement pick", "settlement approve", "settlement apply", "settlement reopen")
+        required["mgmp.dll"] += ("private_save_verified", "review_observed", "home_requested", "invalid_resume")
     for side in duo.SIDES:
         folder = probe.root / side
         if side in probe.accounts:

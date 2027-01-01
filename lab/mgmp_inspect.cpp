@@ -5,6 +5,7 @@
 #if defined(MGMP_LOCAL_HOME_PROBE) && defined(MGMP_LIVE_CONTROL)
 #include "mgmp_control.h"
 #include "mgmp_local_event.h"
+#include "mgmp_local_resume.h"
 #include "mgmp_continuity.h"
 #endif
 #ifdef MGMP_LOCAL_HOME_PROBE
@@ -264,6 +265,25 @@ Json snapshot() {
     // binds each PID to the identical run already verified by the launcher.
     if (config().live_control) {
         const bool linked=control::local_pair();
+        if (control::bound_resume()) {
+            const auto& r=t.result();
+            auto& s=out["resume"];
+            s={{"generation",continuity::view().generation},{"keys",t.party().keys},
+               {"review",t.review_hash()},{"picked",t.picked()},{"turn",t.my_turn()},
+               {"approved",t.approved()},{"peer_approved",t.remote_approved()},
+               {"peer_applied",t.remote_applied()},{"pending",awaiting_delivery()},
+               {"ready",ready_to_write()},{"gold",r.gold},{"food",r.food},
+               {"stored",r.stored.size()},{"worn",r.worn.size()},{"overflow",r.overflow.size()},
+               {"choices",Json::array()}};
+            for (const auto& c:r.choices) s["choices"].push_back({{"item",c.item.name},{"owner",c.owner}});
+            if (t.stage()==Stage::Review || t.stage()==Stage::Applied) {
+                s["residents"]=Json::array();
+                for (const auto& c:t.home().cats) s["residents"].push_back(c.cat.key);
+                for (int i=0;i<2;++i)
+                    s["returnees"].push_back({{"id",t.selected()[i].key},{"survived",r.survivor[i]},
+                                               {"retired",r.returned[i].retired()}});
+            }
+        }
         out["pair"]={{"ready",linked},{"hosting",net_role()==NetRole::Host},
                      {"matched",linked},{"frozen",!linked},{"local_levels",control::local_levels()},
                      {"local_events",control::local_events()},

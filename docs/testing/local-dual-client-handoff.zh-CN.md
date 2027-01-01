@@ -83,6 +83,21 @@ python -B tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --home
 - `{"at":"A","auto":8}` 交给现有策略执行 1–128 次决策，可跨战斗，仍受每战上限约束。自动期间单行输入 `takeover` 在下一行动点接管。单行 `quit`、输入关闭、等待单次输入满 120 秒或双端状态异常会停止派发并清理。不要预送下一步命令。
 - 只把两端确认后的 `receipt` 计为同步行动。混合流程按路线复核，不能作为全自动成功证据。仅在本地控制器未直接提供这套值守流程期间保留此入口。
 
+### 地图接管与续接返家
+
+`--adventure run` 遇到不支持的出口时停止派发，保留两个窗口并输出 `route_frontier`，自动模式同样生效。由当前唯一操作方使用提示的 `at`。发送 `{"at":"A","action":"inspect"}` 复核双方当前位置、可达出口并重置 120 秒值守计时。发送 `{"at":"A","action":"suspend"}` 才主动共同暂停。失去值守满 120 秒后复核同一地图，安全暂停并记录 `unattended_timeout`。状态异常仍中止派发。未知节点不会计为路线通过。
+
+使用[本机控制构建](../../tools/automation/README.zh-CN.md#旧客户端双开实验)，额外生成只读复核工具。实机前确认本轮授权。以保全的第 26 代为例。
+
+```powershell
+cmake --build build_local_control --config Release --target test_journal
+python -B -u tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --resume build/test-results/protected-suspend-p57-alley-26 --generation 26
+```
+
+只接受 `build/test-results` 下同一轮的 `host/mgmp-lab` 和 `guest/mgmp-lab`。保留各自 1 号隔离槽、`mgmp_runs` 与 `mgmp_returns`。程序先复制到本轮新目录，核对原版续接角色、会话、代数和地图。仅处理无待进入节点且能直接返家的地图。没有唯一可用的返家出口时，可用 `inspect` 检查，用 `stop` 结束本轮，原检查点仍在。
+
+本地控制版以 `settlement pick`、`approve`、`apply`、`reopen` 驱动游戏现有分配、双确认、分别保存和重载流程。每次选择首件未分配物品。检查 `local-resume-*/report.json` 中的 `picks`、`rewards`、`homes` 及 `both_journals_closed`。仅验证续接后的返家段，不把上一段战斗重复计入。本机测试人员使用这些入口验证跨会话结算，统一控制器能提供同等隔离和证据后再退役。
+
 ## 三、合并验收与回传
 
 以下命令在已引入目标分支质量工具的集成分支运行。确认 `MEWGENICS_EXE` 指向登记版。质量构建与旧版双开使用不同目录，互不替代。

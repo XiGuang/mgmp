@@ -14,7 +14,7 @@ enum class Op : uint32_t {
     SteamHost,SteamJoin,SteamApprove,PrepFocus,ClassSelect,ClassConfirm,Launch,EndTurn,SoloEndTurn,MapSelect,
     SelectSkill,SoloSelectSkill,ConfirmTarget,SoloConfirmTarget,LevelSelect,
 #ifdef MGMP_LOCAL_HOME_PROBE
-    Suspend,EventSelect,EventFinish,TreasureOpen,ShopExit
+    Suspend,EventSelect,EventFinish,TreasureOpen,ShopExit,Pick,Approve,Apply,Reopen
 #endif
 };
 struct Arguments {
@@ -36,11 +36,14 @@ inline bool steam_op(Op op) { return op==Op::SteamHost || op==Op::SteamJoin || o
 inline bool prep_op(Op op) {return op==Op::PrepFocus || op==Op::ClassSelect || op==Op::ClassConfirm || op==Op::Launch;}
 inline bool has_cat(Op op) {return box_op(op) || op==Op::PrepFocus || op==Op::ClassSelect;}
 #ifdef MGMP_LOCAL_HOME_PROBE
+inline bool settlement_op(Op op) {return op>=Op::Pick && op<=Op::Reopen;}
 inline bool shop_op(Op op) {return op==Op::TreasureOpen || op==Op::ShopExit;}
 inline bool event_op(Op op) {return op==Op::EventSelect || op==Op::EventFinish || shop_op(op);}
 #endif
 inline bool allowed(Op op,const Arguments& a) {
 #ifdef MGMP_LOCAL_HOME_PROBE
+    if (settlement_op(op)) return a.run && a.round<=4096 && !a.act && !a.level &&
+        (op==Op::Pick?a.cat<4096:!a.cat);
     if (op==Op::Suspend) return a.run && !a.cat && !a.round && !a.act && !a.level;
     if (shop_op(op))
         return a.run && a.round && a.round<UINT32_MAX && a.act<512 && !a.cat && !a.level;

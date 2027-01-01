@@ -20,6 +20,7 @@ constexpr const char* help=
     "prep focus (cat) | class select (cat, job) | class confirm | adventure launch\n"
     "map select (fingerprint, at, node, type)\n"
 #ifdef MGMP_LOCAL_HOME_PROBE
+    "settlement pick (review,picked,index) | settlement approve | settlement apply | settlement reopen (review,picked) [local resume only]\n"
     "session suspend (run) [local encounter only, host proposes then guest accepts]\n"
     "event select (offer, sequence, node, count, index) [local WorldEvent owner only]\n"
     "event finish (offer, sequence, node, count, index) [local resolved event only]\n"
@@ -43,6 +44,10 @@ Json error(const char* why,const char* result="refused") {
 }
 Op parse(const std::string& name) {
 #ifdef MGMP_LOCAL_HOME_PROBE
+    if (name=="settlement pick") return Op::Pick;
+    if (name=="settlement approve") return Op::Approve;
+    if (name=="settlement apply") return Op::Apply;
+    if (name=="settlement reopen") return Op::Reopen;
     if (name=="session suspend") return Op::Suspend;
     if (name=="event select") return Op::EventSelect;
     if (name=="event finish") return Op::EventFinish;
@@ -143,6 +148,8 @@ Json control_request(unsigned pid,const std::string& line,uint64_t deadline) {
     if (op==Op::ConfirmTarget && r.contains("ordinal")) op=Op::SoloConfirmTarget;
     for (const auto& item:r.items()) {
 #ifdef MGMP_LOCAL_HOME_PROBE
+        if (settlement_op(op) && (item.key()=="review" || item.key()=="picked" ||
+            (op==Op::Pick && item.key()=="index"))) continue;
         if (op==Op::Suspend && item.key()=="run") continue;
         if (shop_op(op) && (item.key()=="fingerprint" || item.key()=="sequence" || item.key()=="node")) continue;
         if (!shop_op(op) && event_op(op) && (item.key()=="offer" || item.key()=="index" ||
@@ -172,6 +179,13 @@ Json control_request(unsigned pid,const std::string& line,uint64_t deadline) {
             std::from_chars(v.data(),v.data()+16,args.run,16).ec==std::errc{};
     };
 #ifdef MGMP_LOCAL_HOME_PROBE
+    if (settlement_op(op)) {
+        if (!parse_hex("review") || !r["picked"].is_number_unsigned() ||
+            (op==Op::Pick && !r["index"].is_number_unsigned())) return error("invalid_review");
+        args.round=r["picked"].get<uint64_t>();
+        if (op==Op::Pick) args.cat=r["index"].get<uint64_t>();
+        if (!allowed(op,args)) return error("invalid_review");
+    }
     if (op==Op::Suspend && (!parse_hex("run") || !allowed(op,args))) return error("invalid_run");
     if (shop_op(op)) {
         if (!parse_hex("fingerprint") || !r["sequence"].is_number_unsigned() || r["sequence"]>=UINT32_MAX ||

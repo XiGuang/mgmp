@@ -9,7 +9,107 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from automation import lab, local_menu, local_profiles, steam_launch
+from automation import lab, local_menu, local_profiles, local_resume, steam_launch
+
+
+class ResumeTests(unittest.TestCase):
+    def test_frontier_waits_for_bound_decision(self):
+        from automation import local_agent
+        import queue
+        console = local_agent.Console()
+        console.auto = 12
+        stale = json.dumps(dict(at="previous", action="suspend"))
+        inspect = json.dumps(dict(at="current", action="inspect"))
+        stop = json.dumps(dict(at="current", action="suspend"))
+        with patch.object(console.lines, "get", side_effect=[stale, queue.Empty, inspect, stop]), \
+                patch.object(local_agent.paired, "emit") as emit:
+            refreshed = []
+            result = console.frontier("current", [], lambda: refreshed.append(True))
+            self.assertEqual(result, "agent")
+            self.assertEqual(len(refreshed), 3)
+            self.assertEqual([e.args[0]["event"] for e in emit.call_args_list],
+                             ["route_frontier", "rejected", "route_frontier"])
+        with patch.object(local_agent.paired, "emit"), patch.object(console.lines, "get", return_value=stop):
+            def changed():
+                raise lab.Stop("map_changed", "FAIL")
+            with self.assertRaisesRegex(lab.Stop, "map_changed"):
+                console.frontier("current", [], changed)
+
+    def test_play_cannot_bind_to_handshake_trip(self):
+        selected = ("RESUME", "selected gen=26 fallback=0 image=abc")
+        play = ("HOME", "verified private profile and Play button")
+        redirect = ("RESUME", "redirect ready slot=0, fresh mirror verified")
+        local_resume.verify_redirect([selected, play, redirect], 26, "abc")
+        for bad in ([play, selected], [play, selected, redirect], [selected, play, play, redirect],
+                    [selected, redirect], [selected, play]):
+            with self.assertRaisesRegex(lab.Stop, "resume_binding_mismatch"):
+                local_resume.verify_redirect(bad, 26, "abc")
+
+    def test_checkpoint_identity(self):
+        row = (b"Resume host 0000000000000001 0000000000000002 26 0 0\n"
+               b"Verified slot 1, generation 26, target 0, party 4, map 61440 bytes")
+        self.assertEqual(local_resume.verify_copy(row, "host", 26), ("1", "0000000000000002"))
+        for bad in (row.replace(b"host", b"guest"), row.replace(b"26", b"25"),
+                    row.replace(b"0 0", b"1 0"), row.replace(b"0 0", b"0 1"), row[:60]):
+            with self.assertRaises(lab.Stop):
+                local_resume.verify_copy(bad, "host", 26)
+
+    def test_exact_resume_and_stable_exit(self):
+        def pair(sample):
+            return {s: dict(resume=dict(generation=26, keys=[1, 2, 3, 4]),
+                            map=dict(at=18, count=22, sample_ms=sample, fingerprint='a'*16, direct_count=2,
+                                     direct_status='observed', direct_combat=[],
+                                     direct_other=[dict(index=i, type=k, ready=True, reason="available")
+                                                   for i, k in ((15, 4), (20, 3))])) for s in ("host", "guest")}
+        self.assertEqual(local_resume.home_choice([pair(1), pair(2)], 26)["node"], 15)
+        for change in ("generation", "keys", "exit", "stale"):
+            current = pair(2)["guest"]
+            if change == "generation":
+                current["resume"]["generation"] = 25
+            elif change == "keys":
+                current["resume"]["keys"].reverse()
+            elif change == "exit":
+                current["map"]["direct_other"][0].update(ready=False, reason="closed_node")
+            else:
+                current["map"]["sample_ms"] = 1
+            with self.assertRaises(lab.Stop):
+                local_resume.home_choice([pair(1), dict(pair(2), guest=current)], 26)
+
+    def test_only_verified_retirements_leave_roster(self):
+        rows = [dict(id=i, survived=True, retired=True) for i in (3, 4)]
+        result = dict(residents=[3, 4], returnees=rows)
+        self.assertEqual(local_resume.eligible_after(result), set())
+        rows[0]["retired"] = False
+        self.assertEqual(local_resume.eligible_after(result), {3})
+        for altered in (rows[:1], rows*2, [rows[0], rows[0]], [rows[0], dict(rows[1], id=8)],
+                        [rows[0], dict(rows[1], survived=False)]):
+            with self.assertRaises(lab.Stop):
+                local_resume.eligible_after(dict(result, returnees=altered))
+
+    def test_synchronized_distribution(self):
+        states = {s: dict(resume=dict(review=1, picked=0, choices=[dict(item="x", owner=-1) for _ in range(2)],
+                                     turn=s=="guest", pending=False, keys=[1, 2, 3, 4])) for s in ("host", "guest")}
+        self.assertEqual(local_resume.review(states)[0], "guest")
+        for s in ("host", "guest"):
+            r = states[s]["resume"]
+            r.update(turn=s=="host", picked=1, review=2)
+            r["choices"][0]["owner"] = 1
+            if s == "host":
+                with self.assertRaises(lab.Stop):
+                    local_resume.review(states)
+        who, fields = local_resume.review(states)
+        self.assertEqual((who, fields["index"]), ("host", 1))
+        states["guest"]["resume"]["pending"] = True
+        with self.assertRaises(lab.Stop):
+            local_resume.review(states)
+        for v in states.values():
+            v["resume"].update(turn=False, picked=2, review=3, pending=False)
+            v["resume"]["choices"][1]["owner"] = 0
+        self.assertIsNone(local_resume.review(states)[0])
+        for v in states.values():
+            v["resume"]["choices"][1]["owner"] = 1
+        with self.assertRaises(lab.Stop):
+            local_resume.review(states)
 
 
 class LocalMenuTests(unittest.TestCase):
@@ -394,6 +494,12 @@ class LocalMenuTests(unittest.TestCase):
                     self.assertIsNone(probe.observe_home("host"))
             with patch.dict(data, cats=[{"live_location": "assigned"}, {"live_location": "unobserved"}]):
                 self.assertIsNone(probe.observe_home("host"))
+            with patch.dict(data, cats=[]):
+                self.assertIsNone(probe.observe_home("host"))
+                self.assertIsNone(probe.observe_home("host", expected={1}))
+                self.assertEqual(probe.observe_home("host", expected=set()), 13)
+            with patch.dict(data, clear=True):
+                self.assertIsNone(probe.observe_home("host", expected=set()))
             with patch.dict(state, run="789"), self.assertRaisesRegex(lab.Stop, "session_changed"):
                 probe.observe_home("host")
 

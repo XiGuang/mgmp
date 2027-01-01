@@ -4,6 +4,7 @@
 #include "mgmp_control.h"
 #ifdef MGMP_LOCAL_HOME_PROBE
 #include "mgmp_local_event.h"
+#include "mgmp_local_resume.h"
 #endif
 #ifdef MGMP_LAB_PAIR
 #include "mgmp_pair.h"
@@ -123,7 +124,13 @@ bool permitted(Op op) {
 #endif
     if (!enabled() || !redirect_ready() || session_request_pending()) return false;
 #ifdef MGMP_LOCAL_HOME_PROBE
+    if (op==Op::Disconnect) return net_active() && session_native_box() &&
+        expedition::trip().stage()==expedition::Stage::Picking && page()==Page::Menu;
+    if (op==Op::Host || op==Op::Join)
+        return solo() && !savefile_local_selected() && page()==Page::Menu;
     if (!local_pair()) return false;
+    if (settlement_op(op)) return bound_resume();
+    if (op==Op::MapSelect && bound_resume()) return map_page(expedition::trip().id());
     if (event_op(op)) return prepared.valid() && event_page(prepared.run,shop_op(op));
     if (op==Op::Suspend) {
         const auto v=continuity::view();
@@ -274,15 +281,24 @@ bool claim(Op op,uint64_t id=0,uint64_t other=0,const inspect::Aim* aim=nullptr)
     return latest.dispatched;
 }
 
-void confirm_departure(void* button,void(*click)(void*,bool)) {
+void confirm_prompt(void* button,void(*click)(void*,bool)) {
     Result r;
     {Lock lock;r=latest;}
-    if (r.status || !r.dispatched || !depart_op(r.op) || r.confirmed || page()!=Page::Prompt) return;
-    Departure current;
-    if (!enabled() || !redirect_ready() || session_request_pending() ||
-        !departure(r.op,current,true) || !(current==r.departure))
-        return finish("failed","roster_or_session_changed");
-    if (auto why=departure_prompt(button,current.a,current.b)) return finish("failed",why);
+    if (r.status || !r.dispatched || r.confirmed || page()!=Page::Prompt) return;
+#ifdef MGMP_LOCAL_HOME_PROBE
+    if (r.op==Op::MapSelect && r.map.type==4) {
+        if (!local_pair() || !bound_resume() || net_role()!=NetRole::Host || !combat_session(expedition::trip().id()))
+            return finish("failed","roster_or_session_changed");
+        if (auto why=home_prompt(button,r.map)) return finish("failed",why);
+    } else
+#endif
+    {
+        Departure current;
+        if (!depart_op(r.op) || !enabled() || !redirect_ready() || session_request_pending() ||
+            !departure(r.op,current,true) || !(current==r.departure))
+            return finish("failed","roster_or_session_changed");
+        if (auto why=departure_prompt(button,current.a,current.b)) return finish("failed",why);
+    }
     {
         Lock lock;
         if (latest.id!=r.id || latest.status || !pending_prompt.exchange(false)) return;
@@ -311,6 +327,8 @@ void start(Op op,const Arguments& args) {
     Departure d;
     if (!permitted(op) || (depart_op(op) && !departure(op,d))) return finish("refused","precondition");
 #ifdef MGMP_LOCAL_HOME_PROBE
+    if (settlement_op(op) && !settlement_ready(op,args)) return finish("refused","stale_review");
+    if (op==Op::MapSelect && (bound_resume()!=(args.act==4))) return finish("refused","wrong_route");
     if (op==Op::Suspend && args.run!=prepared.run) return finish("refused","stale_run");
     if (op==Op::Suspend && !local_pause_partner(config().net_port,expedition::trip().guest(),false))
         return finish("refused","pause_peer_unavailable");
@@ -386,8 +404,14 @@ void start(Op op,const Arguments& args) {
     if (op==Op::SteamJoin) session_request_room(code.c_str());
     if (op==Op::SteamApprove) session_room_decide(pair::link().peer(),attempt,true);
 #endif
+#ifdef MGMP_LOCAL_HOME_PROBE
+    if ((op==Op::Host || op==Op::Join) && !select_resume(op==Op::Join))
+        return finish("refused","invalid_resume");
+    if (settlement_op(op)) settle(op,args);
+#else
     if (op==Op::Host) session_request_host(config().net_port);
     if (op==Op::Join) session_request_join("127.0.0.1",config().net_port);
+#endif
     if (op==Op::Disconnect) session_request_disconnect();
 #ifdef MGMP_LOCAL_HOME_PROBE
     if (op==Op::Suspend) continuity::request(expedition::trip().guest()?
@@ -446,6 +470,14 @@ void advance() {
     }
     switch (r.op) {
 #ifdef MGMP_LOCAL_HOME_PROBE
+        case Op::Pick:
+        case Op::Approve:
+        case Op::Apply:
+        case Op::Reopen:
+            if (!local_pair()) return finish("failed","roster_or_session_changed");
+            if (settled(r.op,r.args)) finish("success",r.op==Op::Apply?"private_save_verified":
+                r.op==Op::Reopen?"home_requested":"review_observed");
+            break;
         case Op::EventFinish:
         case Op::TreasureOpen:
         case Op::ShopExit:
@@ -469,6 +501,11 @@ void advance() {
                 return finish("failed","level_choice_changed");
             return finish("success","level_choice_observed");
         case Op::MapSelect: {
+#ifdef MGMP_LOCAL_HOME_PROBE
+            if (r.map.type==4) {
+                if (!local_pair() || !bound_resume()) return finish("failed","roster_or_session_changed");
+            } else
+#endif
             if (!combat_session(prepared.run)) return finish("failed","roster_or_session_changed");
             const auto result=inspect::map_result(r.map);
             if (result==inspect::MapResult::Entered) finish("success","node_entry_observed");
@@ -587,6 +624,9 @@ void advance() {
             break;
         case Op::Host:
         case Op::Join:
+#ifdef MGMP_LOCAL_HOME_PROBE
+            if (connect_resume(r.op==Op::Join)) break;
+#endif
             if (session_request_pending()) break;
             if (!net_active()) finish("failed",r.op==Op::Join?join_failure():"connection_unavailable");
             else if (r.op==Op::Host && net_role()==NetRole::Host)
@@ -841,7 +881,12 @@ void button_updated(void* button) {
 #endif
         const auto click=reinterpret_cast<void(*)(void*,bool)>(addr_of_call(C_ButtonClick));
         if (!click) return finish("refused","button_unavailable");
-        if (claim(op,r.id)) click(button,r.map.press);
+        if (claim(op,r.id)) {
+            click(button,r.map.press);
+#ifdef MGMP_LOCAL_HOME_PROBE
+            if (r.map.type==4) pending_prompt.store(true);
+#endif
+        }
         return;
     }
     if (button && select_op(op)) {
@@ -930,7 +975,7 @@ void button_updated(void* button) {
     const auto click=reinterpret_cast<void(*)(void*,bool)>(addr_of_call(C_ButtonClick));
     if (!click) return finish("refused","button_unavailable");
     if (prompt) {
-        try {confirm_departure(button,click);}
+        try {confirm_prompt(button,click);}
         catch (...) {finish("failed","control_error");}
     } else if (claim(op)) {
         click(button,false);

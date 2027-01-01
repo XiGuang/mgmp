@@ -3,6 +3,9 @@
 #include "mgmp_savefile.h"
 #include "mgmp_expedition.h"
 #include "mgmp_continuity.h"
+#if defined(MGMP_LOCAL_HOME_PROBE) && defined(MGMP_LIVE_CONTROL)
+#include "mgmp_local_resume.h"
+#endif
 #include "mgmp_leave.h"
 #include "mgmp_lockstep.h"
 #include "mgmp_invsync.h"
@@ -1626,7 +1629,12 @@ int savefile_autoselect(void* ss) {
         const auto& t=expedition::trip();
         const bool resume=!g.resume_image.empty() && t.stage()==expedition::Stage::Loading;
 #ifdef MGMP_LOCAL_HOME_PROBE
-        if (resume || !probe_requested || probe_play_run!=t.id() || t.slot()!=0) return -1;
+        if (!probe_play_run || probe_play_run!=t.id() || t.slot()!=0) return -1;
+#ifdef MGMP_LIVE_CONTROL
+        if (resume ? !control::bound_resume() : !probe_requested) return -1;
+#else
+        if (resume || !probe_requested) return -1;
+#endif
 #endif
         if (!session_ready() || !g.enter_local || (!resume && t.stage()!=expedition::Stage::Local)) return -1;
         Names roster{};
@@ -1772,8 +1780,16 @@ void savefile_on_button_update(void* button) {
 #ifdef MGMP_LOCAL_HOME_PROBE
     // The test runner publishes the lab directory only after verifying both
     // processes, the same live run and the established loopback connection.
+    // A reconnect briefly has a fresh Picking trip while authenticating.
+    // Never bind the Play receipt to that transient run.
+    bool allow_play=expedition::trip().stage()==expedition::Stage::Picking && !continuity::block_gameplay();
+#ifdef MGMP_LIVE_CONTROL
+    // A resumed slot must pass the same private profile and button checks.
+    if (!g.resume_image.empty()) allow_play=continuity::awaiting_map() && g.enter_local && control::bound_resume() &&
+        expedition::trip().stage()==expedition::Stage::Loading;
+#endif
     if (!probe_play_run && button && g.button_click && g.on && session_ready() && session_native_box() &&
-        config().test_copy && expedition::trip().stage()==expedition::Stage::Picking &&
+        config().test_copy && allow_play &&
         hooks_is_live(T_SaveSelUpdate) && hooks_is_live(T_SaveSlotClick) && hooks_is_live(T_MewDirectorInit)) {
         char label[64]{};
         if (!mem_read_std_string((const uint8_t*)button+kBtn_Name,label,sizeof(label)) ||

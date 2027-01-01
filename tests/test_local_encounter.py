@@ -103,6 +103,8 @@ class LocalEncounter(unittest.TestCase):
         def answer(msg):
             if 'receipt' in msg:
                 responses.append(msg['agent'])
+            elif msg.get('event') == 'route_frontier':
+                console.lines.put_nowait(json.dumps(dict(at=msg['at'], action='suspend')))
             elif 'skills' in msg:
                 item = dict(use='end') if msg['step'] == 0 else dict(auto=1)
                 console.lines.put(json.dumps(dict(at=msg['at'], **item)))
@@ -285,6 +287,7 @@ class LocalEncounter(unittest.TestCase):
             result = local_adventure.run(probe)
         if goal == 'run':
             self.assertEqual((result['status'], result['reason']), ('INCONCLUSIVE', 'unhandled_route_node'))
+            self.assertEqual(probe.report['frontier_stop'], 'agent')
             self.assertEqual(probe.report['joint_map']['at'], 4)
             self.assertEqual(probe.report['checks'].count('joint_event_return'), 1)
             self.assertEqual(probe.report['checks'].count('joint_treasure_return'), 1)
