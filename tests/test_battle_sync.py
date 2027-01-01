@@ -286,6 +286,37 @@ class Policy(unittest.TestCase):
         old = dict(attack, reason='available_attack')
         self.assertEqual(battle_player.target(old, dict(origin=origin), [option], 57), option)
 
+    def test_hunter_keeps_native_minimum_range(self):
+        # Second battle, turn 23. Both nearby actors were inside the blind spot.
+        for row in self.rows:
+            row['current'] = dict(tile=row['tile'], hp=row['hp'])
+        self.rows[0]['current']['tile'] = [3, 2]
+        self.rows[3]['current']['tile'] = [4, 2]
+        self.rows[5]['current']['tile'] = [5, 2]
+        self.point['skills'] = [dict(kind='attack', index=0)]
+
+        def choose():
+            return battle_player.choose(self.point, self.rows, attack_name='BasicRanged_Hunter')
+
+        self.assertIsNone(choose()['skill'])
+        self.point['skills'].append(dict(kind='move', index=0))
+        plan = choose()
+        self.assertEqual(plan['skill']['kind'], 'move')
+        data = dict(origin=[3, 2])
+        retreat = dict(mode=0, x=1, y=2)
+        self.assertEqual(battle_player.target(plan, data, [dict(mode=0, x=4, y=1), retreat], 57), retreat)
+        for x in (6, 8, 9):
+            self.rows[5]['current']['tile'] = [x, 2]
+            attack = choose()
+            if x == 9:
+                self.assertEqual(attack['skill']['kind'], 'move')
+                continue
+            self.assertEqual(attack['skill']['kind'], 'attack')
+            with self.assertRaisesRegex(lab.Stop, 'no_safe_native_target'):
+                battle_player.target(attack, data, [dict(mode=0, x=3, y=5)], 57)
+            goal = dict(mode=0, x=x, y=2)
+            self.assertEqual(battle_player.target(attack, data, [goal], 57), goal)
+
     def test_after_a_kill_or_displacement_only_target_current_occupants(self):
         self.point['skills'] = [dict(kind='spell', index=0)]
         self.rows[3]['tile'] = [0, 1]

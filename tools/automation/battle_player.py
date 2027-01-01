@@ -18,6 +18,7 @@ ENCOUNTER_STAGES = ((1, False), (3, True), (2, False), (58, True))
 # Local previews consume the input request. Only try known melee or
 # directional spells here. The resulting native target list is still final.
 CONTACT_SPELLS = ('Swat', 'Shatter', 'FreezeRay')
+HUNTER_ATTACK = 'BasicRanged_Hunter'
 
 
 def distance(a, b):
@@ -82,7 +83,14 @@ def ranking(point, boundary, current=None):
                 tile=last['target'] if moved else boundary)
 
 
-def choose(point, roster, *, spell=False, names=None):
+def hunter_range_gap(tile, foes):
+    # BasicRanged_Hunter inherits BasicRanged's 3..5 + bonus range.
+    # Use only its base range before preview. Native targets are still mandatory.
+    distances = (distance(tile, e['tile']) for e in foes)
+    return min(max(3-d, d-5, 0) for d in distances)
+
+
+def choose(point, roster, *, spell=False, names=None, attack_name=None):
     """Pick a button without assuming that pressing it will apply an action."""
     actor = roster[point['actor']]
     current = actor.get('current')
@@ -100,10 +108,18 @@ def choose(point, roster, *, spell=False, names=None):
     why = 'no_attack_or_move'
     if foes:
         near = distance(origin, foes[0]['tile']) == 1
-        order = [('attack', 'adjacent_ai')] if near else []
+        hunter = current is not None and attack_name == HUNTER_ATTACK
+        shoot = hunter and not hunter_range_gap(origin, foes)
+        order = []
+        if shoot:
+            order.append(('attack', 'hunter_shot'))
+        elif near and not hunter:
+            order.append(('attack', 'adjacent_ai'))
         if spell and (not current or near):
             order.append(('spell', 'scenario_spell'))
-        if not near:
+        if hunter and not shoot:
+            order.append(('move', 'hunter_position'))
+        elif not hunter and not near:
             order.append(('move', 'approach_ai'))
         for kind, reason in order:
             matches = [k for k in choices if sync.valid_skill(k) and k['kind'] == kind]
@@ -119,6 +135,8 @@ def choose(point, roster, *, spell=False, names=None):
                 opponents=[dict(slot=r['slot'], tile=r['tile'], hp=r['hp']) for r in foes])
     if current and skill and skill['kind'] == 'spell':
         plan['spell_name'] = names[skill['index']]
+    if why in ('hunter_shot', 'hunter_position'):
+        plan['attack_name'] = attack_name
     return plan
 
 
@@ -135,6 +153,8 @@ def target(plan, data, options, seed):
         if moving:
             key = min((distance(tile, e['tile']), e['hp']) for e in plan['opponents'])
             score = (*key, distance(tile, origin))
+            if plan['reason'] == 'hunter_position':
+                score = (hunter_range_gap(tile, plan['opponents']), -min(key[0], 3), distance(tile, origin))
         else:
             # Directions are legal even when empty. Ranking the closest miss
             # is only meaningful when replaying a historical available_attack.
@@ -182,11 +202,11 @@ def run(driver, limit, seed=57, spells=False, interrupted=lambda: False, *, leve
         local = levelups and driver.kit is None
         board = actors(driver, point, local=local)
         cast = spells and side not in used
-        names = None
+        attack_name = names = None
         kinds = {s['kind'] for s in point.get('skills', [])}
-        if local and cast and 'spell' in kinds and 'attack' not in kinds:
-            names = driver.endpoint.spell_names(driver.last_agreed['readings'][-1][side])
-        plan = choose(point, board, spell=cast, names=names)
+        if local and (kinds & {'attack', 'move'} or cast and 'spell' in kinds):
+            attack_name, names = driver.endpoint.skill_names(driver.last_agreed['readings'][-1][side])
+        plan = choose(point, board, spell=cast, names=names, attack_name=attack_name)
         skill = plan['skill']
         check(skill or point.get('end_point'), 'no_ready_input', 'INCONCLUSIVE')
         if interrupted():
