@@ -25,6 +25,15 @@ Shared-run co-op multiplayer for Mewgenics (2–4 players, direct-IP TCP, inject
 
 ## Build, Verify & Debug Workflow
 
+### Attended combat
+
+- Start with the [shared gameplay notes](docs/testing/gameplay/README.md) and the [local dual-client handoff](docs/testing/local-dual-client-handoff.zh-CN.md). Read only the sections relevant to the encounter.
+- The main Agent owns development, authorization checks, scheduling, save protection, fault investigation and acceptance. For an authorized combat session delegate tactical play to one battle Subagent with `fork_turns="none"`. Pass only the objective, approved scope, build/session details, stop conditions and document paths.
+- One operator per session. The battle Subagent alone drives the attended CLI, including bounded auto play and takeover. The main Agent observes read-only evidence. Stop and confirm release before replacing an operator. Never run competing input streams. Do not expand automatic tactics to solve an encounter.
+- The battle Subagent must leave mod and test code untouched. Stop on missing evidence or a fault, preserve local artifacts and return only a short outcome, exceptions, reusable findings and evidence paths. The main Agent rechecks receipts, paired traces, shutdown and saves, then merges verified lessons into the gameplay notes. Keep raw traces, identities and turn transcripts out of Git.
+
+### Local validation
+
 - **P57 default:** Run focused offline tests first. For live tests prefer an isolated local host and guest on one PC, using the CLI before desktop automation. Reserve a separate guest machine for platform, cross-machine or release checks that need it.
   - After the [local dual-client setup](docs/testing/local-dual-client-handoff.zh-CN.md), run `python -B tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --home` in PowerShell. Use `--mod` with the menu build for menu-only checks. Keep `MGMP_LOCAL_MENU_PROBE` and `MGMP_LOCAL_HOME_PROBE` off in regular builds.
 - **Build:** `cmake --build build --config Release` → outputs `build\Release\mgmp.dll` and `build\Release\mgmp_loader.exe`. Runtime trace logs are written to `build\Release\mgmp_trace_*.log`.
