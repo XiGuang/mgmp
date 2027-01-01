@@ -11,6 +11,7 @@
 // hand-written rows above it are there so a wrong change says WHICH case broke.
 
 #include "mgmp_split.h"
+#include "mgmp_lockstep.h"
 
 #include <cstdio>
 #include <cstring>
@@ -34,6 +35,24 @@ static void expect(uint32_t humans, uint32_t peers, uint32_t pos,
 }
 
 int main() {
+    // Boris turn 35. The guest ends the turn. A native invoke then moves
+    // a guest-owned character on both peers without a new player request.
+    {
+        LockstepStats host{}, guest{};
+        host.applied = guest.applied = 50;
+        bool local_send = true, remote_send = false;
+        ++host.applied; // remote input already counted at injection
+        host.on_apply(false, remote_send);
+        guest.on_apply(true, local_send);
+        check(!local_send && host.applied == 51 && guest.applied == 51, "one shared end turn");
+        host.on_apply(false, remote_send);
+        guest.on_apply(true, local_send);
+        check(host.applied == 51 && guest.applied == 51, "forced movement is not a player decision");
+        local_send = true;
+        guest.on_apply(true, local_send);
+        check(guest.applied == 52 && !local_send, "next real input still counts");
+    }
+
     // --- two players: must reproduce the old (humans+1)/2 rule exactly -------
     //
     // This is the compatibility row. The two-player split shipped and was
