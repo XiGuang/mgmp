@@ -41,6 +41,8 @@ def preflight(probe, issues):
         result = lab.run([resolver, probe.game])
         if result.returncode or b"legacy battle: 12 unique sites" not in result.stdout:
             issues.append("legacy_addresses")
+        if b"legacy SDL: verified" not in result.stdout:
+            issues.append("legacy_ui_slots")
         if b"legacy upgrades: available" not in result.stdout:
             issues.append("legacy_upgrade_sites")
         if probe.goal == "run" and b"legacy events: available" not in result.stdout:

@@ -99,6 +99,21 @@ def review(states):
     return "host" if h["turn"] else "guest", fields
 
 
+def picked_item(before, after, side):
+    # An observed click can choose any free item. A count or an old receipt
+    # alone cannot identify the choice or prove which player made it.
+    review(after)
+    old, new = (states["host"]["resume"] for states in (before, after))
+    changes = [i for i, (a, b) in enumerate(zip(old["choices"], new["choices"], strict=True)) if a != b]
+    lab.check(len(changes) == 1 and new["picked"] == old["picked"]+1 and old["review"] != new["review"],
+              "unexpected_distribution_change", "FAIL")
+    index = changes[0]
+    choice = old["choices"][index]
+    lab.check(choice["owner"] == -1 and new["choices"][index] == dict(choice, owner=int(side == "guest")),
+              "wrong_item_owner", "FAIL")
+    return index
+
+
 def eligible_after(result):
     # Fresh home probes require available cats. A return can retire the entire
     # eligible roster, but only accept that when both local return records prove it.
@@ -114,8 +129,10 @@ def eligible_after(result):
 class LocalResume(LocalBox):
     run_prefix = "local-resume-"
 
-    def __init__(self, game, build, source, generation):
+    def __init__(self, game, build, source, generation, *, review_ui=False):
         super().__init__(game, build, "resume")
+        self.review_ui = review_ui
+        self.report["settlement_control"] = "windows" if review_ui else "cli"
         self.source = source.absolute()
         self.generation = generation
         self.originals = {}
@@ -153,6 +170,7 @@ class LocalResume(LocalBox):
         self.mark("protected_source_and_expected_slots_verified")
 
     def check_control(self, role, command):
+        lab.check(not (self.review_ui and command.startswith("settlement ")), "ui_owns_review")
         lab.check(command in ("settlement pick", "settlement approve",
                               "settlement apply", "settlement reopen") or
                   (role == "host" and command in ("session disconnect", "session host", "map select")) or
@@ -170,6 +188,10 @@ class LocalResume(LocalBox):
                 fault = strict_trace.fault(tag, msg)
                 lab.check(not fault, fault, "FAIL")
             verify_redirect(messages, self.generation, self.expected[1])
+            if self.review_ui and completed:
+                lab.check(any(tag == "UI" and msg.startswith("panel up --") for tag, msg in messages)
+                          and not any(tag == "UI" and msg.startswith("!!") for tag, msg in messages),
+                          "ui_unverified", "INCONCLUSIVE")
             if "approved" not in self.report:
                 lab.check(not completed, "missing_approval", "INCONCLUSIVE")
                 continue
@@ -198,7 +220,10 @@ class LocalResume(LocalBox):
             lab.check(len(set(entries)) == 1, "return_rng_changed", "FAIL")
 
     def wait_pair(self, name, ready, *, restored=True):
-        until = time.monotonic()+45
+        attended = self.review_ui and name in ("pick", "approval", "delivery", "home")
+        if attended:
+            print("Waiting for game UI:", name, len(self.report["picks"]), flush=True)
+        until = time.monotonic() + (120 if attended else 45)
         while time.monotonic() < until:
             states = {s: self.read(s)["state"] for s in duo.SIDES}
             self.report["last_pair"] = {s: {k: v.get(k) for k in ("stage", "role", "scene", "connected",
@@ -279,16 +304,18 @@ class LocalResume(LocalBox):
             s, fields = review(states)
             if s is None:
                 break
-            self.dispatch(s, "settlement pick", selection=fields)
+            before = states
+            if not self.review_ui:
+                self.dispatch(s, "settlement pick", selection=fields)
             states = self.wait_pair("pick", lambda v: ready(v) and v["resume"]["picked"] == len(picks)+1)
-            index = fields["index"]
-            lab.check(all(v["resume"]["choices"][index]["owner"] == int(s == "guest") for v in states.values()),
-                      "wrong_item_owner", "FAIL")
+            index = picked_item(before, states, s)
+            lab.check(self.review_ui or index == fields["index"], "wrong_item_owner", "FAIL")
             picks.append(dict(side=s, index=index, review=fields["review"],
                               item=states[s]["resume"]["choices"][index]["item"]))
         self.mark("shared_distribution_verified")
-        for s in duo.SIDES:
-            self.dispatch(s, "settlement approve", selection=fields)
+        if not self.review_ui:
+            for s in duo.SIDES:
+                self.dispatch(s, "settlement approve", selection=fields)
         states = self.wait_pair("approval", lambda v: ready(v) and v["resume"]["ready"]
                                 and v["resume"]["approved"] and v["resume"]["peer_approved"])
         lab.check(review(states) == (None, fields), "approval_changed", "FAIL")
@@ -298,21 +325,34 @@ class LocalResume(LocalBox):
                                   ("gold", "food", "stored", "worn", "overflow", "returnees")}
                                   for s, v in states.items()}
         self.logs()
-        for s in duo.SIDES:
-            self.dispatch(s, "settlement apply", selection=fields)
-            lab.check(self.report["operations"][-1]["reason"] == "private_save_verified", "missing_write_receipt")
-            slot = self.root / s / "mgmp-lab" / self.accounts[s].name / "campaign01.sav"
-            digest = lab.sha(local_profiles.private(slot))
-            lab.check(digest != self.fixtures[s], "unchanged_settlement", "FAIL")
-            self.fixtures[s] = digest
-            self.verify_fixtures()
+        if not self.review_ui:
+            for s in duo.SIDES:
+                self.dispatch(s, "settlement apply", selection=fields)
+                lab.check(self.report["operations"][-1]["reason"] == "private_save_verified", "missing_write_receipt")
+                self.verify_write(s)
+                self.verify_fixtures()
         states = self.wait_pair("delivery", lambda v: v["stage"] == "applied" and v["resume"]["peer_applied"]
                                 and not v["resume"]["pending"])
+        if self.review_ui:
+            for s in duo.SIDES:
+                self.verify_write(s)
+            self.verify_fixtures()
         lab.check(review(states) == (None, fields) and len(set(self.fixtures.values())) == 2,
                   "settlement_mismatch", "FAIL")
         self.mark("independent_writes_verified")
-        for s in duo.SIDES:
-            self.dispatch(s, "settlement reopen", selection=fields)
+        if not self.review_ui:
+            for s in duo.SIDES:
+                self.dispatch(s, "settlement reopen", selection=fields)
+
+    def verify_write(self, side):
+        base = self.root / side / "mgmp-lab" / self.accounts[side].name
+        run = f"{int(self.expected[0]):016x}"
+        backup = base / "mgmp_backups" / f"campaign01.sav.{run}.bak"
+        approved = base / "mgmp_returns" / f"{run}.approved.savbackup"
+        digest = lab.sha(local_profiles.private(base / "campaign01.sav"))
+        lab.check(digest != self.fixtures[side] and lab.sha(local_profiles.private(backup)) == self.fixtures[side]
+                  and lab.sha(local_profiles.private(approved)) == digest, "settlement_archive_mismatch", "FAIL")
+        self.fixtures[side] = digest
 
     def cleanup(self):
         super().cleanup()

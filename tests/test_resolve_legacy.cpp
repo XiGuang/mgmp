@@ -22,7 +22,10 @@ int wmain(int argc, wchar_t** argv) {
     int resolved=0, moved=0, failed=0;
     resolve_counts(&resolved,&moved,&failed);
     std::printf("legacy: %d resolved, %d moved, %d failed\n",resolved,moved,failed);
-    bool ok = ready && !resolve_is_pinned_build() && !failed &&
+    const bool sdl = ready && kRva_SdlSwapSlot==0x12de650 && kRva_SdlGetWindowSizeSlot==0x12df170 &&
+        kRva_SdlGetWindowSizePxSlot==0x12df178;
+    std::printf("legacy SDL: %s\n",sdl?"verified":"unavailable");
+    bool ok = sdl && !resolve_is_pinned_build() && !failed &&
         resolved == int(T_COUNT)+int(C_COUNT)+int(D_COUNT) &&
         addr_of(T_FrameBegin)==base+0x9a9d80 && addr_of(T_ReturnHouseSuccess)==base+0x3b4560 &&
         addr_of(T_SaveSelUpdate)==base+0x1bad60 && addr_of(T_SaveSlotClick)==base+0x1bce90 &&
