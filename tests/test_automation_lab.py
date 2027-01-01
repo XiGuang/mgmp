@@ -253,6 +253,15 @@ class ResumeTests(unittest.TestCase):
             with self.assertRaises(lab.Stop):
                 local_resume.exit_choice([pair(1), dict(pair(2), guest=current)], 26)
 
+    def test_return_unlock_requires_current_active_card(self):
+        frame = dict(stage="adventure", resume=dict(generation=65), switching=False,
+                     scenes=[dict(name="UnlockMessage", suspended=False)])
+        self.assertTrue(local_resume.return_unlock(frame, 65))
+        for change in (dict(stage="review"), dict(resume=dict(generation=64)), dict(switching=True),
+                       dict(scenes=[dict(name="Cutscene", suspended=False)]),
+                       dict(scenes=[dict(name="UnlockMessage", suspended=True)])):
+            self.assertFalse(local_resume.return_unlock(dict(frame, **change), 65))
+
     def test_missing_prompt_field_is_not_a_direct_return(self):
         choice = dict(type=4, fingerprint="a"*16, at=2, node=19)
         reply = dict(mode="control", id=1, command="map select", result="success", ok=True, dispatched=True)

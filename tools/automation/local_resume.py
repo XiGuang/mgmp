@@ -105,6 +105,14 @@ def area_trace(messages, choice, generation, final):
     return tuple(entries)
 
 
+def return_unlock(state, generation):
+    # The active cutscene can be labelled PauseMenu. Only the actual unlock
+    # card for this entry separates the cinematic from the review handshake.
+    return (state["stage"] == "adventure" and (state.get("resume") or {}).get("generation") == generation
+            and not state["switching"] and any(s["name"] == "UnlockMessage" and s["suspended"] is False
+                                               for s in state["scenes"]))
+
+
 def verify_return(result, edges, node, generation, files):
     lab.check(result["side"] == "host" and result["operation"] == "map select"
               and result["result"] == "success" and result["dispatched"] is True
@@ -282,7 +290,7 @@ class LocalResume(LocalBox):
             lab.check(len(set(entries)) == 1, "return_rng_changed", "FAIL")
 
     def wait_pair(self, name, ready, *, restored=True):
-        attended = (self.review_ui and name in ("review", "pick", "approval", "delivery", "home")) or name in ("cross_area", "opening", "reconnect", "event_ui")
+        attended = (self.review_ui and name in ("pick", "approval", "delivery", "home")) or name in ("cross_area", "opening", "reconnect", "event_ui")
         if attended:
             print("Waiting for game UI:", name, len(self.report.get("picks", [])), flush=True)
         until = time.monotonic() + (120 if attended else 45)
@@ -509,10 +517,15 @@ class LocalResume(LocalBox):
         def ready(v):
             return v["stage"] == "review" and not v["resume"]["pending"]
 
-        states = self.wait_pair("review", ready)
+        if self.review_ui:
+            print("Waiting for game UI: review 0", flush=True)
+        states = self.wait_pair("review", lambda v: ready(v) or return_unlock(v, self.generation+1))
         verify_return(self.report["operations"][-1], edges, self.report["return_choice"]["node"],
                       self.generation+1, local_journey.logs(self))
         self.mark("return_entered")
+        if not all(ready(v) for v in states.values()):
+            self.mark("return_unlock_observed")
+            states = self.wait_pair("after_unlock", ready)
         picks = self.report["picks"] = []
         while True:
             s, fields = review(states)
