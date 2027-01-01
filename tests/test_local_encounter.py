@@ -136,6 +136,18 @@ class LocalEncounter(unittest.TestCase):
             self.assertTrue(probe.wait_pair.call_args.args[1]({}))
             probe.dispatch.assert_not_called()
         probe.agent.frontier.reset_mock()
+        probe.report.update(writes_frozen=True, pending_level=dict(readings=[]))
+        probe.wait_pair.return_value = {s: dict(scene='LevelUp') for s in duo.SIDES}
+        failure = lab.Stop('missing_level_offer', 'INCONCLUSIVE')
+        with patch.object(local_adventure, 'run', side_effect=failure):
+            with self.assertRaises(lab.Stop) as stopped:
+                recovery.run(1)
+            self.assertIs(stopped.exception, failure)
+            probe.agent.frontier.assert_called_once()
+            self.assertEqual(probe.agent.frontier.call_args.args[1],
+                             [dict(side=s, scene='LevelUp') for s in duo.SIDES])
+            probe.dispatch.assert_not_called()
+        probe.agent.frontier.reset_mock()
         with patch.object(local_adventure, 'run', side_effect=lab.Stop('unexpected_action_count', 'FAIL')):
             with self.assertRaisesRegex(lab.Stop, 'unexpected_action_count'):
                 recovery.run(1)

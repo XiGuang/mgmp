@@ -114,8 +114,9 @@ class Recovery:
         except lab.Stop as exc:
             # The controller has already closed. Never retry the input or
             # promote a later screen to a receipt for the timed-out action.
-            if p.agent and exc.status == "INCONCLUSIVE" and str(exc) in (
-                    "ability_sync_timeout", "end_turn_sync_timeout"):
+            pending_upgrade = p.report.get("writes_frozen") and p.report.get("pending_level")
+            if p.agent and exc.status == "INCONCLUSIVE" and (pending_upgrade or str(exc) in (
+                    "ability_sync_timeout", "end_turn_sync_timeout")):
                 def observe():
                     views = p.wait_pair("inspection", lambda _: True)
                     return [dict(side=s, scene=v["scene"]) for s, v in views.items()]
