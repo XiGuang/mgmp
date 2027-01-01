@@ -2,6 +2,9 @@
 // FrameBegin never waits for I/O. Native UI actions are claimed once in their
 // own updated callback, with the original button and save redirect guards.
 #include "mgmp_control.h"
+#ifdef MGMP_LOCAL_HOME_PROBE
+#include "mgmp_local_event.h"
+#endif
 #ifdef MGMP_LAB_PAIR
 #include "mgmp_pair.h"
 #include "mgmp_pair_link.h"
@@ -57,7 +60,7 @@ Page page() {
     for (const auto& s:inspect::scenes()) {
         if (!s.controllable) continue;
         const auto& n=s.name;
-        if (n=="Inventory" || n=="Map" || n=="Battle" || n=="Shop" || n=="WorldEvent" ||
+        if (n=="Inventory" || n=="Map" || n=="Battle" || n=="Shop" || n=="WorldEvent" || n=="Event" ||
             n=="NPCOffice") return Page::Other;
         Page found=n=="YesNoPrompt"?Page::Prompt:n=="MainMenu"?Page::Menu:n=="SaveSelectionScreen"?Page::Picker:
                    n=="House"?Page::Home:(n=="ClassChooser" || n=="StorageItems" ||
@@ -121,6 +124,7 @@ bool permitted(Op op) {
     if (!enabled() || !redirect_ready() || session_request_pending()) return false;
 #ifdef MGMP_LOCAL_HOME_PROBE
     if (!local_pair()) return false;
+    if (op==Op::EventSelect) return prepared.valid() && event_page(prepared.run);
     if (op==Op::Suspend) {
         const auto v=continuity::view();
         if (!prepared.valid() || !prepared.run || !combat_session(prepared.run) ||
@@ -310,6 +314,11 @@ void start(Op op,const Arguments& args) {
     if (op==Op::Suspend && args.run!=prepared.run) return finish("refused","stale_run");
     if (op==Op::Suspend && !local_pause_partner(config().net_port,expedition::trip().guest(),false))
         return finish("refused","pause_peer_unavailable");
+    if (op==Op::EventSelect) {
+        EventClick unused;
+        if (auto why=event_button(args,nullptr,unused)) return finish("refused",why);
+    }
+    if (op==Op::MapSelect && args.act==9 && !local_events()) return finish("refused","event_unavailable");
 #endif
 #ifdef MGMP_LAB_PAIR
     std::string code;
@@ -354,6 +363,9 @@ void start(Op op,const Arguments& args) {
         if (op==Op::LevelSelect && level_spent(args)) return latest.finish("refused","level_choice_spent");
         if (op==Op::MapSelect && consumed(map)) return latest.finish("refused","map_choice_spent");
         if (op==Op::Play || op==Op::LoadLab || box_op(op) || depart_op(op) || prep_op(op) ||
+#ifdef MGMP_LOCAL_HOME_PROBE
+            op==Op::EventSelect ||
+#endif
             battle_op(op) || op==Op::MapSelect || op==Op::LevelSelect) {
             latest.map=map;
             latest.battle=battle;
@@ -406,6 +418,12 @@ void advance() {
     if (!enabled() || lockstep_halted() || savefile_solo_issue())
         return finish("failed","safety_gate");
     if (!r.dispatched) {
+#ifdef MGMP_LOCAL_HOME_PROBE
+        if (r.op==Op::EventSelect) {
+            EventClick unused;
+            if (auto why=event_button(r.args,nullptr,unused)) return finish("refused",why);
+        }
+#endif
         if ((prep_op(r.op) || battle_op(r.op) || r.op==Op::MapSelect || r.op==Op::LevelSelect) && !permitted(r.op))
             return finish("refused","scene_or_profile_changed");
         if (r.op==Op::LevelSelect) {
@@ -782,6 +800,22 @@ void level_updated(void* screen) noexcept {
 
 void button_updated(void* button) {
     const auto op=armed.load();
+#ifdef MGMP_LOCAL_HOME_PROBE
+    if (button && op==Op::EventSelect) {
+        Result r;
+        {Lock lock;r=latest;}
+        if (r.op!=op || r.status || r.dispatched) return;
+        EventClick target;
+        if (auto why=event_button(r.args,button,target)) return finish("refused",why);
+        if (!target.screen) return;
+        const auto click=reinterpret_cast<void(*)(void*,bool)>(addr_of_call(C_ButtonClick));
+        if (!click) return finish("refused","button_unavailable");
+        if (!claim(op,r.id)) return;
+        if (select_event(target,button,r.args.round,click)) finish("success","event_choice_observed");
+        else finish("failed","missing_event_callback");
+        return;
+    }
+#endif
     if (button && op==Op::MapSelect) {
         Result r;
         {Lock lock;r=latest;}

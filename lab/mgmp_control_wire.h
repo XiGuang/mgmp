@@ -4,6 +4,7 @@
 #include "mgmp_lab_jobs.h"
 #include "mgmp_lab_levels.h"
 #include "mgmp_lab_skills.h"
+#include "mgmp_inspect_map.h"
 #include <cstdint>
 #include <string>
 
@@ -13,7 +14,7 @@ enum class Op : uint32_t {
     SteamHost,SteamJoin,SteamApprove,PrepFocus,ClassSelect,ClassConfirm,Launch,EndTurn,SoloEndTurn,MapSelect,
     SelectSkill,SoloSelectSkill,ConfirmTarget,SoloConfirmTarget,LevelSelect,
 #ifdef MGMP_LOCAL_HOME_PROBE
-    Suspend
+    Suspend,EventSelect
 #endif
 };
 struct Arguments {
@@ -37,6 +38,9 @@ inline bool has_cat(Op op) {return box_op(op) || op==Op::PrepFocus || op==Op::Cl
 inline bool allowed(Op op,const Arguments& a) {
 #ifdef MGMP_LOCAL_HOME_PROBE
     if (op==Op::Suspend) return a.run && !a.cat && !a.round && !a.act && !a.level;
+    // Bind to the ordered offer, entry sequence, node and exact option count.
+    if (op==Op::EventSelect)
+        return a.run && a.round && a.round<UINT32_MAX && a.act<512 && a.cat<a.level && a.level<=64;
 #endif
     // EndTurn: cat = actor slot (zero based), run = battle id, round = turn,
     // act = local poll request, level = cumulative applied action count.
@@ -48,9 +52,9 @@ inline bool allowed(Op op,const Arguments& a) {
         a.act && a.act<UINT32_MAX && a.level<UINT32_MAX;
     // LevelSelect: the station supplies the battle id from its own observation.
     if (op==Op::LevelSelect) return a.run && lab::level_fields(a.cat,a.round,a.act,a.level);
-    // MapSelect: cat = node, run = fingerprint, round = current index, act = combat node type.
+    // MapSelect: cat = node, run = fingerprint, round = current index, act = node type.
     if (op==Op::MapSelect) return a.run && a.cat<512 && a.round<512 && a.cat!=a.round &&
-        a.act>=5 && a.act<=8 && !a.level;
+        inspect::selectable_node(a.act) && !a.level;
     if (op==Op::ClassConfirm || op==Op::Launch) return a==Arguments{};
     if (op==Op::PrepFocus || op==Op::ClassSelect)
         return a.cat && a.cat<=INT64_MAX && !a.run && !a.round && !a.level &&

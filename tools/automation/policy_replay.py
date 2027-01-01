@@ -41,6 +41,8 @@ def decision(row, command, start, states):
     skill = row['skill']
     require(sync.valid_skill(skill) and same(skill, receipt['skill']) and receipt['kind'] == 'ability',
             'decision_skill_mismatch')
+    if skill['kind'] == 'spell' and row.get('ranking', {}).get('basis') == 'poll':
+        require(row.get('spell_name') in battle_player.CONTACT_SPELLS, 'unexpected_contact_spell')
     require(row['reason'] in {'move': ('approach_ai',), 'attack': ('adjacent_ai', 'available_attack'),
                               'spell': ('scenario_spell',)}.get(skill['kind'], ()), 'decision_reason_mismatch')
     data = sync.local_targets(states[row['owner']]['battle']['input'], skill)
@@ -73,6 +75,7 @@ def encounter_schedule(history, battle):
 
 
 def replay(summary, report):
+    """Verify one battle. Only audit() may grade the whole one-shot round."""
     battle_return.check_round(summary)
     history = summary.get('battle_policy')
     measured(type(history) is list and history, 'missing_policy')
@@ -82,6 +85,8 @@ def replay(summary, report):
     if summary.get('scenario') == 'encounter':
         encounter_schedule(history, battle)
     plan = [(i, item) for i, item in enumerate(history) if item['battle_id'] == battle]
+    if summary.get('scenario') == 'run':
+        encounter_schedule([item for _, item in plan], battle)
     actions = battle_return.player_commands(summary, battle)
     seen = Counter()
     prior = None
@@ -122,19 +127,20 @@ def replay(summary, report):
         report['last_verified_turn'] = start['turn']
     measured(len(actions) == len(plan), 'policy_command_count')
     measured(end is not None, 'missing_policy_return')
-    measured(summary.get('status') == 'PASS' and not summary.get('evidence_error'), 'incomplete_station_report')
     measured(all(seen[s] for s in sync.SIDES), 'direction_not_exercised')
     require(all(seen[s] == end[s+'_actions'] for s in sync.SIDES) and end['applied'] == base+len(plan),
             'policy_trace_count')
-    report.update(status='PASS', reason='autonomous_map_return', compared_turns=end['compared_turns'],
-                  outcome=end['outcome'], settlement=end['settlement'], mode=end['mode'])
+    return end
 
 
 def audit(summary):
     report = dict(scope='battle_policy', status='INCONCLUSIVE', reason='invalid_policy_evidence',
                   verified_actions=0, compared_turns=0, coverage={s: {} for s in sync.SIDES})
     try:
-        replay(summary, report)
+        end = replay(summary, report)
+        measured(summary.get('status') == 'PASS' and not summary.get('evidence_error'), 'incomplete_station_report')
+        report.update(status='PASS', reason='autonomous_map_return', compared_turns=end['compared_turns'],
+                      outcome=end['outcome'], settlement=end['settlement'], mode=end['mode'])
     except lab.Stop as exc:
         report.update(status='FAIL' if exc.status == 'FAIL' else 'INCONCLUSIVE', reason=str(exc))
     except (AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError):

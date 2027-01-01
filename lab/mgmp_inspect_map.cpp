@@ -136,9 +136,8 @@ bool copy(MapCopy& m,const void* map,const void* entering) noexcept {
 }
 
 const Exit* choice(const MapCopy& m,const MapChoice& q) noexcept {
-    // Additional edges are read-only observations. Even a ready button
-    // cannot grant an operation outside the existing combat allowlist.
-    if (!combat(q.type) || m.path || m.at<0 || m.digest!=q.fingerprint || unsigned(m.at)!=q.at || q.node>=m.count ||
+    // Ready buttons outside this build's allowlist remain observations.
+    if (!selectable_node(q.type) || m.path || m.at<0 || m.digest!=q.fingerprint || unsigned(m.at)!=q.at || q.node>=m.count ||
         m.types[q.node]!=q.type) return nullptr;
     for (unsigned i=0;i<m.exits;++i)
         if (m.edges[i].index==q.node && !m.edges[i].blocked) return &m.edges[i];

@@ -123,13 +123,17 @@ def verify_actions(row, report, last, proof):
                   battle_actions=counts, confirmed_upgrades=totals['confirmed_upgrades'],
                   player_actions=totals['player_actions'], host_actions=totals['host_actions'],
                   guest_actions=totals['guest_actions'], common_map_return='PASS')
+    return proof['battle_id'], action_inputs(row['battle_policy']), turns
+
+
+def action_inputs(history):
     inputs = []
-    for step in row['battle_policy']:
+    for step in history:
         receipt = step['receipt']
         skill = receipt.get('skill') or dict(kind='endturn', index=0)
         inputs.append((receipt['turn'], receipt['owner'], receipt['actor'], skill['kind'],
                        skill['index'], receipt.get('target')))
-    return proof['battle_id'], inputs, turns
+    return inputs
 
 
 def verify_session(root, report):

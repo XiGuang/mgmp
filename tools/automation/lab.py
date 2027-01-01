@@ -46,6 +46,8 @@ PREP_BUTTONS = ("class_tag", "item_box", "selector_1", "selector_2", "selector_3
                 "chooser_1", "storage_1", "storage_2", "storage_3", "storage_4", "storage_5")
 OUTCOMES = ("picker_observed", "lab_home_observed", "loopback_listener", "connected",
             "suspend_proposed", "suspend_committed", "stale_run", "suspend_changed",
+            "event_choice_observed", "missing_event_callback", "event_offer_changed", "not_event_owner",
+            "event_spent", "event_unavailable", "pause_peer_unavailable",
             "box_add_observed", "box_remove_observed", "box_mismatch", "native_placement_rejected",
             "drag_in_progress", "home_unavailable", "ineligible_cat", "placement_unavailable",
             "unreadable_actor", "ambiguous_actor", "actor_unavailable", "box_unavailable",
@@ -273,6 +275,7 @@ def control(folder, pid, key, request_id, command, timeout_ms=10000, *, cat=None
     request = dict(id=request_id, command=command, timeout_ms=timeout_ms)
     if selection is not None:
         keys = {"map select": {"fingerprint", "at", "node", "type"},
+                "event select": {"offer", "node", "sequence", "count", "index"},
                 "session suspend": {"run"},
                 "battle end-turn": {"ordinal", "turn", "actor", "request", "native_applies"},
                 "battle select": {"ordinal", "turn", "actor", "request", "native_applies", "skill", "index"}}

@@ -4,6 +4,7 @@
 #include "mgmp_inspect_components.h"
 #if defined(MGMP_LOCAL_HOME_PROBE) && defined(MGMP_LIVE_CONTROL)
 #include "mgmp_control.h"
+#include "mgmp_local_event.h"
 #include "mgmp_continuity.h"
 #endif
 #ifdef MGMP_LOCAL_HOME_PROBE
@@ -265,6 +266,7 @@ Json snapshot() {
         const bool linked=control::local_pair();
         out["pair"]={{"ready",linked},{"hosting",net_role()==NetRole::Host},
                      {"matched",linked},{"frozen",!linked},{"local_levels",control::local_levels()},
+                     {"local_events",control::local_events()},
                      {"open_pause",linked && continuity::should_open_pause() && !continuity::manual_exit()}};
     }
 #endif
@@ -286,14 +288,14 @@ Json snapshot() {
     bool house=false,battle=false;
     for (const auto& a:attached) if (a.name=="Battle") battle=true;
     for (const char* name:{"YesNoPrompt","Inventory","ActSelection","StorageItems","ClassChooser","LevelUp","WorldEvent",
-                           "Shop","NPCOffice","Battle","Map","House","SaveSelectionScreen","MainMenu"}) {
+                           "Event","Shop","NPCOffice","Battle","Map","House","SaveSelectionScreen","MainMenu"}) {
         if (std::any_of(attached.begin(),attached.end(),[=](const Scene& s){
             return s.controllable && s.name==name;
         })) {out["scene"]=name;break;}
     }
     out["scene_controllable"]=out["scene"]!="unknown";
     for (const char* name:{"YesNoPrompt","PauseMenu","Inventory","ActSelection","StorageItems","ClassChooser",
-                           "LevelUp","WorldEvent","Shop","NPCOffice","Battle","Map","House","Cutscene","Tutorial",
+                           "LevelUp","WorldEvent","Event","Shop","NPCOffice","Battle","Map","House","Cutscene","Tutorial",
                            "SaveSelectionScreen","MainMenu"}) {
         if (std::none_of(attached.begin(),attached.end(),[=](const Scene& s){
             return !s.suspended && s.name==name;
@@ -314,8 +316,12 @@ Json snapshot() {
         if (!upgrade.is_null()) out["level"]=std::move(upgrade);
     }
     out["map"]=map_snapshot(out["scene"]=="Map" && accepts,
-                            battle || out["scene"]=="WorldEvent" || out["scene"]=="Shop" ||
+                            battle || out["scene"]=="WorldEvent" || out["scene"]=="Event" || out["scene"]=="Shop" ||
                             out["scene"]=="LevelUp",GetTickCount64());
+#if defined(MGMP_LOCAL_HOME_PROBE) && defined(MGMP_LIVE_CONTROL)
+    if (out["scene"]=="Event" && config().live_control)
+        out["event"]=control::event_snapshot();
+#endif
 #ifdef MGMP_GEAR_EVIDENCE
     if (t.stage()==Stage::Aborted && gear::last.cause!=gear::Cause::None) {
         const auto& g=gear::last;

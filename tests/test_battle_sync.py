@@ -280,13 +280,13 @@ class Policy(unittest.TestCase):
         # The turn hash still contains the victim at [0,1]. A legal direction
         # at the next poll would hit its corpse or an empty square.
         self.rows[3]['current'] = None
-        after = battle_player.choose(self.point, self.rows, spell=True)
+        after = battle_player.choose(self.point, self.rows, spell=True, names={0: 'Shatter'})
         self.assertIsNone(after['skill'])
         self.assertEqual([r['slot'] for r in after['opponents']], [5])
         self.rows[0]['current']['tile'] = [2, 1]
         self.rows[5]['current'] = dict(tile=[2, 2], hp=1)
         self.rows[1]['current']['tile'] = [1, 1]
-        now = battle_player.choose(self.point, self.rows, spell=True)
+        now = battle_player.choose(self.point, self.rows, spell=True, names={0: 'Swat'})
         self.assertEqual(now['opponents'], [dict(slot=5, tile=[2, 2], hp=1)])
         self.assertEqual(now['allies'], [[1, 1]])
         self.assertEqual(now['ranking'], dict(boundary=[0, 0], tile=[2, 1], basis='poll'))
@@ -308,6 +308,25 @@ class Policy(unittest.TestCase):
             row.update(invalid)
             with self.assertRaisesRegex(lab.Stop, 'missing_current'):
                 battle_player.actors(driver, self.point, local=True)
+
+    def test_medic_adjacent_to_injured_enemy_does_not_preview_empty_tile_spell(self):
+        for row in self.rows:
+            row['current'] = dict(tile=row['tile'], hp=row['hp'])
+        self.rows[0]['current']['tile'] = [9, 5]
+        self.rows[3]['current'] = dict(tile=[9, 6], hp=1)
+        self.point['skills'] = [dict(kind='spell', index=0)]
+        # The three real preview cells excluded the adjacent victim. A
+        # preview already spends this request, so exclude it before clicking.
+        self.assertIsNone(battle_player.choose(self.point, self.rows, spell=True)['skill'])
+        for name in ('', 'Other', 'SwatExtra', 'FighterTaunt'):
+            self.assertIsNone(battle_player.choose(self.point, self.rows, spell=True, names={0: name})['skill'])
+        self.point['skills'].append(dict(kind='move', index=0))
+        self.assertIsNone(battle_player.choose(self.point, self.rows, spell=True, names={0: 'Unknown'})['skill'])
+        self.point['skills'].append(dict(kind='spell', index=1))
+        plan = battle_player.choose(self.point, self.rows, spell=True, names={0: 'Unknown', 1: 'Swat'})
+        self.assertEqual((plan['skill']['index'], plan['spell_name']), (1, 'Swat'))
+        with self.assertRaisesRegex(lab.Stop, 'no_safe_native_target'):
+            battle_player.target(plan, dict(origin=[9, 5]), [dict(mode=0, x=9, y=n) for n in (3, 4, 7)], 57)
 
     def test_move_attack_end_distinguishes_boundary_from_native_origin(self):
         self.point['last_player'] = dict(ability(), target=[0, 2], turn=7, actor=0)

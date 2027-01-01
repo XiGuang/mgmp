@@ -402,27 +402,29 @@ def compare(host_lines, guest_lines, minimum=1, *, expected_encounter=None):
             finished += 1
 
     if expected_encounter is not None:
-        key, inputs, samples = expected_encounter
-        if any([b.key for b in side.battles] != [key] for side in (host, guest)):
+        expected = [expected_encounter] if isinstance(expected_encounter, tuple) else expected_encounter
+        keys = [e[0] for e in expected]
+        if not keys or len(set(keys)) != len(keys) or any(
+                [b.key for b in side.battles] != keys for side in (host, guest)):
             issues.append(issue("unbound_battle", failure=False))
         elif not issues:
-            actual = [(a['turn'], a['owner'], a['actor_slot'], a['kind'], a['index'],
-                       a['target'] if a['kind'] != 'endturn' else None) for a in actions]
-            if actual != inputs:
-                issues.append(issue("unbound_inputs", failure=False))
-            else:
-                # Both traces already agree. Bind their common hashes to the
-                # independently sampled input and AI turns, in logical order.
-                turns = host.battles[0].turns
+            for n, (_, inputs, samples) in enumerate(expected, 1):
+                actual = [(a['turn'], a['owner'], a['actor_slot'], a['kind'], a['index'],
+                           a['target'] if a['kind'] != 'endturn' else None) for a in actions if a['battle'] == n]
+                if actual != inputs:
+                    issues.append(issue("unbound_inputs", n, failure=False))
+                    break
+                # Bind the common hashes to independently sampled input and AI turns.
+                turns = host.battles[n-1].turns
                 for turn in sorted(samples):
                     if turn >= len(turns):
-                        issues.append(issue("missing_sampled_turn", 1, turn, failure=False))
+                        issues.append(issue("missing_sampled_turn", n, turn, failure=False))
                         break
                     values = turns[turn].values
                     fields = [k for k, v in samples[turn].items()
                               if (values[k] if k == 'queue' else values[k].zfill(16)) != v]
                     if fields:
-                        issues.append(dict(issue("archive_turn_hash", 1, turn), fields=fields))
+                        issues.append(dict(issue("archive_turn_hash", n, turn), fields=fields))
                         break
     if finished < minimum:
         issues.append(issue("insufficient_completed_battles", failure=False))

@@ -2,6 +2,9 @@
 // poll, current session and actual decision receipt. No actor is retained.
 #include "mgmp_control_battle.h"
 #include "mgmp_control.h"
+#ifdef MGMP_LOCAL_HOME_PROBE
+#include "mgmp_local_event.h"
+#endif
 #include "mgmp_addresses.h"
 #include "mgmp_continuity.h"
 #include "mgmp_hooks.h"
@@ -92,6 +95,15 @@ static bool level_hooks() noexcept {
 
 #ifdef MGMP_LOCAL_HOME_PROBE
 bool local_levels() noexcept {return local_pair() && level_hooks();}
+bool local_events() noexcept {
+    return local_pair() && tune::kChoice && hooks_is_live(T_EventUpdate) &&
+        hooks_is_live(T_EventChoice) && hooks_is_live(T_ButtonUpdate);
+}
+bool event_page(uint64_t run) {
+    return run && local_events() && combat_session(run) &&
+        !continuity::blocks_input() && !continuity::block_gameplay() &&
+        !leave_scene_attached("Battle") && adventure_page("Event");
+}
 #endif
 
 bool level_page(uint64_t run) {

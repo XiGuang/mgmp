@@ -43,6 +43,8 @@ def preflight(probe, issues):
             issues.append("legacy_addresses")
         if b"legacy upgrades: available" not in result.stdout:
             issues.append("legacy_upgrade_sites")
+        if probe.goal == "run" and b"legacy events: available" not in result.stdout:
+            issues.append("legacy_event_sites")
     except (OSError, subprocess.SubprocessError):
         issues.append("legacy_resolver_unavailable")
     if len(set(probe.keys.values())) != 2:
@@ -58,6 +60,9 @@ def preflight(probe, issues):
                 "mgmp.dll": ("LOCAL CONTROL PROBE:", "local_levels", "open_pause", "level_choice_observed",
                              "node_entry_observed", "skill_preview_observed", "ability_applied", "occupants",
                              "end_turn_observed", "suspend_proposed", "suspend_committed", "pause_peer_unavailable")}
+    if probe.goal == "run":
+        required["mgmp_ctl.exe"] += ("event select",)
+        required["mgmp.dll"] += ("local_events", "event_choice_observed")
     for side in duo.SIDES:
         folder = probe.root / side
         if side in probe.accounts:
@@ -145,13 +150,30 @@ class LocalEndpoint:
         except (OSError, ValueError, TypeError) as exc:
             raise lab.Stop("local_controller_unavailable", "INCONCLUSIVE") from exc
 
+    def spell_names(self, prior):
+        """Bind existing local-only slot labels to the agreed input, without exposing them over RPC."""
+        side = prior["owner"]
+        state = self.probe.read(side)["state"]
+        battle = state.get("battle") or {}
+        poll = battle.get("input") or {}
+        expected = prior["battle"]["input"]
+        lab.check(state.get("role") == side and state.get("scene") == "Battle"
+                  and battle.get("waiting_input") is True and poll.get("local_poll") is True
+                  and poll.get("slots_read") is True and poll.get("owner") == side
+                  and poll.get("actor") == prior["actor"] and poll.get("request") == expected["request"]
+                  and battle.get("native_applies") == prior["battle"]["native_applies"]
+                  and all(battle.get(k) == prior[k] for k in ("battle_id", "turn"))
+                  and lab.local_bar(poll).get("slots") == expected["slots"],
+                  "spell_input_changed", "INCONCLUSIVE")
+        return {s["index"]: s.get("name") for s in poll["slots"] if s["kind"] == "spell"}
+
 
 def run(probe):
     report = probe.report
     report.update(choice=duo.scenario(duo.DEFAULT), uncovered=["battle", "settlement", "equipment"])
-    combat = probe.goal == "encounter"
+    combat = probe.goal in ("encounter", "run")
     if combat:
-        report.update(scenario="encounter", generation=1, kit_commit=report["commit"], two_raw_logs="NOT_RUN")
+        report.update(scenario=probe.goal, generation=1, kit_commit=report["commit"], two_raw_logs="NOT_RUN")
 
     faults = []
 
@@ -193,6 +215,12 @@ def run(probe):
             lab.check(driver.joint_key and driver.map_summary, "joint_map_unconfirmed", "INCONCLUSIVE")
             if combat:
                 result = battle_player.encounter(driver)
+                if probe.goal == "run":
+                    if __package__:
+                        from . import local_journey
+                    else:
+                        import local_journey
+                    return local_journey.continue_route(driver, probe, result)
                 lab.check(result.get("status") == "PASS" and result.get("returned") is True
                           and result.get("reason") == "common_map_return",
                           result.get("reason", "incomplete_encounter"),
@@ -265,7 +293,9 @@ def wait_menus(probe, holds):
 def verify_closed(probe):
     """Require a fresh policy replay and both final log files after native shutdown."""
     row = probe.report
-    proof = row["policy_audit"] = policy_replay.audit(row)
+    journey = row["scenario"] == "run"
+    if not journey:
+        proof = row["policy_audit"] = policy_replay.audit(row)
     row["two_raw_logs"] = "BLOCKED"
     logs = []
     for side in duo.SIDES:
@@ -274,7 +304,7 @@ def verify_closed(probe):
             return
         lab.check(len(files) == 1, "missing_trace", "INCONCLUSIVE")
         logs.append(files[0])
-    if row["status"] != "PASS":
+    if journey or row["status"] != "PASS":
         # Keep the original failure and separately diagnose both unmodified
         # log tails even when a native exit was never confirmed.
         trace = encounter_report.compare_logs(logs)

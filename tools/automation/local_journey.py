@@ -1,0 +1,381 @@
+"""Local route decisions use the existing paired map samples and native choice receipts."""
+import re
+import time
+
+if __package__:
+    from . import battle_player, battle_return, battle_sync, duo, encounter_report, lab, paired, pair_summary, policy_replay, strict_trace
+else:
+    import battle_player
+    import battle_return
+    import battle_sync
+    import duo
+    import encounter_report
+    import lab
+    import pair_summary
+    import policy_replay
+    import paired
+    import strict_trace
+
+
+def stable_map(driver, entry=None):
+    last = None
+    until = time.monotonic()+10
+    while time.monotonic() < until:
+        views = driver.both("map inspect")
+        current = paired.map_checkpoint(views, driver.selected, driver.choice)
+        if current and all(v["map"]["direct_status"] == "observed" for v in views.values()):
+            key, frames = current
+            if entry:
+                battle_return.map_boundary(driver.joint_key, entry, key, views)
+            else:
+                lab.check(key == driver.joint_key, "route_changed", "FAIL")
+            if last and last[0] == key and all(a < b for a, b in zip(last[1], frames, strict=True)):
+                readings = [last[2], views]
+                edges = battle_return.stable_edges(readings)
+                lab.check(edges is not None, "missing_map_edges", "INCONCLUSIVE")
+                return readings, key, edges
+            last = key, frames, views
+        else:
+            last = None
+        time.sleep(.1)
+    raise lab.Stop("route_map_unconfirmed", "INCONCLUSIVE")
+
+
+def event_point(states, entry):
+    offers = []
+    for side in duo.SIDES:
+        state = states[side]
+        lab.check(state["role"] == side and state["connected"] is True and
+                  state["pair"]["matched"] is True and state["pair"]["ready"] is True and
+                  state["pair"]["hosting"] is (side == "host") and state["pair"]["frozen"] is False and
+                  state["pair"]["local_events"] is True and state["stage"] == "adventure" and
+                  state["switching"] is False, "event_session_changed", "FAIL")
+        if state["scene"] != "Event" or state["scene_controllable"] is not True:
+            return None
+        obs = state["map"].get("last_entry_request") or {}
+        lab.check(all(obs.get(k) == entry[k] for k in ("index", "type", "count", "fingerprint")),
+                  "event_entry_mismatch", "FAIL")
+        offer = state.get("event") or {}
+        if offer.get("observed") is not True:
+            return None
+        lab.check(offer["owner"] in duo.SIDES and battle_sync.digest(offer["offer"]) and
+                  offer["node"] == entry["index"] and offer["sequence"] == obs["entry_sequence"] and
+                  type(offer["count"]) is int and 1 <= offer["count"] <= 64 and
+                  type(offer["available"]) is list and
+                  all(type(i) is int and 0 <= i < offer["count"] for i in offer["available"]) and
+                  offer["available"] == sorted(set(offer["available"])), "invalid_event_offer", "FAIL")
+        offers.append(offer)
+    a, b = offers
+    lab.check(all(a[k] == b[k] for k in ("owner", "offer", "node", "count")), "event_mismatch", "FAIL")
+    owner = a["owner"]
+    offer = states[owner]["event"]
+    if not offer["available"]:
+        return None
+    fields = {k: offer[k] for k in ("offer", "node", "sequence", "count")}
+    return owner, dict(fields, index=offer["available"][0])
+
+
+def event_trace(lines, side, entry, decision=None):
+    """A receipt is tied to this entry, this owner and this choice on both peers."""
+    nodes, screens, checkpoints, picks = [], [], [], []
+    peer = int(side == "host")
+    for line in lines:
+        match = strict_trace.ENTRY.fullmatch(line.strip())
+        if not match:
+            continue
+        tag, text = match[2], match[3]
+        if fault := strict_trace.fault(tag, text):
+            raise lab.Stop(fault, "FAIL")
+        if tag in ("CHOICE", "NODEHASH", "FOLLOW") and text.startswith("!!"):
+            raise lab.Stop("event_sync_fault", "FAIL")
+        if tag == "RESUME":
+            if checkpoint := strict_trace.CHECKPOINT.fullmatch(text):
+                lab.check(int(checkpoint[1]) > (int(checkpoints[-1][0]) if checkpoints else 0)
+                          and int(checkpoint[2], 16) and not (nodes and checkpoint[3] == "1"),
+                          "invalid_event_checkpoint", "FAIL")
+                if nodes and checkpoints[-1][2] == "1":
+                    lab.check(int(checkpoint[1]) == int(nodes[0][0])+1 and checkpoint[2] != checkpoints[-1][1],
+                              "unbound_event_return", "FAIL")
+                checkpoints.append(checkpoint.groups())
+            if text.startswith("entry verified "):
+                m = re.fullmatch(r"entry verified gen=(\d+) type=(\d+) node=(\d+) rng=([0-9a-f]{16}) attempt=0", text)
+                lab.check(m and (int(m[2]), int(m[3])) == (entry["type"], entry["index"])
+                          and checkpoints and (m[1], "1") == (checkpoints[-1][0], checkpoints[-1][2]),
+                          "event_entry_changed", "FAIL")
+                nodes.append(m.groups())
+        if tag == "NODEHASH":
+            if m := re.fullmatch(r"node ([0-9a-f]{16}) at (node entry|the event screen) AGREES with peer (\d+) "
+                                 r"\(rng\+history\+cats\+inventory\)", text):
+                lab.check(int(m[3]) == peer, "wrong_event_peer", "FAIL")
+                screens.append((m[1], m[2]))
+        if tag == "CHOICE":
+            m = re.fullmatch(r"(-> event option|applied the host's event choice: option) (\d+)/(\d+) \('([^']*)'\)",
+                             text)
+            if m:
+                lab.check(decision and nodes and checkpoints[-1][2] == "1",
+                          "unexpected_event_choice", "FAIL")
+                owner, offer = decision
+                lab.check(m[1].startswith("->") == (side == owner) and
+                          (int(m[2]), int(m[3])) == (offer["index"], offer["count"]),
+                          "event_receipt_mismatch", "FAIL")
+                picks.append(m[4])
+    lab.check(len(nodes) <= 1 and len(screens) <= 2 and len(picks) <= 1, "duplicate_event_receipt", "FAIL")
+    if not nodes or len(screens) < 2 or (decision and (not picks or checkpoints[-1][2] != "0")):
+        return None
+    lab.check(len({s[0] for s in screens}) == 1 and {s[1] for s in screens} == {"node entry", "the event screen"},
+              "event_node_mismatch", "FAIL")
+    return nodes, sorted(screens), checkpoints, picks
+
+
+def matching_logs(files, offsets, entry, decision=None):
+    signatures = []
+    for s, path in files.items():
+        with path.open("rb") as stream:
+            stream.seek(offsets[s])
+            signatures.append(event_trace(stream.read().decode("utf-8", "replace").splitlines(), s, entry, decision))
+    if not all(signatures):
+        return False
+    lab.check(signatures[0] == signatures[1], "event_trace_mismatch", "FAIL")
+    return True
+
+
+def dispatch(driver, probe, side, command, selection):
+    lab.check(not driver.frozen and not driver.entry and not driver.pending_level,
+              "not_at_route_boundary", "FAIL")
+    try:
+        probe.dispatch(side, command, selection=selection)
+    finally:
+        for row in probe.report.pop("operations", []):
+            row["command"] = row.pop("operation")
+            row["parameters"] = selection
+            driver.events.append(row)
+    record = driver.events[-1]
+    reason = {"map select": "node_entry_observed", "event select": "event_choice_observed"}[command]
+    lab.check(record["reason"] == reason and record["confirmation_dispatched"] is False,
+              "unconfirmed_node_action", "FAIL")
+    return record["id"]
+
+
+def event_states(probe):
+    states = {}
+    for side in duo.SIDES:
+        s = probe.read(side)["state"]
+        lab.check(s.get("run") == probe.connected_run, "event_session_changed", "FAIL")
+        state = {k: s.get(k) for k in ("role", "connected", "stage", "switching", "scene", "scene_controllable",
+                                       "pair", "event", "tick_ms", "scenes")}
+        state["map"] = {"last_entry_request": s["map"].get("last_entry_request")}
+        states[side] = state
+    return states
+
+
+def logs(probe):
+    paths = {}
+    for side in duo.SIDES:
+        files = list((probe.root/side).glob("mgmp_trace_*.log"))
+        lab.check(len(files) == 1, "missing_trace", "INCONCLUSIVE")
+        paths[side] = files[0]
+    return paths
+
+
+def event(driver, probe, readings, key, node):
+    entry = dict(index=node, type=9, fingerprint=key[4], count=key[0])
+    packet = dict(entry_maps=readings, origin=key, entry=entry, offers=[],
+                  choice=dict(driver.choice, round=key[3]),
+                  selected={s: [dict(tag=c["tag"]) for c in driver.selected[s]] for s in duo.SIDES})
+    probe.report["journey"].append(packet)
+    lab.check(all(event_target(sample) == dict(at=key[1], node=node, type=9) for sample in readings),
+              "unstable_event_target", "INCONCLUSIVE")
+    files = logs(probe)
+    offsets = {s: p.stat().st_size for s, p in files.items()}
+    packet["offsets"] = offsets
+    packet["map_id"] = dispatch(driver, probe, "host", "map select",
+                                dict(fingerprint=key[4], at=key[1], node=node, type=entry["type"]))
+    until = time.monotonic()+15
+    previous = None
+    while time.monotonic() < until:
+        states = event_states(probe)
+        packet["offers"] = (packet["offers"]+[states])[-2:]
+        decision = event_point(states, entry)
+        if decision and not matching_logs(files, offsets, entry):
+            decision = None
+        if decision and previous == decision and all(
+                states[s]["tick_ms"] > packet["offers"][-2][s]["tick_ms"] for s in duo.SIDES):
+            side, choice = decision
+            packet["event_id"] = dispatch(driver, probe, side, "event select", choice)
+            break
+        previous = decision
+        time.sleep(.1)
+    else:
+        raise lab.Stop("no_shared_event_choice", "INCONCLUSIVE")
+    try:
+        views, key, edges = stable_map(driver, entry)
+    except lab.Stop as exc:
+        if str(exc) == "route_map_unconfirmed":
+            packet["after_choice"] = event_states(probe)
+        raise
+    packet["readings"] = views
+    while not matching_logs(files, offsets, entry, decision):
+        lab.check(time.monotonic() < until, "missing_event_receipt", "INCONCLUSIVE")
+        time.sleep(.1)
+    packet["ends"] = {s: p.stat().st_size for s, p in files.items()}
+    driver.joint_key = key
+    driver.map_summary = dict(count=key[0], at=key[1], act=key[2], samples=2, direct_exits=edges)
+    driver.mark("joint_event_return")
+
+
+def continue_route(driver, probe, first):
+    """Continue only from a proven common map. No guesses at unknown native pages."""
+    probe.sequences = driver.sequence
+    result = first
+    journey = probe.report["journey"] = []
+    visited = set()
+    until = time.monotonic()+3600
+    while time.monotonic() < until:
+        if result:
+            lab.check(result.get("status") == "PASS" and result.get("returned") is True and
+                      result.get("reason") == "common_map_return", result.get("reason", "incomplete_encounter"),
+                      "FAIL" if result.get("status") == "FAIL" else "INCONCLUSIVE")
+            binding = {k: probe.report[k] for k in ("mode", "started", "generation", "kit_commit")}
+            journey.append(dict(battle_id=result["battle_id"], evidence=dict(driver.last_return_evidence, binding=binding),
+                                command_end=len(driver.events), check_end=len(driver.battle_checks),
+                                policy_end=len(driver.policy)))
+        readings, key, edges = stable_map(driver)
+        lab.check((key[6], key[1]) not in visited, "route_node_revisited", "FAIL")
+        visited.add((key[6], key[1]))
+        if paired.direct_target(readings[-1]):
+            driver.enter_battle()
+            result = battle_player.play_node(driver)
+            continue
+        target = event_target(readings[-1])
+        if target:
+            event(driver, probe, readings, key, target["node"])
+            result = None
+            continue
+        probe.report["route_frontier"] = edges
+        driver.mark("route_frontier")
+        return dict(status="INCONCLUSIVE", reason="unhandled_route_node")
+    raise lab.Stop("journey_time_limit", "INCONCLUSIVE")
+
+
+def event_target(views):
+    if paired.direct_target(views):
+        return None
+    edges = battle_return.joint_edges(views)
+    events = sorted(node for (kind, node), (h, g) in edges.items() if kind == 9 and h == "available"
+                    and g not in ("closed_node", "not_adjacent", "wrong_map", "bad_incoming"))
+    if events:
+        return dict(at=views["host"]["map"]["at"], node=events[0], type=9)
+
+
+def verify_event(packet, commands, paths, ends):
+    selected = battle_return.replay_maps(packet, paired.map_checkpoint, event_target)
+    battle_return.stable_edges(packet["readings"])
+    entry = packet["entry"]
+    before, after = packet["offers"]
+    pick = event_point(after, entry)
+    battle_return.measured(pick and pick == event_point(before, entry) and all(
+        after[s]["tick_ms"] > before[s]["tick_ms"] for s in duo.SIDES), "unconfirmed_event")
+    owner, params = pick
+    battle_return.measured(len(commands) == 2, "missing_event_commands")
+    fields = dict(fingerprint=entry["fingerprint"], node=entry["index"], type=entry["type"], at=selected["at"])
+    for actual, expected in zip(commands, [
+            ("host", packet["map_id"], "map select", "node_entry_observed", fields),
+            (owner, packet["event_id"], "event select", "event_choice_observed", params)], strict=True):
+        fields = [actual.get(k) for k in ("side", "id", "command", "reason", "parameters")]
+        battle_return.require(battle_return.same(fields, expected) and actual.get("confirmation_dispatched") is False,
+                              "event_command_changed")
+    proof = []
+    for s in duo.SIDES:
+        left, right = packet["offsets"][s], packet["ends"][s]
+        battle_return.require(type(left) is type(right) is int and ends[s] <= left < right <= paths[s].stat().st_size,
+                    "event_log_window")
+        ends[s] = right
+        with paths[s].open("rb") as stream:
+            stream.seek(left)
+            lines = stream.read(right-left).decode("utf-8", "replace").splitlines()
+        proof.append(event_trace(lines, s, entry, pick))
+    battle_return.measured(all(proof), "missing_event_receipt")
+    battle_return.require(proof[0] == proof[1], "event_trace_mismatch")
+
+
+def verify_route(probe):
+    """Recompute a closed prefix. This alone cannot attest settlement or a whole adventure."""
+    row = probe.report
+    row["two_raw_logs"] = "NOT_RUN"
+    out = row["verified_route"] = dict(replay={}, battles=0, events=0, verified_actions=0,
+                                       compared_turns=0, coverage={s: {} for s in duo.SIDES})
+    battle_return.measured(row["scenario"] == "run" and row.get("journey") and
+                           row["mode"] in ("fixture", "real_pair"), "missing_route_evidence")
+    battle_return.measured(row["journey"][0].get("battle_id"), "missing_first_battle")
+    paths = logs(probe)
+    commands, conflict = pair_summary.unique_requests(row["commands"])
+    require = battle_return.require
+    require(not conflict and len(commands) == len(row["commands"]), conflict or "duplicate_command")
+    require(not row.get("evidence_error") and all(c["result"] == "success" and c["dispatched"] is True
+                                               for c in commands), "incomplete_dispatch")
+    totals = pair_summary.command_totals(commands)
+    require(all(pair_summary.same(row[k], v) for k, v in totals.items()), "dispatch_totals_changed")
+    expected = []
+    left = policy_start = check_start = 0
+    end_offsets = dict.fromkeys(duo.SIDES, 0)
+    last = None
+    for part in row["journey"]:
+        if "battle_id" in part:
+            packet = part["evidence"]
+            n = out["battles"]
+            right, count, checked = (part[k] for k in ("command_end", "policy_end", "check_end"))
+            require(all(type(v) is int for v in (right, count, checked)) and
+                    left < right <= len(commands) and policy_start < count <= len(row["battle_policy"]) and
+                    check_start < checked <= len(row["battle_checks"]), "bad_battle_window")
+            key = part["battle_id"]
+            plan = row["battle_policy"][policy_start:count]
+            entries = commands[left:right]
+            if not n:
+                i = next((i for i, c in enumerate(entries) if c["command"] == "map select"), None)
+                require(i is not None and all(c["command"] in paired.WRITES and not c.get("battle_id")
+                                              for c in entries[:i]), "unknown_launch_command")
+                entries = entries[i:]
+            # A poll crossing a frame boundary has no agreed turn or battle.
+            # Keep its position for replay, but never count it as a checkpoint.
+            points = row["battle_checks"][check_start:checked]
+            require(entries and all(c.get("battle_id") == key for c in entries+plan)
+                    and all(c.get("battle_id") == key or ("battle_id" not in c and
+                            c.get("status") == "INCONCLUSIVE" and c.get("compared_turns") == 0)
+                            for c in points),
+                    "mixed_battle_window")
+            summary = dict(row, commands=commands[:right], battle_returns=row["battle_returns"][:n+1],
+                           last_return_evidence=packet, battle_policy=row["battle_policy"][:count],
+                           battle_checks=row["battle_checks"][:checked])
+            proof = dict(verified_actions=0, coverage={s: {} for s in duo.SIDES})
+            result = policy_replay.replay(summary, proof)
+            require(proof["battle_id"] == key and proof["verified_actions"] == len(plan), "unverified_action")
+            turns = encounter_report.sampled_turns(entries, key, out)
+            battle_return.measured(turns and max(turns) < result["compared_turns"], "turn_outside_trace")
+            expected.append((key, encounter_report.action_inputs(plan), turns))
+            out["battles"] += 1
+            out["verified_actions"] += len(plan)
+            out["compared_turns"] += result["compared_turns"]
+            for side in duo.SIDES:
+                for kind, value in proof["coverage"][side].items():
+                    bins = out["coverage"][side]
+                    bins[kind] = bins.get(kind, 0)+value
+            left, policy_start, check_start = right, count, checked
+        else:
+            packet = part
+            verify_event(packet, commands[left:left+2], paths, end_offsets)
+            left += 2
+            out["events"] += 1
+        if last:
+            require(pair_summary.same(packet["origin"], last), "broken_route")
+        last, _ = paired.map_checkpoint(packet["readings"][-1], packet["selected"], packet["choice"])
+    require(left == len(commands) and check_start == len(row["battle_checks"]) and
+            policy_start == len(row["battle_policy"]) and out["battles"] == len(row["battle_returns"]) and
+            out["battles"] == row["completed_battles"] == row["bidirectional_battles"] and
+            out["compared_turns"] == row["compared_turns"] and out["verified_actions"] == sum(
+                totals["synchronized_battle_actions"].values()), "unreviewed_route_evidence")
+    try:
+        trace = encounter_report.verify_logs([paths[s] for s in duo.SIDES], expected, out)
+    finally:
+        row["two_raw_logs"] = out.get("two_raw_logs", "NOT_RUN")
+    battle_return.measured(trace["joint_suspend"] and "both_at_menu" in row["checks"], "unconfirmed_suspend")
+    probe.mark("route_prefix_verified")

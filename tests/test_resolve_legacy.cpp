@@ -76,6 +76,10 @@ int wmain(int argc, wchar_t** argv) {
                       addr_of(T_ButtonUpdate) && addr_of_call(C_ButtonClick);
     std::printf("legacy upgrades: %s\n",levels?"available":"missing");
     ok = ok && levels;
+    const bool events=tune::kChoice && addr_of(T_EventUpdate) && addr_of(T_EventChoice) &&
+                      addr_of(T_MapUpdate) && addr_of(T_EnterNode) && addr_of(T_ButtonUpdate) && addr_of_call(C_ButtonClick);
+    std::printf("legacy events: %s\n",events?"available":"missing");
+    ok = ok && events;
 #endif
     FreeLibrary(image);
     return ok ? 0 : 1;

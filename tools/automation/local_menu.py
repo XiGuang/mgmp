@@ -494,8 +494,10 @@ class LocalBox(LocalHome):
         self.mark("encounter_preflight_verified")
 
     def check_control(self, role, command):
-        boundary = {"map": "joint_map_verified", "encounter": "joint_map_return"}.get(self.goal)
+        boundary = {"map": "joint_map_verified", "encounter": "joint_map_return", "run": "route_frontier"}.get(self.goal)
         lab.check(command in ("box add", "box remove") or
+                  (self.goal == "run" and "joint_map_return" in self.report["checks"] and
+                   (command == "event select" or (command == "map select" and role == "host"))) or
                   (boundary and command == "session suspend" and boundary in self.report["checks"]),
                   "control_process_changed")
         return self.controller(role)
@@ -578,9 +580,12 @@ class LocalBox(LocalHome):
 
     def pack(self):
         views = self.boxes()
-        if self.goal == "encounter":
+        if self.goal in ("encounter", "run"):
             lab.check(all(v["state"].get("pair", {}).get("local_levels") is True for v in views.values()),
                       "local_level_controls_required")
+        if self.goal == "run":
+            lab.check(all(v["state"].get("pair", {}).get("local_events") is True for v in views.values()),
+                      "local_event_controls_required")
         roster = {side: [] for side in duo.SIDES}
         for side, view in views.items():
             duo.verify_party(view, side, roster)
@@ -617,12 +622,21 @@ class LocalBox(LocalHome):
             result = local_adventure.run(self)
             lab.check(self.peer_port() == peer_port, "loopback_connection_changed", "FAIL")
             local_adventure.suspend(self)
+            if self.goal == "run":
+                raise lab.Stop(result["reason"], result["status"])
             if self.goal == "encounter":
                 self.report["status"] = result["status"]
 
     def cleanup(self):
         super().cleanup()
-        if self.goal == "encounter" and "joint_map_return" in self.report["checks"]:
+        checks = self.report["checks"]
+        if self.goal == "run" and "route_frontier" in checks and "both_at_menu" in checks:
+            if __package__:
+                from . import local_journey
+            else:
+                import local_journey
+            local_journey.verify_route(self)
+        elif self.goal in ("run", "encounter") and "joint_map_verified" in checks:
             local_adventure.verify_closed(self)
 
 
@@ -633,8 +647,8 @@ def main():
     mode.add_argument("--mod", action="store_true", help="Use the separate local menu probe build")
     mode.add_argument("--home", action="store_true", help="Open two distinct backed-up homes in lab mirrors")
     mode.add_argument("--box", action="store_true", help="Verify native placement and both owners over loopback")
-    mode.add_argument("--adventure", choices=("map", "encounter"),
-                      help="Continue from packed homes to the joint map or one autonomous battle and map return")
+    mode.add_argument("--adventure", choices=("map", "encounter", "run"),
+                      help="Stop at the shared map, after one battle, or follow verified native route choices")
     mode.add_argument("--interactive", action="store_true", help="Wait for both native test games to exit")
     parser.add_argument("--build", type=Path)
     parser.add_argument("--skip-intro", action=argparse.BooleanOptionalAction,
