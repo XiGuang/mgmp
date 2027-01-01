@@ -24,6 +24,8 @@ def decision(row, command, start, states):
     ability = command['command'] == 'battle confirm'
     outcome = 'ability_applied_both' if ability else 'end_turn_synchronized'
     require(row['result'] == ('common_map_return' if final else outcome), 'decision_outcome_mismatch')
+    agent = row['reason'] == 'agent'
+    require(command.get('agent', False) is agent, 'decision_source_mismatch')
     # Original station 10 reports predate the separate ranking hint.
     if 'ranking' in row:
         hint = row['ranking']
@@ -34,20 +36,26 @@ def decision(row, command, start, states):
                      and (not ability or same(current, row['origin']))))
                 and (ability or 'origin' not in row), 'decision_position_mismatch')
     if not ability:
-        require(row['reason'] in ('no_attack_or_move', 'no_mobile_ai')
+        require(row['reason'] in ('no_attack_or_move', 'no_mobile_ai', 'agent')
                 and row['skill'] is None and 'goal' not in row and receipt['kind'] == 'endturn',
                 'unexpected_end_turn_plan')
         return 'endturn'
     skill = row['skill']
     require(sync.valid_skill(skill) and same(skill, receipt['skill']) and receipt['kind'] == 'ability',
             'decision_skill_mismatch')
+    data = sync.local_targets(states[row['owner']]['battle']['input'], skill)
+    options = sync.target_options(states, skill)
+    if agent:
+        params = sync.target_request(states, skill, row['goal'])
+        require(data and params and same(params, command['parameters'])
+                and same(row['candidates'], len(options)) and same(row['origin'], data['origin']),
+                'agent_goal_mismatch')
+        return skill['kind']
     if skill['kind'] == 'spell' and row.get('ranking', {}).get('basis') == 'poll':
         require(row.get('spell_name') in battle_player.CONTACT_SPELLS, 'unexpected_contact_spell')
     require(row['reason'] in {'move': ('approach_ai', 'hunter_position'),
                               'attack': ('adjacent_ai', 'available_attack', 'hunter_shot'),
                               'spell': ('scenario_spell',)}.get(skill['kind'], ()), 'decision_reason_mismatch')
-    data = sync.local_targets(states[row['owner']]['battle']['input'], skill)
-    options = sync.target_options(states, skill)
     measured(data and options and type(row.get('opponents')) is list and row['opponents']
              and len(row['opponents']) <= 254 and type(row.get('allies')) is list
              and len(row['allies']) <= 254, 'missing_target_basis')
@@ -76,7 +84,8 @@ def encounter_schedule(history, battle):
         require(row['battle_id'] == battle and same(row['seed'], battle_player.ENCOUNTER_SEED)
                 and row.get('levelups') is True and 'ranking' in row, 'encounter_plan_mismatch')
         if (row.get('skill') or {}).get('kind') == 'spell':
-            require(windows[i] and row['owner'] not in cast, 'unexpected_encounter_spell')
+            require(row['reason'] == 'agent' or (windows[i] and row['owner'] not in cast),
+                    'unexpected_encounter_spell')
             cast.add(row['owner'])
 
 
@@ -85,6 +94,9 @@ def replay(summary, report):
     battle_return.check_round(summary)
     history = summary.get('battle_policy')
     measured(type(history) is list and history, 'missing_policy')
+    if any(item.get('reason') == 'agent' for item in history):
+        require(summary.get('attended') is True and summary.get('scenario') == 'run'
+                and 'station_serial' not in summary, 'unexpected_agent_action')
     battle = history[-1]['battle_id']
     measured(sync.digest(battle), 'missing_battle')
     report['battle_id'] = battle
@@ -143,6 +155,7 @@ def audit(summary):
     report = dict(scope='battle_policy', status='INCONCLUSIVE', reason='invalid_policy_evidence',
                   verified_actions=0, compared_turns=0, coverage={s: {} for s in sync.SIDES})
     try:
+        measured(not summary.get('attended'), 'attended_run')
         end = replay(summary, report)
         measured(summary.get('status') == 'PASS' and not summary.get('evidence_error'), 'incomplete_station_report')
         report.update(status='PASS', reason='autonomous_map_return', compared_turns=end['compared_turns'],

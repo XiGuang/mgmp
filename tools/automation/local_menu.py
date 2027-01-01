@@ -652,9 +652,12 @@ def main():
                       help="Stop at the shared map, after one battle, or follow verified native route choices")
     mode.add_argument("--interactive", action="store_true", help="Wait for both native test games to exit")
     parser.add_argument("--build", type=Path)
+    parser.add_argument("--agent", action="store_true", help="Choose local battle inputs on stdin during a run")
     parser.add_argument("--skip-intro", action=argparse.BooleanOptionalAction,
                         help="Hold to skip the opening in mod scenarios (default on)")
     args = parser.parse_args()
+    if args.agent and args.adventure != "run":
+        parser.error("--agent requires --adventure run")
     if args.skip_intro is not None and not (args.mod or args.home or args.box or args.adventure):
         parser.error("--skip-intro requires a mod scenario")
     game = args.game / "Mewgenics.exe" if args.game.is_dir() else args.game
@@ -662,6 +665,13 @@ def main():
     build = args.build or lab.ROOT / default
     if args.box or args.adventure:
         probe = LocalBox(game, build, args.adventure or "box")
+        if args.agent:
+            if __package__:
+                from . import local_agent
+            else:
+                import local_agent
+            probe.agent = local_agent.Console()
+            probe.agent.start()
     elif args.home:
         probe = LocalHome(game, build)
     else:
@@ -669,6 +679,9 @@ def main():
     if args.skip_intro is not None:
         probe.skip_intro = args.skip_intro
     result = probe.execute()
+    if args.agent:
+        result = {k: result.get(k) for k in ("status", "reason", "completed_battles", "two_raw_logs",
+                                             "synchronized_battle_actions", "verified_route")}
     print(json.dumps(result))
     return 0 if result["status"] == "PASS" else 1
 

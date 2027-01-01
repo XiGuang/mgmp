@@ -403,6 +403,8 @@ def verify_route(probe):
             expected.append((key, encounter_report.action_inputs(plan), turns))
             out["battles"] += 1
             out["verified_actions"] += len(plan)
+            if row.get("attended"):
+                out["agent_actions"] = out.get("agent_actions", 0)+sum(p["reason"] == "agent" for p in plan)
             out["compared_turns"] += result["compared_turns"]
             for side in duo.SIDES:
                 for kind, value in proof["coverage"][side].items():
