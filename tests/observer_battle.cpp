@@ -426,75 +426,37 @@ void poll_battle_fixture() {
 bool battle_scene(const std::string& name) {
     auto& f=board;
 #ifdef MGMP_LOCAL_HOME_PROBE
-    if (name.rfind("shop-",0)==0) {
-        if (route.tick) map_updated(route.screen.data,route.pointers[4]);
+    // The fixture follows a single event -> chest -> shop path.
+    if (name.rfind("event-",0)==0 || name.rfind("treasure-",0)==0 || name.rfind("shop-",0)==0) {
+        const unsigned at=name.rfind("event-",0)==0?2:name.rfind("treasure-",0)==0?3:4;
+        if (route.tick) map_updated(route.screen.data,route.pointers[at]);
         route.tick=false;
-        event_scene(name);
+        event_scene(at==2?name.substr(6):name);
         return true;
     }
-    if (name=="after-shop") {
+    if (name=="after-event" || name=="after-treasure" || name=="after-shop") {
+        const unsigned at=name=="after-event"?2:name=="after-treasure"?3:4;
         event_scene("");
         route.start();
-        route.marker.put(kMarker_AtNode,route.pointers[4]);
+        route.marker.put(kMarker_AtNode,route.pointers[at]);
         route.marker.put(kMarker_Selected,static_cast<void*>(nullptr));
-        route.nodes[4].put(kNode_Map,route.screen.data);
-        route.nodes[4].put(kNode_Complete,uint8_t(1));
-        scene("Map",false,false);
-        return true;
-    }
-    if (name.rfind("treasure-",0)==0) {
-        if (route.tick) map_updated(route.screen.data,route.pointers[3]);
-        route.tick=false;
-        event_scene(name);
-        return true;
-    }
-    if (name=="after-treasure") {
-        event_scene("");
-        route.start();
-        route.marker.put(kMarker_AtNode,route.pointers[3]);
-        route.marker.put(kMarker_Selected,static_cast<void*>(nullptr));
-        route.nodes[3].put(kNode_Map,route.screen.data);
-        route.nodes[3].put(kNode_Complete,uint8_t(1));
-        route.nodes[3].put(kNode_OutData,route.pointers+4);
-        route.nodes[3].put(kNode_OutCount,1u);
-        route.nodes[4].put(kNode_Map,route.screen.data);
-        route.nodes[4].put(kNode_InData,route.pointers+3);
-        route.nodes[4].put(kNode_InCount,1u);
-        route.bound=true;
-        route.bind_button(4,"shop");
-        prep_click_in_fixture=[](void* b,bool press) {
-            if (route.clicked || b!=route.button.data || press) std::abort();
-            route.clicked=true;
-            battle_scene("shop-ready");
-        };
-        scene("Map",false,false);
-        return true;
-    }
-    if (name.rfind("event-",0)==0) {
-        if (route.tick) map_updated(route.screen.data,route.pointers[2]);
-        route.tick=false;
-        event_scene(name.substr(6));
-        return true;
-    }
-    if (name=="after-event") {
-        event_scene("");
-        route.start();
-        route.marker.put(kMarker_AtNode,route.pointers[2]);
-        route.marker.put(kMarker_Selected,static_cast<void*>(nullptr));
-        route.nodes[2].put(kNode_Map,route.screen.data);
-        route.nodes[2].put(kNode_Complete,uint8_t(1));
-        route.nodes[2].put(kNode_OutData,route.pointers+3);
-        route.nodes[2].put(kNode_OutCount,1u);
-        route.nodes[3].put(kNode_Map,route.screen.data);
-        route.nodes[3].put(kNode_InData,route.pointers+2);
-        route.nodes[3].put(kNode_InCount,1u);
-        route.bound=true;
-        route.bind_button(3,"treasure");
-        prep_click_in_fixture=[](void* b,bool press) {
-            if (route.clicked || b!=route.button.data || press) std::abort();
-            route.clicked=true;
-            battle_scene("treasure-ready");
-        };
+        route.nodes[at].put(kNode_Map,route.screen.data);
+        route.nodes[at].put(kNode_Complete,uint8_t(1));
+        if (at<4) {
+            route.nodes[at].put(kNode_OutData,route.pointers+at+1);
+            route.nodes[at].put(kNode_OutCount,1u);
+            route.nodes[at+1].put(kNode_Map,route.screen.data);
+            route.nodes[at+1].put(kNode_InData,route.pointers+at);
+            route.nodes[at+1].put(kNode_InCount,1u);
+            route.bound=true;
+            route.mode=at==2?"treasure":"shop";
+            route.bind_button(at+1,route.mode);
+            prep_click_in_fixture=[](void* b,bool press) {
+                if (route.clicked || b!=route.button.data || press) std::abort();
+                route.clicked=true;
+                battle_scene(route.mode+"-ready");
+            };
+        }
         scene("Map",false,false);
         return true;
     }

@@ -823,7 +823,7 @@ void button_updated(void* button) {
         if (!claim(op,r.id)) return;
         if (!select_event(target,button,r.args.round,click)) finish("failed","missing_event_callback");
         else if (op==Op::EventSelect) finish("success","event_choice_observed");
-        // Result and chest clicks wait for native scene removal in tick().
+        // Result, chest and shop exit clicks wait for native scene removal in tick().
         return;
     }
 #endif

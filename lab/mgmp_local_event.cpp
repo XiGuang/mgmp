@@ -164,17 +164,17 @@ uint64_t spent=0,finished=0;
 
 // Treasure uses Shop but is deliberately outside normal purchase replication.
 // Legacy Shop::init binds "chest" before initShop. The native animation
-// collects the rewards and returns to Map. No ordinary exit or item clicks.
+// collects the rewards and returns to Map. Never accept an item callback.
 // A regular shop has a different callback. Only the host can dispatch it.
 const char* shop_button(Button& found,const Arguments* request,bool chest) {
     if (!chest && request && expedition::trip().guest()) return "not_shop_host";
     if (!chest && !hooks_is_live(T_ShopExit)) return "shop_exit_unavailable";
-    if (!event_page(expedition::trip().id(),true)) return "inactive_treasure";
+    if (!event_page(expedition::trip().id(),true)) return chest?"inactive_treasure":"inactive_shop";
     const auto map=inspect::map_snapshot(false,true,GetTickCount64());
-    if (!map.contains("last_entry_request")) return "missing_treasure_entry";
+    if (!map.contains("last_entry_request")) return chest?"missing_treasure_entry":"missing_shop_entry";
     const auto& entry=map.at("last_entry_request");
-    if (entry.at("type")!=(chest?13:12)) return "wrong_treasure_node";
-    if (entry.at("entry_sequence")==finished) return "treasure_spent";
+    if (entry.at("type")!=(chest?13:12)) return chest?"wrong_treasure_node":"wrong_shop_node";
+    if (entry.at("entry_sequence")==finished) return chest?"treasure_spent":"shop_exit_spent";
     if (request) {
         char fingerprint[17]{};
         std::snprintf(fingerprint,sizeof fingerprint,"%016llx",static_cast<unsigned long long>(request->run));
@@ -185,13 +185,13 @@ const char* shop_button(Button& found,const Arguments* request,bool chest) {
     std::vector<const void*> buttons;
     if (!leave_find_scene("Shop",&scene,nullptr) ||
         !inspect::components::active(scene,kCompId_Button,buttons) || buttons.size()>128)
-        return "missing_treasure_buttons";
+        return chest?"missing_treasure_buttons":"missing_shop_exit";
     for (const auto* button:buttons) {
         const void *handler=nullptr,*vt=nullptr,*shop=nullptr,*parent=nullptr;
         uintptr_t callback=0;
-        if (!read(button,kBtn_ClickHandler,handler)) return "bad_treasure_button";
+        if (!read(button,kBtn_ClickHandler,handler)) return chest?"bad_treasure_button":"wrong_shop_binding";
         if (!handler) continue;
-        if (!read(handler,0,vt) || !read(vt,16,callback)) return "bad_treasure_handler";
+        if (!read(handler,0,vt) || !read(vt,16,callback)) return chest?"bad_treasure_handler":"wrong_shop_binding";
         char name[256]{};
         if (chest) {
             if (std::strcmp(rtti_class_name(handler,name,sizeof name),chest_handler)) continue;

@@ -61,7 +61,7 @@ def event_point(states, entry, decision=None):
             if (state.get("shop_exit" if entry["type"] == 12 else "treasure") or {}).get("ready") is not True:
                 return None
             seq = obs.get("entry_sequence")
-            lab.check(type(seq) is int and 0 < seq < 2**32-1, "bad_treasure_sequence", "FAIL")
+            lab.check(type(seq) is int and 0 < seq < 2**32-1, "bad_shop_sequence", "FAIL")
             exits[side] = dict(sequence=seq, node=entry["index"], fingerprint=entry["fingerprint"])
             continue
         offer = state.get("event") or {}
@@ -329,7 +329,7 @@ def verify_event(packet, commands, paths, ends):
     fields = dict(fingerprint=entry["fingerprint"], node=entry["index"], type=entry["type"], at=selected["at"])
     expected_rows = [("host", packet["map_id"], "map select", "node_entry_observed", fields)]
     if entry["type"] in (12, 13):
-        battle_return.require("results" not in packet and "event_id" not in packet, "unexpected_treasure_choice")
+        battle_return.require("results" not in packet and "event_id" not in packet, "unexpected_shop_choice")
         closes, pick = pick, None
         action, reason = ("shop exit", "shop_returned") if entry["type"] == 12 else ("treasure open", "treasure_returned")
     else:

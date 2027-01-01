@@ -49,7 +49,7 @@ OUTCOMES = ("picker_observed", "lab_home_observed", "loopback_listener", "connec
             "event_choice_observed", "event_closed", "missing_event_callback", "event_offer_changed", "not_event_owner",
             "treasure_returned", "treasure_spent", "treasure_entry_changed", "wrong_treasure_binding",
             "missing_chest_button", "multiple_treasure_buttons", "shop_returned", "not_shop_host",
-            "shop_entry_changed", "wrong_shop_binding", "multiple_shop_exits", "missing_shop_exit",
+            "shop_entry_changed", "shop_exit_spent", "wrong_shop_binding", "multiple_shop_exits", "missing_shop_exit",
             "event_spent", "event_unavailable", "pause_peer_unavailable",
             "box_add_observed", "box_remove_observed", "box_mismatch", "native_placement_rejected",
             "drag_in_progress", "home_unavailable", "ineligible_cat", "placement_unavailable",
