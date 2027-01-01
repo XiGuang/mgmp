@@ -225,10 +225,12 @@ View observe(const Bytes& npc,const Bytes& unlocks) {
         }
         for (const auto* npc_id:{"jack","tracy","beanies","steven"})
             if (has(j.goals,Text("unlock_")+npc_id)) v.npc_goals.emplace_back(npc_id);
-        for (const auto& w:j.wins)
-            if (has(chapters,w.chapter) && w.job=="any" && !w.fields[0] &&
-                w.fields[1]==UINT32_MAX && !w.fields[3] && !w.fields[4])
-                v.normal_clears.emplace(w.chapter,w.fields[2]);
+        for (const auto& w:j.wins) {
+            if (!has(chapters,w.chapter) || w.job!="any" || w.fields[0] || w.fields[3] || w.fields[4]) continue;
+            // Both marks set: the total can advance without proving which route won.
+            if (w.fields[1]==UINT32_MAX) v.normal_clears.emplace(w.chapter,w.fields[2]);
+            else if (!w.fields[1]) v.mixed_clears.emplace(w.chapter,w.fields[2]);
+        }
         v.read_journal=true;
     } catch (const Invalid&) {}
     return v;

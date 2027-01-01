@@ -99,8 +99,13 @@ class Saves(unittest.TestCase):
         images = [image('journal'), image('hard-journal')]
         a, b = saves.project(*images)
         self.assertEqual(a['journal'], dict(visited=['sewers'], normal_clears={'sewers': 3},
-                                            pending_jobs=[], npc_goals=[], pending_intros=[], seen_intros=[]))
+                                            pending_jobs=[], npc_goals=[], pending_intros=[], seen_intros=[],
+                                            mixed_clears={}))
         self.assertEqual(b['journal']['normal_clears'], {})
+        self.assertEqual(b['journal']['mixed_clears'], {'sewers': 3})
+        other, = saves.project(images[1])
+        other['journal']['mixed_clears']['sewers'] += 1
+        self.assertTrue(templates.differences([b, other], [[1, 2]] * 2)['journal'])
         self.assertEqual(set(a['unlocks']['classes']), {'Colorless', 'Medic', 'Thief'})
         self.assertEqual(a['unlocks']['bosses'], ['ratking'])
         delta = saves.difference(images, [a, b])

@@ -85,6 +85,21 @@ int main() {
     CHECK(p::merge(me,start,personal).entries.empty());
     auto skip=p::merge(me,start,state(8,12));
     CHECK(skip.partial && skip.entries.empty());
+    // The same Alley increment on a host with both marks already set
+    // cannot identify the route or transfer a hard clear to the beginner.
+    auto both=state(5,77,false,"alley",false,0,0),repeat=state(6,77,false,"alley",false,0,0);
+    for (auto* x:{&both,&repeat}) {
+        x->flags["mapflag_HardPathUnlocked"]=1;
+        x->flags[queen]=3;
+    }
+    beginner.flags[queen]=1;
+    auto mixed=p::merge(beginner,both,repeat);
+    CHECK(!mixed.flags.count("mapflag_HardPathUnlocked") && mixed.unlocks.empty());
+    CHECK(mixed.partial && mixed.milestones.empty() && mixed.npc.empty() && !mixed.flags.count(queen));
+    both.npc=state(5,77,false,"alley").npc;
+    repeat.npc=state(6,77,false,"alley").npc;
+    auto normal=p::merge(beginner,both,repeat);
+    CHECK(!normal.partial && normal.milestones.size()==1 && normal.flags.at(queen)==2);
     // A first hard clear changes the second mark even with a normal win
     // already recorded. Credit one local increment, never the host's total.
     auto hard_start=state(4,77,false,"alley"),hard_end=state(5,77,false,"alley",false,0,0);
