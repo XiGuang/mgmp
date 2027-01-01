@@ -1306,10 +1306,8 @@ int hooks_install() {
     choice_set_base(g_base);
     savefile_set_base(g_base);
     leave_set_base(g_base);
-#ifndef MGMP_LOCAL_MENU_PROBE
-    overlay_set_base(g_base);
-#endif
 #if !defined(MGMP_LOCAL_MENU_PROBE) || defined(MGMP_LIVE_CONTROL)
+    overlay_set_base(g_base);
     house_set_base(g_base);
 #endif
 

@@ -1540,7 +1540,10 @@ void ui_on_swap(void* window) {
     }
 
     const bool halted = lockstep_halted();
+#if !defined(MGMP_LOCAL_MENU_PROBE) || !defined(MGMP_LIVE_CONTROL)
+    // The local dual controller owns the one foreground Escape per peer.
     pump_pause_key();
+#endif
     const bool resume=continuity::blocks_input();
     const bool rewards=expedition::native_review();
     if (resume || rewards || expedition::route_view().active()) g.visible=false;

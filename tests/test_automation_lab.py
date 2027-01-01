@@ -86,6 +86,27 @@ class ResumeTests(unittest.TestCase):
             with self.assertRaises(lab.Stop):
                 local_resume.eligible_after(dict(result, returnees=altered))
 
+    def test_observed_ui_pick_and_control_exclusion(self):
+        def pair(owners, digest):
+            return {s: dict(resume=dict(review=digest, picked=owners.count(1), turn=(s == "guest") == (1 not in owners),
+                                       choices=[dict(item=str(i), owner=o) for i, o in enumerate(owners)],
+                                       pending=False, keys=[1, 2, 3, 4])) for s in ("host", "guest")}
+        before = pair([-1, -1], 1)
+        after = pair([-1, 1], 2)
+        self.assertEqual(local_resume.picked_item(before, after, "guest"), 1)
+        with self.assertRaises(lab.Stop):
+            local_resume.picked_item(before, after, "host")
+        with self.assertRaises(lab.Stop):
+            local_resume.picked_item(before, pair([1, -1], 1), "guest")
+        after["host"]["resume"]["choices"][1]["owner"] = -1
+        with self.assertRaises(lab.Stop):
+            local_resume.picked_item(before, after, "guest")
+        probe = object.__new__(local_resume.LocalResume)
+        probe.review_ui = True
+        for op in ("pick", "approve", "apply", "reopen"):
+            with self.assertRaisesRegex(lab.Stop, "ui_owns_review"):
+                probe.check_control("host", "settlement " + op)
+
     def test_synchronized_distribution(self):
         states = {s: dict(resume=dict(review=1, picked=0, choices=[dict(item="x", owner=-1) for _ in range(2)],
                                      turn=s=="guest", pending=False, keys=[1, 2, 3, 4])) for s in ("host", "guest")}

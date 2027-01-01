@@ -96,7 +96,9 @@ python -B -u tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --resume build/
 
 只接受 `build/test-results` 下同一轮的 `host/mgmp-lab` 和 `guest/mgmp-lab`。保留各自 1 号隔离槽、`mgmp_runs` 与 `mgmp_returns`。程序先复制到本轮新目录，核对原版续接角色、会话、代数和地图。仅处理无待进入节点且能直接返家的地图。没有唯一可用的返家出口时，可用 `inspect` 检查，用 `stop` 结束本轮，原检查点仍在。
 
-本地控制版以 `settlement pick`、`approve`、`apply`、`reopen` 驱动游戏现有分配、双确认、分别保存和重载流程。每次选择首件未分配物品。检查 `local-resume-*/report.json` 中的 `picks`、`rewards`、`homes` 及 `both_journals_closed`。仅验证续接后的返家段，不把上一段战斗重复计入。本机测试人员使用这些入口验证跨会话结算，统一控制器能提供同等隔离和证据后再退役。
+本地控制版预检旧版 SDL 的交换、窗口尺寸和像素尺寸三个跳转目标。控制构建启用原联机面板，仅菜单及进家探针保持原行为。默认以 `settlement pick`、`approve`、`apply`、`reopen` 驱动游戏现有分配、双确认、分别保存和重载流程。每次选择首件未分配物品。检查 `local-resume-*/report.json` 中的 `picks`、`rewards`、`homes` 及 `both_journals_closed`。仅验证续接后的返家段，不把上一段战斗重复计入。本机测试人员使用这些入口验证跨会话结算，统一控制器能提供同等隔离和证据后再退役。
+
+验收界面时，在上面的续接命令末尾加 `--review-ui`。CLI 负责续接和进入返家节点。出现「合作返程」后，值守人员在两个游戏窗口交替选装，各自确认方案，核对独立测试副本与溢出提示，再分别备份写入、返回住宅。每次选装、双端确认、双端保存、双端重载各限 120 秒。期间脚本拒绝所有结算派发，按两端实际归属变化和收发日志逐件复核，核对备份及批准镜像。报告的 `settlement_control` 为 `windows` 或 `cli`，窗口观测不计入 CLI 操作。界面是否可读、按钮是否正确启用仍需看实际画面。
 
 ## 三、合并验收与回传
 

@@ -75,6 +75,22 @@ bool resolve_init(uintptr_t module_base) {
         log_raw("[!] could not find an executable section -- cannot resolve anything");
         return false;
     }
+#ifdef MGMP_LOCAL_MENU_PROBE
+    // c3a41e uses the previous SDL table. Check all three RIP-relative
+    // jumps before the overlay may replace the swap slot or query a size.
+    auto sdl_slot=[&](uint32_t stub,uint32_t slot) {
+        if (stub<text.rva || size_t(stub-text.rva)+7>text.size) return false;
+        const auto* p=text.base+(stub-text.rva);
+        int32_t disp;
+        std::memcpy(&disp,p+3,sizeof(disp));
+        return !std::memcmp(p,"\x48\xff\x25",3) && int64_t(stub)+7+disp==slot;
+    };
+    if (!sdl_slot(0xB9B7D0,kRva_SdlSwapSlot) || !sdl_slot(0xB9CF10,kRva_SdlGetWindowSizeSlot) ||
+        !sdl_slot(0xB9CF20,kRva_SdlGetWindowSizePxSlot)) {
+        log_raw("[!] legacy SDL table mismatch");
+        return false;
+    }
+#endif
     sigscan_profile(text);
 
     log_raw("resolve: .text rva %08X, %.1f MB, scanner = %s",

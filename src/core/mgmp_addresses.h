@@ -1314,7 +1314,11 @@ constexpr uint32_t kRva_MouseCache = 0x012FBE80;
 // Writing the slot is both simpler and more honest than hooking anything. It is
 // the indirection SDL_DYNAPI exists to provide, the table is in .data and
 // already writable, and "call the previous value" is the trampoline for free.
+#ifdef MGMP_LOCAL_MENU_PROBE
+constexpr uint32_t kRva_SdlSwapSlot = 0x012DE650;
+#else
 constexpr uint32_t kRva_SdlSwapSlot = 0x012E7650;
+#endif
 
 // THE MOUSE AND THE VIEWPORT ARE NOT THE SAME RULER, and these two slots are
 // how the overlay finally stopped guessing at the conversion.
@@ -1352,8 +1356,13 @@ constexpr uint32_t kRva_SdlSwapSlot = 0x012E7650;
 //
 //   SDL_GetWindowSize          @ 0x140B9CF10   jmp cs:off_1412DF170
 //   SDL_GetWindowSizeInPixels  @ 0x140B9CF20   jmp cs:off_1412DF178
+#ifdef MGMP_LOCAL_MENU_PROBE
+constexpr uint32_t kRva_SdlGetWindowSizeSlot   = 0x012DF170;
+constexpr uint32_t kRva_SdlGetWindowSizePxSlot = 0x012DF178;
+#else
 constexpr uint32_t kRva_SdlGetWindowSizeSlot   = 0x012E8170;
 constexpr uint32_t kRva_SdlGetWindowSizePxSlot = 0x012E8178;
+#endif
 
 // --- the game's own mouse cursor -------------------------------------------
 //
