@@ -450,12 +450,21 @@ class LocalResume(LocalBox):
 
     def wait_exit(self):
         until = time.monotonic()+120
+        pending = {}
         while time.monotonic() < until:
-            states = [self.read(s)["state"] for s in duo.SIDES]
-            if all(local_adventure.at_menu(v) and not v["connected"] for v in states):
+            states = {s: self.read(s)["state"] for s in duo.SIDES}
+            lab.check(all(not v.get("battle", {}).get("halted") for v in states.values()), "session_aborted", "FAIL")
+            if all(local_adventure.at_menu(v) and not v["connected"] for v in states.values()):
                 self.mark("both_at_menu")
                 return
-            lab.check(all(not v.get("battle", {}).get("halted") for v in states), "session_aborted", "FAIL")
+            # One side can miss the foreground Escape. Let the operator check
+            # the actual manual-exit prompt, never send a second key blindly.
+            for side, v in states.items():
+                if v["scene"] != "Map" or all(s["scene"] == "Map" for s in states.values()):
+                    pending.pop(side, None)
+                elif time.monotonic() >= pending.setdefault(side, time.monotonic()+8):
+                    print("Check", side, "window. Press Esc only if the game asks for manual exit.", flush=True)
+                    pending[side] = until
             time.sleep(.2)
         raise lab.Stop("ui_suspend_timeout", "INCONCLUSIVE")
 

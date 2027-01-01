@@ -130,6 +130,22 @@ class ResumeTests(unittest.TestCase):
                         with self.assertRaisesRegex(lab.Stop, "event_receipt_mismatch"):
                             probe.observe_event(entry, files, offsets)
 
+    def test_exit_warns_about_stranded_guest_without_claiming_menu(self):
+        from unittest.mock import Mock
+        probe = object.__new__(local_resume.LocalResume)
+        probe.report = {"checks": []}
+        menu = dict(scene="MainMenu", switching=False, connected=False,
+                    scenes=[dict(name="MainMenu", suspended=False)])
+        stuck = dict(scene="Map", switching=False, connected=False, scenes=[])
+        probe.read = Mock(side_effect=lambda s: {"state": menu if s=="host" else stuck})
+        with patch.object(time, "monotonic", side_effect=iter(range(0, 200, 3))), \
+                patch.object(time, "sleep"), patch("builtins.print") as notify:
+            with self.assertRaisesRegex(lab.Stop, "ui_suspend_timeout"):
+                probe.wait_exit()
+            notify.assert_called_once()
+            self.assertEqual(notify.call_args.args[1], "guest")
+            self.assertNotIn("both_at_menu", probe.report["checks"])
+
     def test_area_receipts(self):
         lines = [("RESUME", "entry verified gen=27 type=3 node=20 rng=1234567890abcdef attempt=0"),
                  ("RESUME", "joint suspend ticket=1 gen=29")]
