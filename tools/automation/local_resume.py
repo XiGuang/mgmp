@@ -525,6 +525,7 @@ class LocalResume(LocalBox):
         self.mark("return_entered")
         if not all(ready(v) for v in states.values()):
             self.mark("return_unlock_observed")
+            print("Waiting for game UI: check the host unlock card before settlement", flush=True)
             states = self.wait_pair("after_unlock", ready)
         picks = self.report["picks"] = []
         while True:
