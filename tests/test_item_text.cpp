@@ -53,6 +53,11 @@ int main(int argc,char** argv) {
     });
     CHECK(data.lookup("LuckyFeather",false,true)=="羽翼");
     CHECK(data.lookup("LuckyFeather",true,true)=="飞行");
+    mgmp::ItemText legacy;
+    CHECK(legacy.csv("KEY,en,notes,zh\r\nITEM_WING_NAME,Wing,,\r\nITEM_WING_DESC,Fly,,\r\n"));
+    legacy.definitions("LuckyFeather { name \"ITEM_WING_NAME\" desc \"ITEM_WING_DESC\" }");
+    CHECK(legacy.lookup("LuckyFeather",false,true)=="Wing");
+    CHECK(legacy.lookup("LuckyFeather",true,true)=="Fly");
     CHECK(!data.csv("KEY,xx\n"));
     CHECK(data.csv("KEY,zh-cn,en\r\nARMOR_SAMPLE_NAME,样例,Sample\r\n"
         "ARMOR_SAMPLE_DESC,\"第一行\r\n[s:.7]第​二,行[/s] [img:str]+2\",Effect\n"

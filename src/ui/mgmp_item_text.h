@@ -115,7 +115,7 @@ struct ItemText {
                 if (!en) {
                     for (size_t n=1;n<row.size();++n) {
                         if (row[n]=="en") en=n;
-                        if (row[n]=="zh-cn") zh=n;
+                        if (row[n]=="zh-cn" || (!zh && row[n]=="zh")) zh=n;
                     }
                     if (!en || !zh) return false;
                 } else if (row.size()>en && row.size()>zh && supported(row[0])) {
