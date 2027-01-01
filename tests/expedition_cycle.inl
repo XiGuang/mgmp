@@ -57,11 +57,12 @@ void rendezvous(bool drain=true) {
         CHECK(std::filesystem::exists(other));
     }
 }
-void link_sync() {
+void link_sync(bool reply_after_receipt=false) {
     static int expected=0;
     ++expected;
-    CHECK(net_send(&ping,1));
+    if (!reply_after_receipt) CHECK(net_send(&ping,1));
     until([]{return pings>=expected;});
+    if (reply_after_receipt) CHECK(net_send(&ping,1));
 }
 // Emulate only the game-owned pointer vector. Both peers run the real
 // follow_on_enter_node, follow_map_update and full 32-byte seed check.
@@ -254,7 +255,9 @@ void checkpoint_edges(const std::string& mode,bool guest,const Path& path,
         map.play(0,busy);
         CHECK(!map_writes);
         CHECK(co::can_retry());
-        link_sync(); // do not race the peer's next command against the availability check
+        // Before an immediate guest disconnect, the host must receive the
+        // guest's last ping before replying. Otherwise EOF can race delivery.
+        link_sync(!guest && (busy || mode=="box_disconnect"));
         if (mode=="box_failed") {
             if (!guest) returning(false);
             until([]{return trip().stage()==Stage::Aborted;});
