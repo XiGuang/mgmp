@@ -99,10 +99,11 @@ bool local_events() noexcept {
     return local_pair() && tune::kChoice && hooks_is_live(T_EventUpdate) &&
         hooks_is_live(T_EventChoice) && hooks_is_live(T_ButtonUpdate);
 }
-bool event_page(uint64_t run) {
+bool event_page(uint64_t run,bool treasure) {
     return run && local_events() && combat_session(run) &&
+        (!treasure || hooks_is_live(T_ShopUpdate)) &&
         !continuity::blocks_input() && !continuity::block_gameplay() &&
-        !leave_scene_attached("Battle") && adventure_page("Event");
+        !leave_scene_attached("Battle") && adventure_page(treasure?"Shop":"Event");
 }
 #endif
 

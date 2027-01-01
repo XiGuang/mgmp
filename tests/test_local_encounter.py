@@ -93,7 +93,28 @@ class LocalEncounter(unittest.TestCase):
                     self.assertEqual((reply['dispatched'], reply['reason']), (False, 'event_offer_changed'))
                 refuse('guest', dict(params, sequence=params['sequence']+1), 'event_offer_changed')
                 refuse('guest', dict(params, offer='ffffffffffffffff'), 'event_offer_changed')
+            if command == 'treasure open':
+                params = args['selection']
+                seq = probe.sequences[side] = probe.sequences.get(side, 0)+1
+                reply = lab.control(*probe.controller(side), probe.keys[side], seq, command,
+                                    selection=dict(params, sequence=params['sequence']+1))
+                self.assertEqual((reply['dispatched'], reply['reason']), (False, 'treasure_entry_changed'))
             result = dispatch(side, command, **args)
+            if command == 'map select' and args['selection']['type'] == 13:
+                self.assertEqual((side, args['selection']['node']), ('host', 3))
+                for mode in ('shop', 'house', 'stolen', 'double', 'wrong', 'opened'):
+                    self.drive(self.g, 'scene treasure-'+mode)
+                    self.assertFalse(probe.read('guest')['state']['treasure']['ready'])
+                self.drive(self.g, 'scene treasure-ready')
+                for s in peers:
+                    append(s, 'checkpoint confirmed gen=5 id=000000000000abcf target=1')
+                    append(s, 'entry verified gen=5 type=13 node=3 rng=000000000000abcd attempt=0')
+                    append(s, 'node 0000000000002345 at node entry AGREES with peer '+str(int(s == 'host'))+
+                           ' (rng+history+cats+inventory)', 'NODEHASH')
+                return result
+            if command == 'treasure open':
+                self.assertEqual(probe.report['operations'][-1]['reason'], 'treasure_returned')
+                append(side, 'checkpoint confirmed gen=6 id=000000000000abd0 target=0')
             if command == 'map select':
                 self.assertEqual(side, 'host')
                 self.assertEqual(args['selection']['type'], 9)
@@ -194,9 +215,10 @@ class LocalEncounter(unittest.TestCase):
             result = local_adventure.run(probe)
         if goal == 'run':
             self.assertEqual((result['status'], result['reason']), ('INCONCLUSIVE', 'unhandled_route_node'))
-            self.assertEqual(probe.report['joint_map']['at'], 2)
+            self.assertEqual(probe.report['joint_map']['at'], 3)
             self.assertEqual(probe.report['checks'].count('joint_event_return'), 1)
-            self.assertEqual(len(probe.report['journey']), 2)
+            self.assertEqual(probe.report['checks'].count('joint_treasure_return'), 1)
+            self.assertEqual(len(probe.report['journey']), 3)
             self.assertEqual(probe.report['confirmed_upgrades'], dict(host=1, guest=1))
             self.assertEqual(probe.report['synchronized_battle_actions'], dict(host=1, guest=1))
         elif goal == 'encounter':
@@ -254,7 +276,7 @@ class LocalEncounter(unittest.TestCase):
             return
         for path in logs.values():
             with path.open('a', encoding='ascii') as outlog:
-                gen = 4 if goal == 'run' else 2
+                gen = 6 if goal == 'run' else 2
                 outlog.write(f'000050 0000 RESUME joint suspend ticket=1 gen={gen}\n'
                              '000051 0000 RESUME returned to menu via native quit\n'
                              '000052 0000 LOCKSTEP done: 1 sent, 2 applied, 0 still pending, 0 desync(s)\n'
@@ -264,6 +286,7 @@ class LocalEncounter(unittest.TestCase):
         if goal == 'run':
             local_journey.verify_route(probe)
             self.assertEqual(row['status'], 'INCONCLUSIVE')
+            self.assertEqual(row['verified_route']['treasures'], 1)
             self.assertEqual((row['two_raw_logs'], row['verified_route']['battles'],
                               row['verified_route']['events'], row['verified_route']['verified_actions']),
                              ('PASS', 1, 1, 2))
@@ -278,7 +301,8 @@ class LocalEncounter(unittest.TestCase):
             transient['battle_checks'][0]['status'] = 'PASS'
             with self.assertRaisesRegex(lab.Stop, 'mixed_battle_window'):
                 local_journey.verify_route(probe)
-            for fault in ('gap', 'stale', 'wrong_owner', 'missing_command', 'broken_receipt', 'wrong_result', 'missing_end'):
+            for fault in ('gap', 'stale', 'wrong_owner', 'missing_command', 'broken_receipt', 'wrong_result',
+                          'missing_end', 'shop', 'missing_exit', 'wrong_node', 'truncated_treasure'):
                 probe.report = bad = copy.deepcopy(row)
                 if fault == 'gap':
                     del bad['journey'][0]
@@ -286,15 +310,23 @@ class LocalEncounter(unittest.TestCase):
                     offer = bad['journey'][1]['offers']
                     offer[1] = offer[0]
                 elif fault == 'wrong_owner':
-                    bad['commands'][-3]['side'] = 'host'
+                    bad['commands'][-6]['side'] = 'host'
                 elif fault == 'missing_end':
-                    bad['commands'][-1]['side'] = 'host'
+                    bad['commands'][-4]['side'] = 'host'
+                elif fault == 'shop':
+                    bad['journey'][2]['offers'][0]['host']['treasure']['ready'] = False
+                elif fault == 'missing_exit':
+                    del bad['commands'][-1]
+                elif fault == 'wrong_node':
+                    bad['commands'][-1]['parameters']['node'] -= 1
+                elif fault == 'truncated_treasure':
+                    bad['journey'][2]['ends']['guest'] -= 40
                 elif fault == 'wrong_result':
                     bad['journey'][1]['results'][1]['guest']['event']['available'] = [1]
                 elif fault == 'broken_receipt':
                     bad['journey'][1]['ends']['guest'] -= 96
                 else:
-                    del bad['commands'][-1]
+                    del bad['commands'][-4]
                 with self.subTest(fault=fault), self.assertRaises(lab.Stop):
                     local_journey.verify_route(probe)
             probe.report = failed = copy.deepcopy(row)

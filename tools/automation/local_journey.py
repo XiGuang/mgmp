@@ -43,6 +43,8 @@ def stable_map(driver, entry=None):
 
 def event_point(states, entry, decision=None):
     offers = []
+    exits = {}
+    treasure = entry["type"] == 13
     for side in duo.SIDES:
         state = states[side]
         lab.check(state["role"] == side and state["connected"] is True and
@@ -50,11 +52,18 @@ def event_point(states, entry, decision=None):
                   state["pair"]["hosting"] is (side == "host") and state["pair"]["frozen"] is False and
                   state["pair"]["local_events"] is True and state["stage"] == "adventure" and
                   state["switching"] is False, "event_session_changed", "FAIL")
-        if state["scene"] != "Event" or state["scene_controllable"] is not True:
+        if state["scene"] != ("Shop" if treasure else "Event") or state["scene_controllable"] is not True:
             return None
         obs = state["map"].get("last_entry_request") or {}
         lab.check(all(obs.get(k) == entry[k] for k in ("index", "type", "count", "fingerprint")),
                   "event_entry_mismatch", "FAIL")
+        if treasure:
+            if (state.get("treasure") or {}).get("ready") is not True:
+                return None
+            seq = obs.get("entry_sequence")
+            lab.check(type(seq) is int and 0 < seq < 2**32-1, "bad_treasure_sequence", "FAIL")
+            exits[side] = dict(sequence=seq, node=entry["index"], fingerprint=entry["fingerprint"])
+            continue
         offer = state.get("event") or {}
         if offer.get("observed") is not True or offer.get("ending") is not (decision is not None):
             return None
@@ -65,6 +74,8 @@ def event_point(states, entry, decision=None):
                   all(type(i) is int and 0 <= i < offer["count"] for i in offer["available"]) and
                   offer["available"] == sorted(set(offer["available"])), "invalid_event_offer", "FAIL")
         offers.append(offer)
+    if treasure:
+        return exits
     a, b = offers
     lab.check(all(a[k] == b[k] for k in ("owner", "offer", "node", "count")), "event_mismatch", "FAIL")
     owner = a["owner"]
@@ -127,10 +138,11 @@ def event_trace(lines, side, entry, decision=None):
                           (int(m[2]), int(m[3])) == (offer["index"], offer["count"]),
                           "event_receipt_mismatch", "FAIL")
                 picks.append(m[4])
-    lab.check(len(nodes) <= 1 and len(screens) <= 2 and len(picks) <= 1, "duplicate_event_receipt", "FAIL")
-    if not nodes or len(screens) < 2 or (decision and not picks):
+    points = {"node entry"} if entry["type"] == 13 else {"node entry", "the event screen"}
+    lab.check(len(nodes) <= 1 and len(screens) <= len(points) and len(picks) <= 1, "duplicate_event_receipt", "FAIL")
+    if not nodes or len(screens) < len(points) or (decision and not picks):
         return None
-    lab.check(len({s[0] for s in screens}) == 1 and {s[1] for s in screens} == {"node entry", "the event screen"},
+    lab.check(len({s[0] for s in screens}) == 1 and {s[1] for s in screens} == points,
               "event_node_mismatch", "FAIL")
     return nodes, sorted(screens), checkpoints, picks
 
@@ -159,7 +171,7 @@ def dispatch(driver, probe, side, command, selection):
             driver.events.append(row)
     record = driver.events[-1]
     reason = {"map select": "node_entry_observed", "event select": "event_choice_observed",
-              "event finish": "event_closed"}[command]
+              "event finish": "event_closed", "treasure open": "treasure_returned"}[command]
     lab.check(record["reason"] == reason and record["confirmation_dispatched"] is False,
               "unconfirmed_node_action", "FAIL")
     return record["id"]
@@ -171,7 +183,7 @@ def event_states(probe):
         s = probe.read(side)["state"]
         lab.check(s.get("run") == probe.connected_run, "event_session_changed", "FAIL")
         state = {k: s.get(k) for k in ("role", "connected", "stage", "switching", "scene", "scene_controllable",
-                                       "pair", "event", "tick_ms", "scenes")}
+                                       "pair", "event", "treasure", "tick_ms", "scenes")}
         state["map"] = {"last_entry_request": s["map"].get("last_entry_request")}
         states[side] = state
     return states
@@ -186,13 +198,15 @@ def logs(probe):
     return paths
 
 
-def event(driver, probe, readings, key, node):
-    entry = dict(index=node, type=9, fingerprint=key[4], count=key[0])
+def event(driver, probe, readings, key, target):
+    node = target["node"]
+    entry = dict(index=node, type=target["type"], fingerprint=key[4], count=key[0])
+    treasure = entry["type"] == 13
     packet = dict(entry_maps=readings, origin=key, entry=entry, offers=[],
                   choice=dict(driver.choice, round=key[3]),
                   selected={s: [dict(tag=c["tag"]) for c in driver.selected[s]] for s in duo.SIDES})
     probe.report["journey"].append(packet)
-    lab.check(all(event_target(sample) == dict(at=key[1], node=node, type=9) for sample in readings),
+    lab.check(all(event_target(sample) == target for sample in readings),
               "unstable_event_target", "INCONCLUSIVE")
     files = logs(probe)
     offsets = {s: p.stat().st_size for s, p in files.items()}
@@ -201,7 +215,7 @@ def event(driver, probe, readings, key, node):
                                 dict(fingerprint=key[4], at=key[1], node=node, type=entry["type"]))
     until = time.monotonic()+15
     decision = None
-    for phase in ("offers", "results"):
+    for phase in (("offers",) if treasure else ("offers", "results")):
         previous = None
         while time.monotonic() < until:
             states = event_states(probe)
@@ -215,8 +229,12 @@ def event(driver, probe, readings, key, node):
             previous = current
             time.sleep(.1)
         else:
+            if treasure:
+                raise lab.Stop("no_shared_chest_button", "INCONCLUSIVE")
             raise lab.Stop("no_shared_event_result" if decision else "no_shared_event_choice", "INCONCLUSIVE")
-        if decision is None:
+        if treasure:
+            packet["finish_ids"] = {s: dispatch(driver, probe, s, "treasure open", current[s]) for s in duo.SIDES}
+        elif decision is None:
             decision = current
             packet["event_id"] = dispatch(driver, probe, current[0], "event select", current[1])
         else:
@@ -238,7 +256,7 @@ def event(driver, probe, readings, key, node):
     packet["ends"] = {s: p.stat().st_size for s, p in files.items()}
     driver.joint_key = key
     driver.map_summary = dict(count=key[0], at=key[1], act=key[2], samples=2, direct_exits=edges)
-    driver.mark("joint_event_return")
+    driver.mark("joint_treasure_return" if treasure else "joint_event_return")
 
 
 def continue_route(driver, probe, first):
@@ -266,7 +284,7 @@ def continue_route(driver, probe, first):
             continue
         target = event_target(readings[-1])
         if target:
-            event(driver, probe, readings, key, target["node"])
+            event(driver, probe, readings, key, target)
             result = None
             continue
         probe.report["route_frontier"] = edges
@@ -279,10 +297,11 @@ def event_target(views):
     if paired.direct_target(views):
         return None
     edges = battle_return.joint_edges(views)
-    events = sorted(node for (kind, node), (h, g) in edges.items() if kind == 9 and h == "available"
+    events = sorted((kind, node) for (kind, node), (h, g) in edges.items() if kind in (9, 13) and h == "available"
                     and g not in ("closed_node", "not_adjacent", "wrong_map", "bad_incoming"))
     if events:
-        return dict(at=views["host"]["map"]["at"], node=events[0], type=9)
+        kind, node = events[0]
+        return dict(at=views["host"]["map"]["at"], node=node, type=kind)
 
 
 def verify_event(packet, commands, paths, ends):
@@ -293,18 +312,24 @@ def verify_event(packet, commands, paths, ends):
     pick = event_point(after, entry)
     battle_return.measured(pick and pick == event_point(before, entry) and all(
         after[s]["tick_ms"] > before[s]["tick_ms"] for s in duo.SIDES), "unconfirmed_event")
-    owner, params = pick
-    first, second = packet["results"]
-    closes = event_point(second, entry, pick)
-    battle_return.measured(closes and closes == event_point(first, entry, pick) and all(
-        second[s]["tick_ms"] > first[s]["tick_ms"] > after[s]["tick_ms"] and
-        closes[s]["sequence"] == after[s]["event"]["sequence"] for s in duo.SIDES), "unconfirmed_event_end")
-    battle_return.measured(len(commands) == 4, "missing_event_commands")
     fields = dict(fingerprint=entry["fingerprint"], node=entry["index"], type=entry["type"], at=selected["at"])
-    for actual, expected in zip(commands, [
-            ("host", packet["map_id"], "map select", "node_entry_observed", fields),
-            (owner, packet["event_id"], "event select", "event_choice_observed", params),
-            *((s, packet["finish_ids"][s], "event finish", "event_closed", closes[s]) for s in duo.SIDES)], strict=True):
+    expected_rows = [("host", packet["map_id"], "map select", "node_entry_observed", fields)]
+    if entry["type"] == 13:
+        battle_return.require("results" not in packet and "event_id" not in packet, "unexpected_treasure_choice")
+        closes, pick = pick, None
+        action, reason = "treasure open", "treasure_returned"
+    else:
+        owner, params = pick
+        first, second = packet["results"]
+        closes = event_point(second, entry, pick)
+        battle_return.measured(closes and closes == event_point(first, entry, pick) and all(
+            second[s]["tick_ms"] > first[s]["tick_ms"] > after[s]["tick_ms"] and
+            closes[s]["sequence"] == after[s]["event"]["sequence"] for s in duo.SIDES), "unconfirmed_event_end")
+        expected_rows.append((owner, packet["event_id"], "event select", "event_choice_observed", params))
+        action, reason = "event finish", "event_closed"
+    expected_rows.extend((s, packet["finish_ids"][s], action, reason, closes[s]) for s in duo.SIDES)
+    battle_return.measured(len(commands) == len(expected_rows), "missing_event_commands")
+    for actual, expected in zip(commands, expected_rows, strict=True):
         fields = [actual.get(k) for k in ("side", "id", "command", "reason", "parameters")]
         battle_return.require(battle_return.same(fields, expected) and actual.get("confirmation_dispatched") is False,
                               "event_command_changed")
@@ -326,7 +351,7 @@ def verify_route(probe):
     """Recompute a closed prefix. This alone cannot attest settlement or a whole adventure."""
     row = probe.report
     row["two_raw_logs"] = "NOT_RUN"
-    out = row["verified_route"] = dict(replay={}, battles=0, events=0, verified_actions=0,
+    out = row["verified_route"] = dict(replay={}, battles=0, events=0, treasures=0, verified_actions=0,
                                        compared_turns=0, coverage={s: {} for s in duo.SIDES})
     battle_return.measured(row["scenario"] == "run" and row.get("journey") and
                            row["mode"] in ("fixture", "real_pair"), "missing_route_evidence")
@@ -386,9 +411,11 @@ def verify_route(probe):
             left, policy_start, check_start = right, count, checked
         else:
             packet = part
-            verify_event(packet, commands[left:left+4], paths, end_offsets)
-            left += 4
-            out["events"] += 1
+            treasure = packet["entry"]["type"] == 13
+            right = left + (3 if treasure else 4)
+            verify_event(packet, commands[left:right], paths, end_offsets)
+            left = right
+            out["treasures" if treasure else "events"] += 1
         if last:
             require(pair_summary.same(packet["origin"], last), "broken_route")
         last, _ = paired.map_checkpoint(packet["readings"][-1], packet["selected"], packet["choice"])

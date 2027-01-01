@@ -161,7 +161,57 @@ const EventClick* in_flight=nullptr;
 unsigned commits=0;
 bool accepted=false;
 uint64_t spent=0,finished=0;
+
+// Treasure uses Shop but is deliberately outside normal purchase replication.
+// Legacy Shop::init binds "chest" before initShop. The native animation
+// collects the rewards and returns to Map. No ordinary exit or item clicks.
+const char* chest_button(Button& found,const Arguments* request) {
+    if (!event_page(expedition::trip().id(),true)) return "inactive_treasure";
+    const auto map=inspect::map_snapshot(false,true,GetTickCount64());
+    if (!map.contains("last_entry_request")) return "missing_treasure_entry";
+    const auto& entry=map.at("last_entry_request");
+    if (entry.at("type")!=13) return "wrong_treasure_node";
+    if (entry.at("entry_sequence")==finished) return "treasure_spent";
+    if (request) {
+        char fingerprint[17]{};
+        std::snprintf(fingerprint,sizeof fingerprint,"%016llx",static_cast<unsigned long long>(request->run));
+        if (entry.at("fingerprint")!=fingerprint || entry.at("index")!=request->act ||
+            entry.at("entry_sequence")!=request->round) return "treasure_entry_changed";
+    }
+    const void* scene=nullptr;
+    std::vector<const void*> buttons;
+    if (!leave_find_scene("Shop",&scene,nullptr) ||
+        !inspect::components::active(scene,kCompId_Button,buttons) || buttons.size()>128)
+        return "missing_treasure_buttons";
+    for (const auto* button:buttons) {
+        const void *handler=nullptr,*vt=nullptr,*shop=nullptr,*parent=nullptr;
+        uintptr_t callback=0;
+        if (!read(button,kBtn_ClickHandler,handler)) return "bad_treasure_button";
+        if (!handler) continue;
+        if (!read(handler,0,vt) || !read(vt,16,callback)) return "bad_treasure_handler";
+        char name[256]{};
+        if (std::strcmp(rtti_class_name(handler,name,sizeof name),chest_handler)) continue;
+        uint8_t treasure=0,house=0,opened=0;
+        int stolen=0;
+        if (!callback || !read(handler,8,shop) || !read(shop,kComp_Scene,parent) || parent!=scene ||
+            !read(shop,kShop_IsTreasure,treasure) || treasure!=1 ||
+            !read(shop,kShop_IsTreasure+1,opened) || opened ||
+            !read(shop,kShop_IsHouse,house) || house ||
+            !read(shop,kShop_StealCount,stolen) || stolen) return "wrong_treasure_binding";
+        if (found.self) return "multiple_treasure_buttons";
+        found.self=button;
+        found.binding.screen=shop;
+        found.blocked=inspect::components::click_blocker(button,found.binding.press);
+    }
+    return found.self?found.blocked:"missing_chest_button";
+}
 } // namespace
+
+Json treasure_snapshot() {
+    Button found;
+    if (auto why=chest_button(found,nullptr)) return {{"ready",false},{"reason",why}};
+    return {{"ready",true}};
+}
 
 Json event_snapshot() {
     Event e;
@@ -177,6 +227,12 @@ Json event_snapshot() {
 }
 
 const char* event_button(Op op,const Arguments& a,const void* button,EventClick& click) {
+    if (op==Op::TreasureOpen) {
+        Button found;
+        if (auto why=chest_button(found,&a)) return why;
+        if (found.self==button) click=found.binding;
+        return nullptr;
+    }
     Event e;
     if (auto why=capture(e)) return why;
     if (e.ending!=(op==Op::EventFinish)) return "event_offer_changed";

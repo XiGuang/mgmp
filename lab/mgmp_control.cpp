@@ -124,7 +124,7 @@ bool permitted(Op op) {
     if (!enabled() || !redirect_ready() || session_request_pending()) return false;
 #ifdef MGMP_LOCAL_HOME_PROBE
     if (!local_pair()) return false;
-    if (event_op(op)) return prepared.valid() && event_page(prepared.run);
+    if (event_op(op)) return prepared.valid() && event_page(prepared.run,op==Op::TreasureOpen);
     if (op==Op::Suspend) {
         const auto v=continuity::view();
         if (!prepared.valid() || !prepared.run || !combat_session(prepared.run) ||
@@ -318,7 +318,9 @@ void start(Op op,const Arguments& args) {
         EventClick unused;
         if (auto why=event_button(op,args,nullptr,unused)) return finish("refused",why);
     }
-    if (op==Op::MapSelect && args.act==9 && !local_events()) return finish("refused","event_unavailable");
+    if (op==Op::MapSelect && ((args.act==9 && !local_events()) ||
+        (args.act==13 && (!local_events() || !hooks_is_live(T_ShopUpdate)))))
+        return finish("refused","event_unavailable");
 #endif
 #ifdef MGMP_LAB_PAIR
     std::string code;
@@ -444,9 +446,10 @@ void advance() {
     switch (r.op) {
 #ifdef MGMP_LOCAL_HOME_PROBE
         case Op::EventFinish:
+        case Op::TreasureOpen:
             if (!combat_session(prepared.run)) return finish("failed","roster_or_session_changed");
-            if (!leave_scene_attached("Event") && leave_scene_attached("Map"))
-                finish("success","event_closed");
+            if (!leave_scene_attached(r.op==Op::TreasureOpen?"Shop":"Event") && leave_scene_attached("Map"))
+                finish("success",r.op==Op::TreasureOpen?"treasure_returned":"event_closed");
             break;
         case Op::Suspend: {
             const auto v=continuity::view();
@@ -818,7 +821,7 @@ void button_updated(void* button) {
         if (!claim(op,r.id)) return;
         if (!select_event(target,button,r.args.round,click)) finish("failed","missing_event_callback");
         else if (op==Op::EventSelect) finish("success","event_choice_observed");
-        // EventFinish waits for native scene removal in tick().
+        // Result and chest clicks wait for native scene removal in tick().
         return;
     }
 #endif

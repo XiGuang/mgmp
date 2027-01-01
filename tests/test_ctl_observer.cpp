@@ -5,6 +5,9 @@
 #include "mgmp_resolve.h"
 #include "mgmp_leave.h"
 #include <cstring>
+#ifdef MGMP_LOCAL_HOME_PROBE
+#include "mgmp_local_event.h"
+#endif
 #ifdef MGMP_LAB_PAIR
 #include <timeapi.h>
 #endif
@@ -75,6 +78,11 @@ void map_tag(void* handler,bool valid) {
                              ".?AV?$_Func_impl_no_alloc@V<lambda_1>@?P@??Click@MapNode@glaiel@@");
 }
 #ifdef MGMP_LOCAL_HOME_PROBE
+void chest_tag(void* handler) {
+    static struct ChestTag:Tag { const void* slots[2]{}; } tag;
+    tag.slots[1]=reinterpret_cast<const void*>(&chest_tag);
+    tag.attach(handler,mgmp::control::chest_handler);
+}
 void event_tag(void* handler,bool option,bool ending) {
     struct EventTag:Tag { const void* slots[2]{}; };
     static EventTag choice,title,end;

@@ -23,6 +23,7 @@ constexpr const char* help=
     "session suspend (run) [local encounter only, host proposes then guest accepts]\n"
     "event select (offer, sequence, node, count, index) [local WorldEvent owner only]\n"
     "event finish (offer, sequence, node, count, index) [local resolved event only]\n"
+    "treasure open (fingerprint, sequence, node) [local chest only]\n"
 #endif
     "level select (battle_id, index, sequence, request, frame)\n"
     "battle select (skill, index and the same input fields as end-turn)\n"
@@ -44,6 +45,7 @@ Op parse(const std::string& name) {
     if (name=="session suspend") return Op::Suspend;
     if (name=="event select") return Op::EventSelect;
     if (name=="event finish") return Op::EventFinish;
+    if (name=="treasure open") return Op::TreasureOpen;
 #endif
     if (name=="level select") return Op::LevelSelect;
     if (name=="map select") return Op::MapSelect;
@@ -140,7 +142,8 @@ Json control_request(unsigned pid,const std::string& line,uint64_t deadline) {
     for (const auto& item:r.items()) {
 #ifdef MGMP_LOCAL_HOME_PROBE
         if (op==Op::Suspend && item.key()=="run") continue;
-        if (event_op(op) && (item.key()=="offer" || item.key()=="index" ||
+        if (op==Op::TreasureOpen && (item.key()=="fingerprint" || item.key()=="sequence" || item.key()=="node")) continue;
+        if (op!=Op::TreasureOpen && event_op(op) && (item.key()=="offer" || item.key()=="index" ||
             item.key()=="node" || item.key()=="sequence" || item.key()=="count")) continue;
 #endif
         if (confirm_op(op) && (item.key()=="mode" || item.key()=="x" || item.key()=="y")) continue;
@@ -168,7 +171,13 @@ Json control_request(unsigned pid,const std::string& line,uint64_t deadline) {
     };
 #ifdef MGMP_LOCAL_HOME_PROBE
     if (op==Op::Suspend && (!parse_hex("run") || !allowed(op,args))) return error("invalid_run");
-    if (event_op(op)) {
+    if (op==Op::TreasureOpen) {
+        if (!parse_hex("fingerprint") || !r["sequence"].is_number_unsigned() || r["sequence"]>=UINT32_MAX ||
+            !r["node"].is_number_unsigned() || r["node"]>=512) return error("invalid_treasure_entry");
+        args.round=r["sequence"].get<uint32_t>();
+        args.act=r["node"].get<uint32_t>();
+        if (!allowed(op,args)) return error("invalid_treasure_entry");
+    } else if (event_op(op)) {
         if (!parse_hex("offer")) return error("invalid_event_choice");
         for (auto key:{"index","sequence","node","count"})
             if (!r[key].is_number_unsigned() || r[key]>=UINT32_MAX) return error("invalid_event_choice");
