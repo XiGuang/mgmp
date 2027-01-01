@@ -43,6 +43,13 @@ class ResumeTests(unittest.TestCase):
         prefix = [("RESUME", "both maps ready gen=30 attempt=0 auto_entry=1"),
                   ("NODEHASH", "node 0123456789abcdea at node entry AGREES with peer 1 (rng+history+cats+inventory)")]
         local_reconnect.verify_opening(prefix + lines, t, 30, "0123456789abcdef", "host")
+        fresh = [("RESUME", "both maps ready gen=29 attempt=0 auto_entry=0"),
+                 ("RESUME", "checkpoint confirmed gen=30 id=1111222233334444 target=1"),
+                 prefix[1], lines[0], ("RESUME", "opening observed gen=30 hash=0123456789abcdef")]
+        local_reconnect.verify_opening(fresh, t, 30, "0123456789abcdef", "host", from_map=True)
+        for wrong in (prefix + lines, fresh[1:], fresh[:1]+fresh[2:], fresh[:-1]+lines[-1:]):
+            with self.assertRaises(lab.Stop):
+                local_reconnect.verify_opening(wrong, t, 30, "0123456789abcdef", "host", from_map=True)
         for bad in (prefix[:1], prefix[1:], prefix + prefix):
             with self.assertRaises(lab.Stop):
                 local_reconnect.verify_opening(bad + lines, t, 30, "0123456789abcdef", "host")

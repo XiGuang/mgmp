@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 if __package__:
-    from . import battle_return, duo, lab, local_adventure, local_agent, local_journey, local_profiles, strict_trace
+    from . import battle_return, duo, lab, local_adventure, local_agent, local_journey, local_profiles, local_reconnect, strict_trace
     from .local_menu import LocalBox
 else:
     import battle_return
@@ -16,6 +16,7 @@ else:
     import local_agent
     import local_journey
     import local_profiles
+    import local_reconnect
     import strict_trace
     from local_menu import LocalBox
 
@@ -78,18 +79,20 @@ def checked_edges(readings, generation):
     return battle_return.stable_edges(readings)
 
 
-def exit_choice(readings, generation, kind=4, *, refresh=None):
+def exit_choice(readings, generation, kind=4, *, refresh=None, console=None):
     edges = checked_edges(readings, generation)
     point = readings[0]["host"]["map"]
     choices = [e["index"] for e in edges or [] if e["stable"] and e["type"] == kind and
                e["host"] == "available" and e["guest"] == "available"]
     if len(choices) != 1:
         if refresh:
-            console = local_agent.Console()
-            console.start()
+            if console is None:
+                console = local_agent.Console()
+                console.start()
             # No movement since resume. The protected journal already holds this map.
             console.frontier(f"{point['fingerprint']}-{point['at']}", edges, refresh, stop="stop")
-        raise lab.Stop("no_unique_home_exit" if kind == 4 else "no_unique_area_exit", "INCONCLUSIVE")
+        reason = "no_unique_home_exit" if kind == 4 else "no_unique_area_exit"
+        raise lab.Stop("no_unique_battle_exit" if console and kind not in (3, 4, 9) else reason, "INCONCLUSIVE")
     return dict(fingerprint=point["fingerprint"], at=point["at"], node=choices[0], type=kind)
 
 
@@ -153,6 +156,7 @@ class LocalResume(LocalBox):
         super().__init__(game, build, "resume")
         self.review_ui = review_ui
         self.interactive = interactive
+        self.agent = None
         self.recovery = None
         if interactive:
             self.report.update(scenario="local-area-ui", uncovered=["battle", "settlement"])
@@ -167,12 +171,8 @@ class LocalResume(LocalBox):
     def stage_homes(self):
         lab.check(self.source.resolve() == self.source and self.source.is_relative_to(lab.RESULTS)
                   and not self.root.is_relative_to(self.source), "unsafe_resume_source")
-        if getattr(self, "agent", None):
-            if __package__:
-                from .local_reconnect import Recovery
-            else:
-                from local_reconnect import Recovery
-            self.recovery = Recovery(self)
+        if getattr(self, "agent", None) and not self.interactive:
+            self.recovery = local_reconnect.Recovery(self)
         for side in duo.SIDES:
             account = self.accounts[side].name
             base = self.source / side / "mgmp-lab"
@@ -319,9 +319,11 @@ class LocalResume(LocalBox):
 
         if self.interactive:
             edges = checked_edges(readings, self.generation)
-            if edges and len(edges) == 1 and 5 <= edges[0]["type"] <= 8:
-                return self.interrupt(readings, edges[0], port)
             available = [e["type"] for e in edges or [] if e["host"] == "available"]
+            if self.agent or (edges and len(edges) == 1 and 5 <= edges[0]["type"] <= 8):
+                kind = available[0] if len(available) == 1 and 5 <= available[0] <= 8 else None
+                choice = exit_choice(readings, self.generation, kind, refresh=refresh, console=self.agent)
+                return self.enter_combat(readings, choice, port)
             kind = 9 if available == [9] else 3
             return self.follow_exit(readings, on_map, port, refresh, kind)
         selection = self.report["return_choice"] = exit_choice(readings, self.generation, refresh=refresh)
@@ -349,9 +351,8 @@ class LocalResume(LocalBox):
         self.mark("both_updated_homes")
         self.report["uncovered"] = ["new battle"]
 
-    def interrupt(self, readings, edge, port):
-        """Observe an attended guest close. This intentionally incomplete trace is not a battle pass."""
-        choice = exit_choice(readings, self.generation, edge["type"])
+    def enter_combat(self, readings, choice, port):
+        """Hand off verified input, or observe an intentional interruption without action credit."""
         choice["count"] = readings[0]["host"]["map"]["count"]
         self.report.update(scenario="local-battle-interruption", battle_entry=choice)
         self.mark("exact_map_restored")
@@ -365,6 +366,9 @@ class LocalResume(LocalBox):
         self.logs()
         self.report["battle_opening"] = opening = self.journal_pair(gen, battle=choice)
         self.mark("opening_preserved")
+        if self.agent:
+            self.recovery = local_reconnect.Recovery(self)
+            return self.recovery.run(port)
         print("Ready for guest window close", gen, flush=True)
         until = time.monotonic()+120
         while time.monotonic() < until:
@@ -549,7 +553,7 @@ class LocalResume(LocalBox):
         super().cleanup()
         if getattr(self, "recovery", None) and "both_at_menu" in self.report["checks"]:
             self.recovery.closed()
-        if self.interactive and "both_at_menu" in self.report["checks"]:
+        elif self.interactive and "both_at_menu" in self.report["checks"]:
             gen = self.report["next_checkpoint"] = self.generation + 3
             self.journal_pair(gen)
             self.logs(completed=True)
