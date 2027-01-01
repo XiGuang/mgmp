@@ -117,7 +117,7 @@ int match(const Boundary& b,const void* actor) noexcept {
     uint64_t gen=0;
     if (generation(actor,gen)) for (unsigned i=0;i<b.count;++i)
         if (b.actors[i].key==actor && b.actors[i].generation==gen) return int(i);
-    return -1; // a summon or unreadable actor cannot inherit a stale slot
+    return -1; // a new or unreadable actor cannot inherit a stale slot
 }
 const char* controller_name(const void* brain) noexcept {
     char label[96]{};
@@ -129,7 +129,7 @@ const char* controller_name(const void* brain) noexcept {
     return "unknown";
 }
 
-Actor solo_actor(const void* key,uint64_t gen) noexcept {
+Actor read_actor(const void* key,uint64_t gen) noexcept {
     Actor a;
     a.key=key;
     a.generation=gen;
@@ -182,7 +182,7 @@ bool solo_boundary(Battle& s,const void* tc) noexcept {
         const int index=fresh?int(i):match(b,key);
         if (index<0) continue;
         if (b.actors[index].present) return false;
-        b.actors[index]=solo_actor(key,gen);
+        b.actors[index]=read_actor(key,gen);
     }
     b.membership=true;
     return true;
@@ -259,6 +259,43 @@ bool origin_of(const void* actor,TargetPoint& tile) noexcept {
 }
 
 #ifdef MGMP_LOCAL_HOME_PROBE
+// The lockstep hash deliberately retains its opening roster. A later AI
+// can be the last native apply before the next player input. Append only
+// diagnostic slots, in scene order, and compare them via the roster tag.
+// Keep departed slots for receipts. Never follow a retained pointer.
+bool include_late_ai(Boundary& b,const Boundary& previous,const void* list) noexcept {
+    const unsigned opening=b.count;
+    while (b.count<previous.count) {
+        auto& row=b.actors[b.count];
+        row=previous.actors[b.count];
+        row.present=false;
+        ++b.count;
+    }
+    if (!b.membership) return false;
+    const void* data=nullptr;
+    uint32_t n=0;
+    if (!read(list,kList_Count,n) || !n || n>roster_limit || !read(list,kList_Data,data)) return false;
+    for (unsigned i=0;i<n;++i) {
+        const void *key=nullptr,*brain=nullptr,*subject=nullptr;
+        uint64_t gen=0;
+        if (!read(data,i*sizeof(void*),key) || !generation(key,gen)) return false;
+        const int slot=match(b,key);
+        if (slot>=0 && unsigned(slot)<opening) continue;
+        if (!read(key,kChar_Brain,brain)) return false;
+        if (!brain) continue;
+        const auto* kind=controller_name(brain);
+        if (std::strcmp(kind,"generic") && std::strcmp(kind,"pattern")) continue;
+        if (!read(brain,kBrain_Character,subject) || subject!=key) return false;
+        const unsigned index=slot<0?b.count:unsigned(slot);
+        if (index==roster_limit || b.actors[index].present) return false;
+        auto& row=b.actors[index];
+        row=read_actor(key,gen);
+        if (row.owner!=Control::AI || !row.readable) return false;
+        if (slot<0) ++b.count;
+    }
+    return true;
+}
+
 // A second input within a turn can follow movement, a kill or knockback.
 // Walk the requesting actor's current scene, never a stored object. Keep
 // the hashed NextTurn rows unchanged even when a slot has disappeared.
@@ -272,7 +309,7 @@ bool occupants(Poll& p,const void* actor) noexcept {
         const void* key=nullptr;
         if (!read(data,sizeof(void*)*i,key) || !key) return false;
         const int slot=match(sample.boundary,key);
-        if (slot<0) continue; // no public slot for a summon or a reused address
+        if (slot<0) continue; // never assign a new slot inside a turn
         if (seen[slot]) return false;
         seen[slot]=true;
         uint8_t dead=0;
@@ -445,10 +482,11 @@ void battle_boundary(const void* tc,bool online) noexcept {
             sample.player_base=link.applied;
         }
         sample.online=true;
-        sample.boundary=b;
 #ifdef MGMP_LOCAL_HOME_PROBE
         sample.list=character_list(tc);
+        b.membership=include_late_ai(b,sample.boundary,sample.list);
 #endif
+        sample.boundary=b;
     } else if (!solo_boundary(sample,tc)) {sample={};return;}
     // NextTurn only. Even scenery occupies AI slots. A controller type
     // is evidence of behaviour, never proof of faction or hostility.
