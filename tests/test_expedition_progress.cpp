@@ -43,6 +43,16 @@ int main() {
         CHECK(p::merge(me,start,finish).partial);
         *blob=bytes;
     }
+    // A host's existing Tracy goal produces no new delta. A freshly queued
+    // introduction is partial evidence only. Neither transfers to the guest.
+    auto prior=state(6,77,false,"sewers",true,0,UINT32_MAX,true);
+    auto earned=state(7,89,false,"sewers",true,0,UINT32_MAX,true);
+    auto existing=p::merge(me,prior,earned),fresh=p::merge(me,start,earned);
+    CHECK(!existing.partial && fresh.partial);
+    for (const auto* result:{&existing,&fresh}) {
+        CHECK(result->npc==expected.npc && result->unlocks==expected.unlocks);
+        CHECK(result->flags==expected.flags && result->milestones==std::vector<std::string>{"clear sewers"});
+    }
     auto advanced=state(12,31,true);
     auto delta=p::merge(advanced,start,finish);
     CHECK(delta.npc==state(13,31,true,"sewers",true).npc && !delta.flags.count("mapflag_CavesUnlocked"));

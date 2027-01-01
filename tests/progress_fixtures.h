@@ -3,21 +3,23 @@
 
 namespace fixture {
 inline mgmp::expedition::progress::State state(unsigned count,uint8_t personal,bool caves=false,const char* chapter="sewers",bool awarded=false,
-                                               uint32_t normal=0,uint32_t hard=UINT32_MAX) {
+                                               uint32_t normal=0,uint32_t hard=UINT32_MAX,bool tracy=false) {
     mgmp::expedition::progress::State s;
     auto& v=s.npc;
     append<uint32_t>(v,38);
     v.resize(50,personal);
-    append<uint64_t>(v,caves);
+    append<uint64_t>(v,caves+tracy);
     if (caves) { append<uint32_t>(v,3);str(v,"frank_caves_intro"); }
+    if (tracy) { append<uint32_t>(v,5);str(v,"tracy_introduction"); }
     append<uint64_t>(v,1);append<uint32_t>(v,1);str(v,"class_unlock_medic");
     if (awarded) {
-        append<uint64_t>(v,5);
+        append<uint64_t>(v,5+tracy);
         for (auto* id:{"boss_unlock_ratking","class_unlock_medic","class_unlock_thief","map_unlock_caves","map_unlock_hardpath"}) str(v,id);
     } else {
-        append<uint64_t>(v,caves?2:1);str(v,"class_unlock_medic");
+        append<uint64_t>(v,1+caves+tracy);str(v,"class_unlock_medic");
         if (caves) str(v,"map_unlock_caves");
     }
+    if (tracy) str(v,"unlock_tracy");
     for (int i=0;i<3;++i) append<uint64_t>(v,0);
     append<uint64_t>(v,2);str(v,"tutorial");str(v,chapter);
     append<uint64_t>(v,0);append<uint64_t>(v,1);
