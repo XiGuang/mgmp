@@ -16,14 +16,21 @@ else:
     import strict_trace
 
 
-def verify_opening(messages, target, generation, opening):
+def verify_opening(messages, target, generation, opening, side):
     evidence = [msg for tag, msg in messages if tag == "RESUME" and
                 msg.startswith(("entry verified", "opening "))]
     prefix = f"entry verified gen={generation} type={target['type']} node={target['node']} rng="
     lab.check(len(evidence) == 2 and re.fullmatch(prefix + r"[0-9a-f]{16} attempt=0", evidence[0])
               and evidence[1] == f"opening verified gen={generation} hash={opening}",
               "unverified_battle_restart", "INCONCLUSIVE")
-    return evidence[0]
+    ready = [m for tag, m in messages if tag == "RESUME" and m.startswith("both maps ready")]
+    peer = int(side == "host")
+    nodes = [match[1] for tag, m in messages if tag == "NODEHASH" and
+             (match := re.fullmatch(rf"node ([0-9a-f]{{16}}) at node entry AGREES with peer {peer} "
+                                    r"\(rng\+history\+cats\+inventory\)", m))]
+    lab.check(ready == [f"both maps ready gen={generation} attempt=0 auto_entry=1"] and len(nodes) == 1
+              and battle_sync.digest(nodes[0]), "missing_joint_resume_map", "INCONCLUSIVE")
+    return evidence[0], nodes[0]
 
 
 class Recovery:
@@ -57,7 +64,7 @@ class Recovery:
             path, = (p.root / side).glob("mgmp_trace_*.log")
             lines = path.read_text("utf8", errors="replace").splitlines()
             messages = [(m[2], m[3].strip()) for line in lines if (m := strict_trace.ENTRY.match(line))]
-            entries.append(verify_opening(messages, self.target, p.generation, self.expected[2]))
+            entries.append(verify_opening(messages, self.target, p.generation, self.expected[2], side))
         lab.check(entries[0] == entries[1], "entry_rng_changed", "FAIL")
         p.mark("original_opening_verified")
         p.report["lobby"] = p.report["operations"]
@@ -92,6 +99,7 @@ class Recovery:
             paired.verify_entry(row["state"], driver.entry)
         check = driver.sync_check()
         lab.check(check["status"] == "PASS", check["reason"], check["status"])
+        driver.mark("joint_map_verified")
         driver.mark("joint_battle_input")
         return battle_player.play_node(driver)
 

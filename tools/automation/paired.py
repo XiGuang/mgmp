@@ -107,6 +107,9 @@ def map_checkpoint(replies, selected, choice):
               and s['scene'] == 'Map' and s['controllable'] and not s['switching'] and s['starts'] == (0 if recovery else 1),
               'invalid_map_boundary', 'FAIL')
         if recovery:
+            # The first Map frame can precede the joint post-battle disk commit.
+            if point.get('checkpoint') == recovery:
+                return None
             check(type(recovery) is int and recovery > 0 and point.get('checkpoint') == recovery + 1
                   and battle_sync.digest(choice.get('journey'), 32) and point.get('journey') == choice['journey'],
                   'recovery_mismatch', 'FAIL')

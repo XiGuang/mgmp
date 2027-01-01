@@ -40,10 +40,15 @@ class ResumeTests(unittest.TestCase):
         t = dict(type=5, node=1)
         lines = [("RESUME", "entry verified gen=30 type=5 node=1 rng=1234567890abcdef attempt=0"),
                  ("RESUME", "opening verified gen=30 hash=0123456789abcdef")]
-        local_reconnect.verify_opening(lines, t, 30, "0123456789abcdef")
+        prefix = [("RESUME", "both maps ready gen=30 attempt=0 auto_entry=1"),
+                  ("NODEHASH", "node 0123456789abcdea at node entry AGREES with peer 1 (rng+history+cats+inventory)")]
+        local_reconnect.verify_opening(prefix + lines, t, 30, "0123456789abcdef", "host")
+        for bad in (prefix[:1], prefix[1:], prefix + prefix):
+            with self.assertRaises(lab.Stop):
+                local_reconnect.verify_opening(bad + lines, t, 30, "0123456789abcdef", "host")
         for bad in (lines[:1], lines + lines, [lines[0], ("RESUME", lines[1][1].replace("verified", "observed"))]):
             with self.assertRaises(lab.Stop):
-                local_reconnect.verify_opening(bad, t, 30, "0123456789abcdef")
+                local_reconnect.verify_opening(prefix + bad, t, 30, "0123456789abcdef", "host")
         team = {s: [dict(tag=str(i+j)*32, owner=s, source="verified_launch") for j in range(2)]
                 for s, i in (("host", 1), ("guest", 3))}
         rows = {s: dict(state=dict(role=s, connected=True, pair=dict(matched=True), stage="adventure", scene="Map",
@@ -56,6 +61,9 @@ class ResumeTests(unittest.TestCase):
         for bad in (dict(choice, checkpoint=29), dict(choice, journey="d"*32), dict(act="alley")):
             with self.assertRaises(lab.Stop):
                 paired.map_checkpoint(rows, team, bad)
+        rows["guest"]["map"]["checkpoint"] = 30
+        self.assertIsNone(paired.map_checkpoint(rows, team, choice))
+        rows["guest"]["map"]["checkpoint"] = 31
         rows["guest"]["state"]["starts"] = 1
         with self.assertRaises(lab.Stop):
             paired.map_checkpoint(rows, team, choice)
