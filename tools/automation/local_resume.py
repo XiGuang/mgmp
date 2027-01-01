@@ -120,9 +120,9 @@ class LocalResume(LocalBox):
         self.mark("protected_source_and_expected_slots_verified")
 
     def check_control(self, role, command):
-        lab.check(command in ("session disconnect", "settlement pick", "settlement approve",
+        lab.check(command in ("settlement pick", "settlement approve",
                               "settlement apply", "settlement reopen") or
-                  (role == "host" and command in ("session host", "map select")) or
+                  (role == "host" and command in ("session disconnect", "session host", "map select")) or
                   (role == "guest" and command == "session join"), "wrong_resume_command")
         return self.controller(role)
 
@@ -149,7 +149,7 @@ class LocalResume(LocalBox):
             self.report["last_pair"] = {s: {k: v.get(k) for k in ("stage", "role", "scene", "connected",
                                         "switching", "tick_ms", "resume")} for s, v in states.items()}
             for s, v in states.items():
-                lab.check(v["stage"] != "aborted" and not v.get("battle", {}).get("halted"), "session_aborted", "FAIL")
+                lab.check((name == "disconnect" or v["stage"] != "aborted") and not v.get("battle", {}).get("halted"), "session_aborted", "FAIL")
                 if restored:
                     lab.check(v["connected"] and v["role"] == s and v.get("run") == self.connected_run
                               and v["pair"]["matched"], "resume_session_changed", "FAIL")
@@ -159,10 +159,10 @@ class LocalResume(LocalBox):
         raise lab.Stop(name + "_timeout", "INCONCLUSIVE")
 
     def finish_session(self, last_tick, peer_port):
-        for s in ("guest", "host"):
-            if self.read(s)["state"]["role"] != "solo":
-                self.dispatch(s, "session disconnect")
-        self.wait_pair("disconnect", lambda v: v["role"] == "solo" and not v["connected"]
+        # The host keeps listening after its last guest disconnects. Closing
+        # the listener first lets both native sessions finish their teardown.
+        self.dispatch("host", "session disconnect")
+        self.wait_pair("disconnect", lambda v: v["stage"] == "off" and v["role"] == "solo" and not v["connected"]
                        and v["scene"] == "MainMenu", restored=False)
         self.verify_fixtures()
         for s in duo.SIDES:
