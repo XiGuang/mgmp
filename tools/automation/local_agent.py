@@ -117,7 +117,8 @@ class Console:
                 elif item.get('inspect') is True:
                     paired.emit(dict(at=prompt['at'], actors=board))
                     continue
-                elif type(item.get('auto')) is int and 1 <= item['auto'] <= 128:
+                elif (type(item.get('auto')) is int and 1 <= item['auto'] <= 128
+                      and (len(driver.policy) < 64 or driver.policy[-64]['battle_id'] != prompt['battle_id'])):
                     self.auto = item['auto']-1
                     return None
                 elif item.get('use') == 'end' and prompt['end']:
