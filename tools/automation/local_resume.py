@@ -87,6 +87,10 @@ def exit_choice(readings, generation, kind=4, *, refresh=None, console=None):
     point = readings[0]["host"]["map"]
     choices = [e["index"] for e in edges or [] if e["stable"] and e["type"] == kind and
                e["host"] == "available" and e["guest"] == "available"]
+    # Only the human-operated area crossing may branch. The actual node
+    # is bound by both native entry receipts, never chosen by index order.
+    if kind == 3 and len(choices) > 1:
+        return dict(fingerprint=point["fingerprint"], at=point["at"], candidates=choices, type=kind)
     if len(choices) != 1:
         if refresh:
             if console is None:
@@ -107,8 +111,10 @@ def route_stop(available):
 
 def area_trace(messages, choice, generation, final):
     entries = [m for tag, m in messages if tag == "RESUME" and m.startswith(("entry verified", "joint suspend"))]
-    prefix = f"entry verified gen={generation+1} type={choice['type']} node={choice['node']} rng="
-    lab.check(len(entries) == 2 and re.fullmatch(prefix + r"[0-9a-f]{16} attempt=0", entries[0])
+    nodes = choice.get("candidates", [choice.get("node")]) if choice["type"] == 3 else [choice.get("node")]
+    prefix = f"entry verified gen={generation+1} type={choice['type']} node="
+    lab.check(len(entries) == 2 and any(re.fullmatch(prefix + str(node) + r" rng=[0-9a-f]{16} attempt=0",
+                                                    entries[0]) for node in nodes)
               and re.fullmatch(r"joint suspend ticket=\d+ gen=" + str(final), entries[1]),
               "missing_area_receipts", "INCONCLUSIVE")
     return tuple(entries)
@@ -298,6 +304,8 @@ class LocalResume(LocalBox):
                           "missing_unlock", "INCONCLUSIVE")
         if entries:
             lab.check(len(set(entries)) == 1, "return_rng_changed", "FAIL")
+            if "candidates" in self.report.get("area_exit", {}):
+                self.report["area_exit"]["node"] = int(re.search(r"node=(\d+)", entries[0][0])[1])
 
     def wait_pair(self, name, ready, *, restored=True):
         attended = (self.review_ui and name in ("pick", "approval", "delivery", "home")) or name in ("cross_area", "opening", "reconnect", "event_ui")
@@ -479,7 +487,7 @@ class LocalResume(LocalBox):
             print("Host window: select", stop, choice["node"], flush=True)
             decision = self.observe_event(entry, files, offsets)
         else:
-            print("Host window: select area exit", choice["node"], flush=True)
+            print("Host window: select area exit", choice.get("node", choice.get("candidates")), flush=True)
         first = self.wait_pair("cross_area", arrived)
         time.sleep(.3)
         second = self.wait_pair("cross_area", arrived)

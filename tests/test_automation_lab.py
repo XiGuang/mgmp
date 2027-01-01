@@ -203,6 +203,11 @@ class ResumeTests(unittest.TestCase):
                  ("RESUME", "joint suspend ticket=1 gen=29")]
         choice = dict(node=20, type=3)
         self.assertEqual(local_resume.area_trace(lines, choice, 26, 29), tuple(v for _, v in lines))
+        fork = dict(candidates=[21, 20], type=3)
+        self.assertEqual(local_resume.area_trace(lines, fork, 26, 29), tuple(v for _, v in lines))
+        for bad in (dict(fork, candidates=[21, 22]), dict(fork, type=9)):
+            with self.assertRaises(lab.Stop):
+                local_resume.area_trace(lines, bad, 26, 29)
         event = dict(node=20, type=9)
         with self.assertRaises(lab.Stop):
             local_resume.area_trace(lines, event, 26, 29)
@@ -267,6 +272,13 @@ class ResumeTests(unittest.TestCase):
             self.assertEqual(local_resume.route_stop(ambiguous), 3)
         self.assertEqual(local_resume.exit_choice([pair(1), pair(2)], 26)["node"], 15)
         self.assertEqual(local_resume.exit_choice([pair(1), pair(2)], 26, 3)["node"], 20)
+        fork = [pair(1), pair(2)]
+        for sample in fork:
+            for state in sample.values():
+                state['map']['direct_other'][0].update(index=21, type=3)
+        self.assertCountEqual(local_resume.exit_choice(fork, 26, 3)['candidates'], [20, 21])
+        with self.assertRaises(lab.Stop):
+            local_resume.exit_choice(fork, 26)
         for change in ("generation", "keys", "exit", "stale"):
             current = pair(2)["guest"]
             if change == "generation":
