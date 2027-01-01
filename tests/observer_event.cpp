@@ -27,12 +27,14 @@ struct Event {
     uint8_t screen[kEvt_EventName+32]{},cat[kCatData_Uid+8]{},options[2][kOptStride]{};
     uint8_t buttons[2][1024]{};
     void* controls[2]{};
+    bool shop=false;
     void start(const std::string& mode) {
         visible=true;
         ignored=mode=="ignored";
         // The native WorldEvent component lives on Event above a paused Map.
         // PauseMenu is also attached and controllable throughout the event.
-        treasure=mode.rfind("treasure-",0)==0;
+        shop=mode.rfind("shop-",0)==0;
+        treasure=shop || mode.rfind("treasure-",0)==0;
         if (treasure) adventure_layers("Shop","ready");
         else adventure_layers("Map","event");
         const void* layer=nullptr;
@@ -88,13 +90,13 @@ struct Event {
         }
         if (mode=="disabled") put(buttons[0],kBtn_State,kBtnState_Disabled);
         if (treasure) {
-            vt[2]=addr_of(T_ShopExit);
-            if (mode!="treasure-wrong") for (auto& h:handlers) chest_tag(&h);
-            buckets[kCompId_Button].count=mode=="treasure-double"?2:1;
-            put(screen,kShop_IsTreasure,uint8_t(mode!="treasure-shop"));
+            vt[2]=addr_of(mode=="shop-wrong"?T_ShopBuyItem:T_ShopExit);
+            if (!shop && mode!="treasure-wrong") for (auto& h:handlers) chest_tag(&h);
+            buckets[kCompId_Button].count=mode=="treasure-double" || mode=="shop-double"?2:1;
+            put(screen,kShop_IsTreasure,uint8_t(shop?mode=="shop-chest":mode!="treasure-shop"));
             put(screen,kShop_IsTreasure+1,uint8_t(mode=="treasure-opened"));
-            put(screen,kShop_IsHouse,uint8_t(mode=="treasure-house"));
-            put(screen,kShop_StealCount,int(mode=="treasure-stolen"));
+            put(screen,kShop_IsHouse,uint8_t(mode=="treasure-house" || mode=="shop-house"));
+            put(screen,kShop_StealCount,int(mode=="treasure-stolen" || mode=="shop-stolen"));
         }
     }
 };
@@ -109,7 +111,7 @@ void event_scene(const std::string& mode) {
         if (!press || current.clicked || !current.visible) std::abort();
         current.clicked=true;
         if (current.treasure) {
-            if (button!=current.controls[0] || !battle_scene("after-treasure")) std::abort();
+            if (button!=current.controls[0] || !battle_scene(current.shop?"after-shop":"after-treasure")) std::abort();
             return;
         }
         if (current.ending) {

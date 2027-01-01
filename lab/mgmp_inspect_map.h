@@ -4,7 +4,7 @@
 namespace mgmp::inspect {
 inline bool selectable_node(uint32_t type) {
 #ifdef MGMP_LOCAL_HOME_PROBE
-    if (type==9 || type==13) return true; // WorldEvent or treasure, private two-owner control only
+    if (type==9 || type==12 || type==13) return true; // WorldEvent, shop or treasure, private two-owner control only
 #endif
     return type>=5 && type<=8;
 }

@@ -44,7 +44,7 @@ def stable_map(driver, entry=None):
 def event_point(states, entry, decision=None):
     offers = []
     exits = {}
-    treasure = entry["type"] == 13
+    shop = entry["type"] in (12, 13)
     for side in duo.SIDES:
         state = states[side]
         lab.check(state["role"] == side and state["connected"] is True and
@@ -52,16 +52,16 @@ def event_point(states, entry, decision=None):
                   state["pair"]["hosting"] is (side == "host") and state["pair"]["frozen"] is False and
                   state["pair"]["local_events"] is True and state["stage"] == "adventure" and
                   state["switching"] is False, "event_session_changed", "FAIL")
-        if state["scene"] != ("Shop" if treasure else "Event") or state["scene_controllable"] is not True:
+        if state["scene"] != ("Shop" if shop else "Event") or state["scene_controllable"] is not True:
             return None
         obs = state["map"].get("last_entry_request") or {}
         lab.check(all(obs.get(k) == entry[k] for k in ("index", "type", "count", "fingerprint")),
                   "event_entry_mismatch", "FAIL")
-        if treasure:
-            if (state.get("treasure") or {}).get("ready") is not True:
+        if shop:
+            if (state.get("shop_exit" if entry["type"] == 12 else "treasure") or {}).get("ready") is not True:
                 return None
             seq = obs.get("entry_sequence")
-            lab.check(type(seq) is int and 0 < seq < 2**32-1, "bad_treasure_sequence", "FAIL")
+            lab.check(type(seq) is int and 0 < seq < 2**32-1, "bad_shop_sequence", "FAIL")
             exits[side] = dict(sequence=seq, node=entry["index"], fingerprint=entry["fingerprint"])
             continue
         offer = state.get("event") or {}
@@ -74,7 +74,7 @@ def event_point(states, entry, decision=None):
                   all(type(i) is int and 0 <= i < offer["count"] for i in offer["available"]) and
                   offer["available"] == sorted(set(offer["available"])), "invalid_event_offer", "FAIL")
         offers.append(offer)
-    if treasure:
+    if shop:
         return exits
     a, b = offers
     lab.check(all(a[k] == b[k] for k in ("owner", "offer", "node", "count")), "event_mismatch", "FAIL")
@@ -97,6 +97,7 @@ def event_point(states, entry, decision=None):
 def event_trace(lines, side, entry, decision=None):
     """A receipt is tied to this entry, this owner and this choice on both peers."""
     nodes, screens, checkpoints, picks = [], [], [], []
+    shop_exit = False
     peer = int(side == "host")
     for line in lines:
         match = strict_trace.ENTRY.fullmatch(line.strip())
@@ -128,6 +129,15 @@ def event_trace(lines, side, entry, decision=None):
                 lab.check(int(m[3]) == peer, "wrong_event_peer", "FAIL")
                 screens.append((m[1], m[2]))
         if tag == "CHOICE":
+            if text == "-> shop exit":
+                lab.check(entry["type"] == 12 and side == "host" and nodes and not shop_exit
+                          and checkpoints[-1][2] == "1", "unexpected_shop_exit", "FAIL")
+                shop_exit = True
+            # Opening a chest can suppress the guest's native purchase callback.
+            # It is not a purchase in the host-only shop exit scenario.
+            if "shop purchase" in text and (entry["type"] == 12 or
+                    text.startswith(("-> shop purchase", "applied host's shop purchase"))):
+                raise lab.Stop("unexpected_shop_purchase", "FAIL")
             m = re.fullmatch(r"(-> event option|applied the host's event choice: option) (\d+)/(\d+) \('([^']*)'\)",
                              text)
             if m:
@@ -138,7 +148,9 @@ def event_trace(lines, side, entry, decision=None):
                           (int(m[2]), int(m[3])) == (offer["index"], offer["count"]),
                           "event_receipt_mismatch", "FAIL")
                 picks.append(m[4])
-    points = {"node entry"} if entry["type"] == 13 else {"node entry", "the event screen"}
+    if entry["type"] == 12 and side == "host" and checkpoints and checkpoints[-1][2] == "0":
+        lab.check(shop_exit, "missing_shop_exit_receipt", "FAIL")
+    points = {"node entry"} if entry["type"] in (12, 13) else {"node entry", "the event screen"}
     lab.check(len(nodes) <= 1 and len(screens) <= len(points) and len(picks) <= 1, "duplicate_event_receipt", "FAIL")
     if not nodes or len(screens) < len(points) or (decision and not picks):
         return None
@@ -171,7 +183,8 @@ def dispatch(driver, probe, side, command, selection):
             driver.events.append(row)
     record = driver.events[-1]
     reason = {"map select": "node_entry_observed", "event select": "event_choice_observed",
-              "event finish": "event_closed", "treasure open": "treasure_returned"}[command]
+              "event finish": "event_closed", "treasure open": "treasure_returned",
+              "shop exit": "shop_returned"}[command]
     lab.check(record["reason"] == reason and record["confirmation_dispatched"] is False,
               "unconfirmed_node_action", "FAIL")
     return record["id"]
@@ -183,7 +196,7 @@ def event_states(probe):
         s = probe.read(side)["state"]
         lab.check(s.get("run") == probe.connected_run, "event_session_changed", "FAIL")
         state = {k: s.get(k) for k in ("role", "connected", "stage", "switching", "scene", "scene_controllable",
-                                       "pair", "event", "treasure", "tick_ms", "scenes")}
+                                       "pair", "event", "treasure", "shop_exit", "tick_ms", "scenes")}
         state["map"] = {"last_entry_request": s["map"].get("last_entry_request")}
         states[side] = state
     return states
@@ -201,7 +214,7 @@ def logs(probe):
 def event(driver, probe, readings, key, target):
     node = target["node"]
     entry = dict(index=node, type=target["type"], fingerprint=key[4], count=key[0])
-    treasure = entry["type"] == 13
+    shop = entry["type"] in (12, 13)
     packet = dict(entry_maps=readings, origin=key, entry=entry, offers=[],
                   choice=dict(driver.choice, round=key[3]),
                   selected={s: [dict(tag=c["tag"]) for c in driver.selected[s]] for s in duo.SIDES})
@@ -215,7 +228,7 @@ def event(driver, probe, readings, key, target):
                                 dict(fingerprint=key[4], at=key[1], node=node, type=entry["type"]))
     until = time.monotonic()+15
     decision = None
-    for phase in (("offers",) if treasure else ("offers", "results")):
+    for phase in (("offers",) if shop else ("offers", "results")):
         previous = None
         while time.monotonic() < until:
             states = event_states(probe)
@@ -229,10 +242,13 @@ def event(driver, probe, readings, key, target):
             previous = current
             time.sleep(.1)
         else:
-            if treasure:
-                raise lab.Stop("no_shared_chest_button", "INCONCLUSIVE")
+            if shop:
+                raise lab.Stop("no_shared_shop_exit" if entry["type"] == 12 else "no_shared_chest_button",
+                               "INCONCLUSIVE")
             raise lab.Stop("no_shared_event_result" if decision else "no_shared_event_choice", "INCONCLUSIVE")
-        if treasure:
+        if entry["type"] == 12:
+            packet["finish_ids"] = {"host": dispatch(driver, probe, "host", "shop exit", current["host"])}
+        elif shop:
             packet["finish_ids"] = {s: dispatch(driver, probe, s, "treasure open", current[s]) for s in duo.SIDES}
         elif decision is None:
             decision = current
@@ -256,7 +272,7 @@ def event(driver, probe, readings, key, target):
     packet["ends"] = {s: p.stat().st_size for s, p in files.items()}
     driver.joint_key = key
     driver.map_summary = dict(count=key[0], at=key[1], act=key[2], samples=2, direct_exits=edges)
-    driver.mark("joint_treasure_return" if treasure else "joint_event_return")
+    driver.mark({9: "joint_event_return", 12: "joint_shop_return", 13: "joint_treasure_return"}[entry["type"]])
 
 
 def continue_route(driver, probe, first):
@@ -297,10 +313,11 @@ def event_target(views):
     if paired.direct_target(views):
         return None
     edges = battle_return.joint_edges(views)
-    events = sorted((kind, node) for (kind, node), (h, g) in edges.items() if kind in (9, 13) and h == "available"
-                    and g not in ("closed_node", "not_adjacent", "wrong_map", "bad_incoming"))
+    events = [(kind, node) for (kind, node), (h, g) in edges.items() if kind in (9, 12, 13) and h == "available"
+              and g not in ("closed_node", "not_adjacent", "wrong_map", "bad_incoming")]
     if events:
-        kind, node = events[0]
+        # Retain historical event/treasure choices. Shop exit only extends a blocked frontier.
+        kind, node = min(events, key=lambda item: (item[0] == 12, item))
         return dict(at=views["host"]["map"]["at"], node=node, type=kind)
 
 
@@ -314,10 +331,10 @@ def verify_event(packet, commands, paths, ends):
         after[s]["tick_ms"] > before[s]["tick_ms"] for s in duo.SIDES), "unconfirmed_event")
     fields = dict(fingerprint=entry["fingerprint"], node=entry["index"], type=entry["type"], at=selected["at"])
     expected_rows = [("host", packet["map_id"], "map select", "node_entry_observed", fields)]
-    if entry["type"] == 13:
-        battle_return.require("results" not in packet and "event_id" not in packet, "unexpected_treasure_choice")
+    if entry["type"] in (12, 13):
+        battle_return.require("results" not in packet and "event_id" not in packet, "unexpected_shop_choice")
         closes, pick = pick, None
-        action, reason = "treasure open", "treasure_returned"
+        action, reason = ("shop exit", "shop_returned") if entry["type"] == 12 else ("treasure open", "treasure_returned")
     else:
         owner, params = pick
         first, second = packet["results"]
@@ -327,7 +344,9 @@ def verify_event(packet, commands, paths, ends):
             closes[s]["sequence"] == after[s]["event"]["sequence"] for s in duo.SIDES), "unconfirmed_event_end")
         expected_rows.append((owner, packet["event_id"], "event select", "event_choice_observed", params))
         action, reason = "event finish", "event_closed"
-    expected_rows.extend((s, packet["finish_ids"][s], action, reason, closes[s]) for s in duo.SIDES)
+    owners = ("host",) if entry["type"] == 12 else duo.SIDES
+    battle_return.require(set(packet["finish_ids"]) == set(owners), "wrong_finish_owners")
+    expected_rows.extend((s, packet["finish_ids"][s], action, reason, closes[s]) for s in owners)
     battle_return.measured(len(commands) == len(expected_rows), "missing_event_commands")
     for actual, expected in zip(commands, expected_rows, strict=True):
         fields = [actual.get(k) for k in ("side", "id", "command", "reason", "parameters")]
@@ -351,7 +370,7 @@ def verify_route(probe):
     """Recompute a closed prefix. This alone cannot attest settlement or a whole adventure."""
     row = probe.report
     row["two_raw_logs"] = "NOT_RUN"
-    out = row["verified_route"] = dict(replay={}, battles=0, events=0, treasures=0, verified_actions=0,
+    out = row["verified_route"] = dict(replay={}, battles=0, events=0, treasures=0, shops=0, verified_actions=0,
                                        compared_turns=0, coverage={s: {} for s in duo.SIDES})
     battle_return.measured(row["scenario"] == "run" and row.get("journey") and
                            row["mode"] in ("fixture", "real_pair"), "missing_route_evidence")
@@ -413,11 +432,11 @@ def verify_route(probe):
             left, policy_start, check_start = right, count, checked
         else:
             packet = part
-            treasure = packet["entry"]["type"] == 13
-            right = left + (3 if treasure else 4)
+            kind = packet["entry"]["type"]
+            right = left + {9: 4, 12: 2, 13: 3}[kind]
             verify_event(packet, commands[left:right], paths, end_offsets)
             left = right
-            out["treasures" if treasure else "events"] += 1
+            out[{9: "events", 12: "shops", 13: "treasures"}[kind]] += 1
         if last:
             require(pair_summary.same(packet["origin"], last), "broken_route")
         last, _ = paired.map_checkpoint(packet["readings"][-1], packet["selected"], packet["choice"])
