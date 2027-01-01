@@ -253,6 +253,53 @@ class ResumeTests(unittest.TestCase):
             with self.assertRaises(lab.Stop):
                 local_resume.exit_choice([pair(1), dict(pair(2), guest=current)], 26)
 
+    def test_missing_prompt_field_is_not_a_direct_return(self):
+        choice = dict(type=4, fingerprint="a"*16, at=2, node=19)
+        reply = dict(mode="control", id=1, command="map select", result="success", ok=True, dispatched=True)
+        with patch.object(lab.subprocess, "CREATE_NO_WINDOW", 0, create=True), patch.object(lab.subprocess, "run") as run:
+            run.return_value.stdout, run.return_value.returncode = json.dumps(reply), 0
+            with self.assertRaisesRegex(lab.Stop, "invalid_control_response"):
+                lab.control(Path(), 1, "key", 1, "map select", selection=choice)
+
+    def test_home_without_prompt_needs_sole_exit_and_both_entry_receipts(self):
+        open_home = dict(type=4, index=19, stable=True, host="available", guest="available")
+        closed = dict(type=3, index=0, stable=True, host="closed_node", guest="closed_node")
+        opened = dict(closed, host="available", guest="available")
+        record = dict(side="host", operation="map select", result="success", reason="node_entry_observed",
+                      dispatched=True, confirmation_dispatched=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            files = {s: Path(tmp)/s for s in ("host", "guest")}
+
+            def check(edge=closed, **changes):
+                local_resume.verify_return(dict(record, **changes), [open_home, edge], 19, 65, files)
+
+            check(opened, confirmation_dispatched=True)
+            with self.assertRaises(lab.Stop):
+                check(opened)
+            for side, path in files.items():
+                path.write_text("000001 0000 RESUME checkpoint confirmed gen=65 id=1111222233334444 target=1\n"
+                                "000002 0000 RESUME entry verified gen=65 type=4 node=19 rng=1234567890abcdef attempt=0\n"
+                                f"000003 0000 NODEHASH node aaaaaaaaaaaaaaaa at node entry AGREES with peer "
+                                f"{int(side == 'host')} (rng+history+cats+inventory)\n")
+            check()
+            for edge in (opened, dict(closed, stable=False), dict(closed, guest="available")):
+                with self.assertRaises(lab.Stop):
+                    check(edge)
+            for change in (dict(dispatched=False), dict(reason="pending"), dict(confirmation_dispatched=None)):
+                with self.assertRaises(lab.Stop):
+                    check(**change)
+            guest = files["guest"]
+            ok = guest.read_text()
+            for bad in (ok.split("NODEHASH")[0], ok.replace("65", "66"), ok.replace("19", "18"),
+                        ok.replace("1111", "ffff"), ok.replace("aaaa", "bbbb"), ok+ok):
+                guest.write_text(bad)
+                with self.assertRaises(lab.Stop):
+                    check()
+            files["host"].write_text(ok.replace("peer 0", "peer 1").replace("65", "66"))
+            guest.write_text(ok.replace("65", "66"))
+            with self.assertRaises(lab.Stop):
+                check()
+
     def test_only_verified_retirements_leave_roster(self):
         rows = [dict(id=i, survived=True, retired=True) for i in (3, 4)]
         result = dict(residents=[3, 4], returnees=rows)
