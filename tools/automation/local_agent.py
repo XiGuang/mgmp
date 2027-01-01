@@ -19,11 +19,15 @@ def hover_only(prior, current):
     battle = state['battle']
     poll = battle['input']
     old = poll.get('preview')
-    new = current[owner]['battle']['input'].get('preview')
-    if not old or not new or not battle_sync.vector(new.get('target')) or old['target'] == new['target']:
+    latest = current[owner]['battle']['input']
+    if not old or not battle_sync.preview_matches(latest, old['skill']):
+        return False
+    # A cursor crossing the actor can rotate the preview with the tile.
+    new = latest['preview']
+    if old['target'] == new['target'] or any(abs(x) > 1 for x in new['direction']):
         return False
     adjusted = dict(prior)
-    updated = dict(poll, preview=dict(old, target=new['target']))
+    updated = dict(poll, preview=new)
     adjusted[owner] = dict(state, battle=dict(battle, input=updated))
     return battle_sync.stable(adjusted, current)['status'] == 'PASS'
 
