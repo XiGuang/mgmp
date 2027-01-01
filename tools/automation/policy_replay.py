@@ -43,7 +43,8 @@ def decision(row, command, start, states):
             'decision_skill_mismatch')
     if skill['kind'] == 'spell' and row.get('ranking', {}).get('basis') == 'poll':
         require(row.get('spell_name') in battle_player.CONTACT_SPELLS, 'unexpected_contact_spell')
-    require(row['reason'] in {'move': ('approach_ai',), 'attack': ('adjacent_ai', 'available_attack'),
+    require(row['reason'] in {'move': ('approach_ai', 'hunter_position'),
+                              'attack': ('adjacent_ai', 'available_attack', 'hunter_shot'),
                               'spell': ('scenario_spell',)}.get(skill['kind'], ()), 'decision_reason_mismatch')
     data = sync.local_targets(states[row['owner']]['battle']['input'], skill)
     options = sync.target_options(states, skill)
@@ -54,6 +55,11 @@ def decision(row, command, start, states):
                  and type(r['hp']) is int and r['hp'] > 0 for r in row['opponents'])
              and len({r['slot'] for r in row['opponents']}) == len(row['opponents'])
              and all(sync.vector(tile) for tile in row['allies']), 'invalid_target_basis')
+    if row['reason'] in ('hunter_shot', 'hunter_position') or 'attack_name' in row:
+        gap = battle_player.hunter_range_gap(data['origin'], row['opponents'])
+        require(row.get('attack_name') == battle_player.HUNTER_ATTACK
+                and row.get('ranking', {}).get('basis') == 'poll'
+                and row['reason'] == ('hunter_position' if gap else 'hunter_shot'), 'hunter_range_mismatch')
     goal = battle_player.target(row, data, options, row['seed'] + row['step'])
     require(same(row['candidates'], len(options)) and same(row['origin'], data['origin'])
             and same(row['goal'], goal) and same(sync.target_request(states, skill, goal), command['parameters']),

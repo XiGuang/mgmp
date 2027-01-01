@@ -182,11 +182,11 @@ class LocalEncounter(unittest.TestCase):
             reply = route(side, packet)
             if packet['command'] == 'battle actors':
                 prior = reply['state']
-                self.assertEqual(list(endpoint.spell_names(prior)), [1])
+                self.assertEqual(endpoint.skill_names(prior), ('test', {1: 'test'}))
                 stale = json.loads(json.dumps(prior))
                 stale['battle']['input']['request'] += 1
-                with self.assertRaisesRegex(lab.Stop, 'spell_input_changed'):
-                    endpoint.spell_names(stale)
+                with self.assertRaisesRegex(lab.Stop, 'skill_input_changed'):
+                    endpoint.skill_names(stale)
             return reply
 
         with patch.object(paired.Driver, 'enter_battle', enter), patch.object(
