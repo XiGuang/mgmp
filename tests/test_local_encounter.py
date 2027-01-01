@@ -7,12 +7,13 @@ import shutil
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import test_ctl_live as live
 import test_pair_station as station
 from automation import duo, lab, local_adventure, local_menu, paired, policy_replay
-from automation import local_journey
+from automation import local_agent, local_journey
 
 if __name__ == '__main__':
     live.CLI, live.SERVER = (Path(sys.argv.pop(1)).resolve() for _ in range(2))
@@ -42,6 +43,34 @@ class LocalEncounter(unittest.TestCase):
     def test_local_batch_without_station_version(self):
         self.exercise('encounter')
 
+    def test_agent_uses_only_bound_inputs(self):
+        console = local_agent.Console()
+        console.auto = 5
+        console.lines.put('takeover')
+        queue = console.lines.get
+        state = dict.fromkeys(('battle_id', 'turn', 'owner', 'actor', 'rng_hash', 'state_hash',
+                               'queue_depth', 'actions'))
+        driver = SimpleNamespace(last_agreed=dict(readings=[dict(host=state)]), policy=[])
+        for kind in ('move', 'attack', 'spell'):
+            skill = dict(kind=kind, index=0)
+            point = dict(owner='host', skills=[skill], action_point='one')
+            target = dict(mode=1, x=-1, y=0)
+            preview = dict(confirm_point='two', targets=[target], confirm_skill=skill)
+            lines = iter(['{"at":"old","use":0}', '{"at":"one","use":true}', '{"at":"one","use":1,"use":0}',
+                          '{"at":"one","use":"end"}', '{"at":"one","inspect":true}', '{"at":"one","use":0}',
+                          '{"at":"one","target":0}', '{"at":"two","auto":1}', '{"at":"two","target":-1}',
+                          '{"at":"two","target":0}'])
+            with patch.object(console.lines, 'get', side_effect=lambda **kw: next(lines) if 'timeout' in kw
+                              else queue(**kw)), patch.object(paired, 'emit') as emit:
+                plan = console.choose(driver, point, [], 'attack', {})
+                self.assertEqual(console.auto, 0)
+                self.assertEqual(plan, dict(reason='agent', skill=skill))
+                self.assertEqual(console.target(driver, preview, [3, 4]), target)
+                self.assertEqual(sum(c.args[0].get('event') == 'rejected' for c in emit.call_args_list), 7)
+        console.lines.put('quit')
+        with patch.object(paired, 'emit'), self.assertRaisesRegex(lab.Stop, 'agent_stopped'):
+            console.choose(driver, point, [], 'attack', {})
+
     def test_late_ai_receipt(self):
         peer, _ = self.server('solo')
 
@@ -68,7 +97,19 @@ class LocalEncounter(unittest.TestCase):
         self.exercise('map')
 
     def test_local_event_after_upgrades(self):
-        self.exercise('run')
+        console = local_agent.Console()
+        responses = []
+
+        def answer(msg):
+            if 'receipt' in msg:
+                responses.append(msg['agent'])
+            elif 'skills' in msg:
+                item = dict(use='end') if msg['step'] == 0 else dict(auto=1)
+                console.lines.put(json.dumps(dict(at=msg['at'], **item)))
+
+        with patch.object(paired, 'emit', answer):
+            self.exercise('run', console)
+        self.assertEqual(responses, [True, False])
 
     def event_transition(self, probe, peers, logs, dispatch):
         def append(side, msg, tag='RESUME'):
@@ -150,7 +191,7 @@ class LocalEncounter(unittest.TestCase):
 
         return send
 
-    def exercise(self, goal):
+    def exercise(self, goal, console=None):
         self.h, port = self.server('control-pair-local')
         key = self.env['MGMP_FIXTURE_KEY']
         self.env['MGMP_FIXTURE_KEY'] = secrets.token_hex(16)
@@ -158,6 +199,7 @@ class LocalEncounter(unittest.TestCase):
         self.assertEqual(port, peer_port)
         probe = object.__new__(local_menu.LocalBox)
         probe.goal = goal
+        probe.agent = console
         probe.keys = dict(host=key, guest=self.env['MGMP_FIXTURE_KEY'])
         probe.sequences = {}
         probe.report = dict(mode='fixture', started=lab.utc(), commit='c'*40, checks=[], box_counts={},
@@ -285,6 +327,12 @@ class LocalEncounter(unittest.TestCase):
         row['status'] = result['status']
         if goal == 'run':
             local_journey.verify_route(probe)
+            self.assertEqual(row['verified_route']['agent_actions'], 1)
+            self.assertEqual(policy_replay.audit(row)['reason'], 'attended_run')
+            probe.report = tampered = copy.deepcopy(row)
+            del next(c for c in tampered['commands'] if c.get('agent'))['agent']
+            with self.assertRaisesRegex(lab.Stop, 'decision_source_mismatch'):
+                local_journey.verify_route(probe)
             self.assertEqual(row['status'], 'INCONCLUSIVE')
             self.assertEqual(row['verified_route']['treasures'], 1)
             self.assertEqual((row['two_raw_logs'], row['verified_route']['battles'],

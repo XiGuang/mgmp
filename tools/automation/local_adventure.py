@@ -198,6 +198,9 @@ def run(probe):
 
     with ExitStack() as stack:
         driver = paired.Driver(LocalEndpoint(probe, stack), report["choice"])
+        if probe.goal == "run" and getattr(probe, "agent", None):
+            driver.agent = probe.agent
+            report["attended"] = True
         driver.marks = report["checks"]
         if combat:
             driver.save = checkpoint

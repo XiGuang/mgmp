@@ -200,13 +200,19 @@ def run(driver, limit, seed=57, spells=False, interrupted=lambda: False, *, leve
         check(point['battle_id'] == battle, 'battle_changed', 'INCONCLUSIVE')
         side = point['owner']
         local = levelups and driver.kit is None
+        agent = getattr(driver, 'agent', None) if local else None
         board = actors(driver, point, local=local)
         cast = spells and side not in used
         attack_name = names = None
         kinds = {s['kind'] for s in point.get('skills', [])}
-        if local and (kinds & {'attack', 'move'} or cast and 'spell' in kinds):
+        if local and (kinds & {'attack', 'move'} or (cast or agent) and 'spell' in kinds):
             attack_name, names = driver.endpoint.skill_names(driver.last_agreed['readings'][-1][side])
-        plan = choose(point, board, spell=cast, names=names, attack_name=attack_name)
+        plan = agent.choose(driver, point, board, attack_name, names) if agent else None
+        if plan is None:
+            plan = choose(point, board, spell=cast, names=names, attack_name=attack_name)
+        else:
+            actor = board[point['actor']]
+            plan['ranking'] = ranking(point, actor['tile'], actor['current']['tile'])
         skill = plan['skill']
         check(skill or point.get('end_point'), 'no_ready_input', 'INCONCLUSIVE')
         if interrupted():
@@ -229,7 +235,8 @@ def run(driver, limit, seed=57, spells=False, interrupted=lambda: False, *, leve
                 if plan['ranking']['basis'] == 'poll':
                     check(data and data['origin'] == plan['ranking']['tile'],
                           'actor_moved_before_target', 'INCONCLUSIVE')
-                goal = target(plan, data, selected['targets'], seed+record['step'])
+                goal = (agent.target(driver, selected, data['origin']) if plan['reason'] == 'agent'
+                        else target(plan, data, selected['targets'], seed+record['step']))
                 record.update(goal=goal, origin=data['origin'], candidates=len(selected['targets']))
                 driver.save(driver)
                 check(not interrupted(), 'policy_interrupted', 'INCONCLUSIVE')
@@ -245,6 +252,10 @@ def run(driver, limit, seed=57, spells=False, interrupted=lambda: False, *, leve
                   driver.events[command].get('synchronized') is True,
                   'unconfirmed_action', 'INCONCLUSIVE')
             record.update(synchronized=True, result=result['reason'], receipt=result['last_player'])
+            if plan['reason'] == 'agent':
+                driver.events[command]['agent'] = True
+            if agent:
+                agent.receipt(record)
             driver.save(driver)
             if result.get('returned'):
                 return result

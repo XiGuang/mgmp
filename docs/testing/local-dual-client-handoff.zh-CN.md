@@ -73,6 +73,16 @@ python -B tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --home
 - **跳过**　菜单和进家测试默认自动长按跳过开场。临时绑定只写入隔离测试档，已有快捷键冲突则等待正常播放。需要完整开场时加 `--no-skip-intro`。异常中断后先确认游戏已退出，再核对各自的 `settings-before.txt`。
 - **验收**　查看本轮 `build/test-results/local-home-*/report.json` 的 `status`、`checks`、`intro`、`homes` 和 `home_samples`。要求同一非零会话、两端回环连接匹配、11 轮菜单采样、连续三轮可操作小屋、两边工作副本正确、猫咪全匹配、空箱及数据库状态通过、退出后战役与测试槽字节不变。临时改过设置时确认 `intro_settings_restored`。菜单专用构建及断线检查见[双开操作说明](../../tools/automation/README.zh-CN.md#旧客户端双开实验)。
 
+### 值守接管战斗
+
+已有隔离档案且预检通过时，运行 `python -B -u tools/automation/local_menu.py $env:MGMP_LEGACY_EXE --adventure run --agent`。仅限本机终端，继续使用原有双端控制器、同步检查和退出清理。未加 `--agent` 时仍按原策略执行。
+
+- 输入每行一个 JSON 对象，以下 `A` 和 `B` 分别换成本次提示的 `at`。每次确认后重新读取提示。列表下标从 0 开始。
+- 行动提示给出双方已核对的回合、操作者、哈希、队列及可选技能。`current` 各列为槽位、归属、控制器、x、y、当前 HP。`{"at":"A","inspect":true}` 显示此检查点全部分页角色，含不可读和死亡槽位。边界位置可能已过时，当前站位看 `current`。控制器类型不证明敌我关系。
+- `{"at":"A","use":0}` 选择 `skills[0]`，按列表中的 move、attack 或 spell 操作。原版预览会消耗选择机会。收到目标提示后用 `{"at":"B","target":0}` 确认 `targets[0]`。三列为模式、x、y，模式 0 是格子，方向模式按 `origin` 加偏移。预览中不能换技能或切自动。仅当 `end` 为真可用 `{"at":"A","use":"end"}` 结束回合。
+- `{"at":"A","auto":8}` 交给现有策略执行 1–128 次决策，可跨战斗，仍受每战上限约束。自动期间单行输入 `takeover` 在下一行动点接管。单行 `quit`、输入关闭、等待单次输入满 120 秒或双端状态异常会停止派发并清理。不要预送下一步命令。
+- 只把两端确认后的 `receipt` 计为同步行动。混合流程按路线复核，不能作为全自动成功证据。仅在本地控制器未直接提供这套值守流程期间保留此入口。
+
 ## 三、合并验收与回传
 
 以下命令在已引入目标分支质量工具的集成分支运行。确认 `MEWGENICS_EXE` 指向登记版。质量构建与旧版双开使用不同目录，互不替代。
