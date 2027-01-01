@@ -464,7 +464,10 @@ if(MGMP_TEST_PYTHON)
         add_test(NAME test_local_encounter COMMAND "${MGMP_TEST_PYTHON}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/test_local_encounter.py" "$<TARGET_FILE:test_local_ctl>"
             "$<TARGET_FILE:test_local_peer>")
-        set_tests_properties(test_local_encounter PROPERTIES TIMEOUT 60 LABELS tcp)
+        add_test(NAME test_local_reconnect COMMAND "${MGMP_TEST_PYTHON}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_local_encounter.py" "$<TARGET_FILE:test_local_ctl>"
+            "$<TARGET_FILE:test_local_peer>" LocalEncounter.rejoined_trace)
+        set_tests_properties(test_local_encounter test_local_reconnect PROPERTIES TIMEOUT 60 LABELS tcp)
     endif()
     set_tests_properties(test_ctl_live PROPERTIES TIMEOUT 60 LABELS tcp)
     add_test(NAME test_ctl_skill COMMAND "${MGMP_TEST_PYTHON}" -B

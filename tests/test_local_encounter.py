@@ -43,6 +43,21 @@ class LocalEncounter(unittest.TestCase):
     def test_local_batch_without_station_version(self):
         self.exercise('encounter')
 
+    def rejoined_trace(self):  # Separate TCP session registered as test_local_reconnect.
+        # Only the log preamble differs. Exercise the same two controllers,
+        # upgrades, return, suspension, and truncated-log rejection.
+        original = self.history
+
+        def rejoined(host):
+            return original(host).replace(
+                b'checkpoint confirmed gen=1 id=1111222233334444 target=1',
+                b'both maps ready gen=1 attempt=0 auto_entry=1').replace(
+                b'000006 0000 LOCKSTEP turn 0 hash',
+                b'000005 0000 RESUME opening verified gen=1 hash=123456789abcdef0\n000006 0000 LOCKSTEP turn 0 hash')
+
+        self.history = rejoined
+        self.exercise('encounter')
+
     def test_agent_uses_only_bound_inputs(self):
         console = local_agent.Console()
         console.auto = 5

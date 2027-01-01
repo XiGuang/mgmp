@@ -47,6 +47,9 @@ class BattleWindow {
     uint32_t node_=0,type_=0,sent_=0,received_=0,matched_=0,applies_=0;
     bool armed_=false,host_=false,entered_=false,returned_=false,split_=false,barrier_=false;
     bool pending_=false,end_=false;
+#ifdef MGMP_LOCAL_HOME_PROBE
+    bool await_opening_=false;
+#endif
     int32_t x_=0,y_=0;
     std::string battle_id_;
     const char* issue_=nullptr;
@@ -85,6 +88,9 @@ class BattleWindow {
             !r.take(" node=") || !r.number(node_) || node_>=512 || type_<5 || type_>8 ||
             !r.take(" rng=") || !r.word(rng) || !r.take(" attempt=") ||
             !r.number(attempt) || !r.s.empty()) return reject("invalid_entry");
+#ifdef MGMP_LOCAL_HOME_PROBE
+        if (await_opening_ && attempt) return reject("unexpected_retry");
+#endif
         entered_=true;
         add({3,type_,node_,rng,attempt});
     }
@@ -171,6 +177,28 @@ public:
         }
         if (!armed_) return;
         if (tag=="RESUME" && r.take("checkpoint confirmed gen=")) return checkpoint(r);
+#ifdef MGMP_LOCAL_HOME_PROBE
+        // An interrupted node reuses the committed entry instead of writing
+        // another target=1. Bind its independently verified opening before turn 0.
+        if (tag=="RESUME" && r.take("both maps ready gen=")) {
+            uint64_t gen=0;
+            if (!r.number(gen) || r.s!=" attempt=0 auto_entry=1") return;
+            if (!gen || high_) return reject("invalid_restart");
+            high_=gen_=gen;
+            await_opening_=true;
+            return;
+        }
+        if (gen_ && !issue_ && tag=="RESUME" && r.take("opening verified gen=")) {
+            uint64_t gen=0,opening=0;
+            if (!await_opening_ || !entered_ || battle_ || !r.number(gen) || gen!=gen_ ||
+                !r.take(" hash=") || !r.word(opening) || !r.s.empty()) return reject("invalid_opening");
+            await_opening_=false;
+            add({7,gen,opening});
+            return;
+        }
+        if (await_opening_ && (tag=="APPLY" || (tag=="LOCKSTEP" && body.substr(0,5)=="turn ")))
+            return reject("missing_opening");
+#endif
         if (!gen_ || issue_) return;
         if (tag=="RESUME") {
             if (r.take("entry verified gen=")) entry(r);

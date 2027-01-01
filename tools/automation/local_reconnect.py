@@ -32,6 +32,22 @@ def verify_opening(messages, target, generation, opening, side):
     return evidence[0], nodes[0]
 
 
+def check_record(diagnostics, target, generation, point):
+    # Require the same live trace reader used by the upgrade and return gates
+    # to recognize the opening before spending the first player request.
+    for side, host in (("host", True), ("guest", False)):
+        trace = diagnostics[side].get("trace", {})
+        combat = trace.get("combat")
+        lab.check(trace.get("source") == "open" and isinstance(combat, dict)
+                  and combat.get("entered") is True and combat.get("control_checked") is True
+                  and combat.get("barrier_open") is True and combat.get("issue") is None
+                  and combat.get("turns") == combat.get("agreed") == point["turn"] + 1,
+                  "missing_combat_record", "INCONCLUSIVE")
+        lab.check(combat["host"] is host and combat["battle_id"] == point["battle_id"]
+                  and combat["generation"] == generation and combat["node"] == target["node"]
+                  and combat["type"] == target["type"], "wrong_restored_combat", "FAIL")
+
+
 class Recovery:
     def __init__(self, probe):
         self.probe = probe
@@ -94,6 +110,7 @@ class Recovery:
             paired.verify_entry(row["state"], driver.entry)
         check = driver.sync_check()
         lab.check(check["status"] == "PASS", check["reason"], check["status"])
+        check_record(driver.diagnostics(), t, p.generation, check)
         driver.mark("joint_map_verified")
         driver.mark("joint_battle_input")
         return battle_player.play_node(driver)
@@ -108,9 +125,10 @@ class Recovery:
         expected = key, encounter_report.action_inputs(row["battle_policy"]), turns
         trace = encounter_report.compare_logs(logs, expected)
         row.update(two_raw_logs=trace["status"], trace_issues=trace["issues"])
+        if trace["joint_suspend"] and trace["status"] != "FAIL":
+            p.journal_pair(p.generation+2)
+            row["next_checkpoint"] = p.generation+2
         lab.check(trace["status"] == "PASS", "reconnected_logs", trace["status"])
         lab.check(trace["joint_suspend"] and trace["completed_battles"] == 1 and turns
                   and trace["compared_turns"] == row["compared_turns"], "incomplete_restart", "INCONCLUSIVE")
-        p.journal_pair(p.generation+2)
-        row["next_checkpoint"] = p.generation+2
         p.mark("reconnected_battle_verified")

@@ -68,6 +68,21 @@ class ResumeTests(unittest.TestCase):
         with self.assertRaises(lab.Stop):
             paired.map_checkpoint(rows, team, choice)
 
+    def test_missing_or_foreign_restart_trace_stops_before_play(self):
+        from automation.local_reconnect import check_record
+        point = dict(turn=0, battle_id="b"*16)
+        target = dict(node=1, type=5)
+        rows = {s: dict(trace=dict(source="open", combat=dict(
+            **target, entered=True, generation=30, battle_id=point["battle_id"], host=s=="host",
+            control_checked=True, barrier_open=True, issue=None, turns=1, agreed=1))) for s in ("host", "guest")}
+        check_record(rows, target, 30, point)
+        good = rows["guest"]["trace"]["combat"]
+        for bad in (None, dict(good, agreed=0), dict(good, issue="missing_opening"),
+                    dict(good, host=True), dict(good, generation=31), dict(good, battle_id="a"*16)):
+            rows["guest"]["trace"]["combat"] = bad
+            with self.assertRaises(lab.Stop):
+                check_record(rows, target, 30, point)
+
     def test_area_receipts(self):
         lines = [("RESUME", "entry verified gen=27 type=3 node=20 rng=1234567890abcdef attempt=0"),
                  ("RESUME", "joint suspend ticket=1 gen=29")]
