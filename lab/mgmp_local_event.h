@@ -8,6 +8,6 @@ struct EventClick {
     const void *screen=nullptr,*option=nullptr;
     bool press=false;
 };
-const char* event_button(const Arguments&,const void* button,EventClick&);
+const char* event_button(Op,const Arguments&,const void* button,EventClick&);
 bool select_event(const EventClick&,void* button,uint64_t sequence,void (*native)(void*,bool));
 } // namespace mgmp::control

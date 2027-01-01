@@ -14,7 +14,7 @@ enum class Op : uint32_t {
     SteamHost,SteamJoin,SteamApprove,PrepFocus,ClassSelect,ClassConfirm,Launch,EndTurn,SoloEndTurn,MapSelect,
     SelectSkill,SoloSelectSkill,ConfirmTarget,SoloConfirmTarget,LevelSelect,
 #ifdef MGMP_LOCAL_HOME_PROBE
-    Suspend,EventSelect
+    Suspend,EventSelect,EventFinish
 #endif
 };
 struct Arguments {
@@ -35,11 +35,14 @@ inline bool route_op(Op op) { return op==Op::Propose || op==Op::Accept; }
 inline bool steam_op(Op op) { return op==Op::SteamHost || op==Op::SteamJoin || op==Op::SteamApprove; }
 inline bool prep_op(Op op) {return op==Op::PrepFocus || op==Op::ClassSelect || op==Op::ClassConfirm || op==Op::Launch;}
 inline bool has_cat(Op op) {return box_op(op) || op==Op::PrepFocus || op==Op::ClassSelect;}
+#ifdef MGMP_LOCAL_HOME_PROBE
+inline bool event_op(Op op) {return op==Op::EventSelect || op==Op::EventFinish;}
+#endif
 inline bool allowed(Op op,const Arguments& a) {
 #ifdef MGMP_LOCAL_HOME_PROBE
     if (op==Op::Suspend) return a.run && !a.cat && !a.round && !a.act && !a.level;
     // Bind to the ordered offer, entry sequence, node and exact option count.
-    if (op==Op::EventSelect)
+    if (event_op(op))
         return a.run && a.round && a.round<UINT32_MAX && a.act<512 && a.cat<a.level && a.level<=64;
 #endif
     // EndTurn: cat = actor slot (zero based), run = battle id, round = turn,

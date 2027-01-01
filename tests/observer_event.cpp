@@ -10,7 +10,8 @@
 namespace fixture {
 using namespace mgmp;
 void adventure_layers(const char*,const std::string&);
-void event_tag(void*,bool);
+void event_tag(void*,bool,bool=false);
+bool battle_scene(const std::string&);
 extern void (*prep_click_in_fixture)(void*,bool);
 
 namespace {
@@ -18,7 +19,7 @@ template<class T> void put(void* p,unsigned offset,T value) {
     std::memcpy(static_cast<uint8_t*>(p)+offset,&value,sizeof value);
 }
 struct Event {
-    bool visible=false,clicked=false,ignored=false;
+    bool visible=false,clicked=false,ignored=false,ending=false;
     struct Bucket {uint32_t capacity,count;void** data;} buckets[kCompId_Button+1]{};
     struct Handler {uintptr_t* vt;void* screen;void* option;uint8_t action[32];} handlers[2]{};
     uintptr_t vt[3]{};
@@ -41,7 +42,8 @@ struct Event {
         std::memcpy(name,"fixture",7);
         put(name,16,size_t(7));
         put(name,24,size_t(15));
-        if (mode=="guest" || mode=="unknown") {
+        ending=mode=="end" || mode=="double-end" || mode=="bad-end";
+        if (mode=="guest" || mode=="unknown" || ending) {
             put(cat,kCatData_Uid,mode=="unknown"?uint64_t(0):expedition::trip().party().keys[2]);
             put(screen,kEvt_CatChoice,cat);
         }
@@ -76,6 +78,11 @@ struct Event {
             event_tag(&handlers[1],false);
         }
         if (mode=="wrong-scene") put(screen,kComp_Scene,options[0]);
+        if (ending) {
+            put(screen,256,mode=="bad-end"?options[0]+1:options[0]);
+            if (mode!="double-end") buckets[kCompId_Button].count=1;
+            for (auto& handler:handlers) event_tag(&handler,false,true);
+        }
         if (mode=="disabled") put(buttons[0],kBtn_State,kBtnState_Disabled);
     }
 };
@@ -89,6 +96,10 @@ void event_scene(const std::string& mode) {
     prep_click_in_fixture=[](void* button,bool press) {
         if (!press || current.clicked || !current.visible) std::abort();
         current.clicked=true;
+        if (current.ending) {
+            if (button!=current.controls[0] || !battle_scene("after-event")) std::abort();
+            return;
+        }
         for (unsigned i=0;i<2;++i) if (current.buttons[i]==button) {
             // The outer button creates a temporary inner lambda for the
             // native commit. Its address is not the original callback.

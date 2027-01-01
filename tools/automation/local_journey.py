@@ -41,7 +41,7 @@ def stable_map(driver, entry=None):
     raise lab.Stop("route_map_unconfirmed", "INCONCLUSIVE")
 
 
-def event_point(states, entry):
+def event_point(states, entry, decision=None):
     offers = []
     for side in duo.SIDES:
         state = states[side]
@@ -56,7 +56,7 @@ def event_point(states, entry):
         lab.check(all(obs.get(k) == entry[k] for k in ("index", "type", "count", "fingerprint")),
                   "event_entry_mismatch", "FAIL")
         offer = state.get("event") or {}
-        if offer.get("observed") is not True:
+        if offer.get("observed") is not True or offer.get("ending") is not (decision is not None):
             return None
         lab.check(offer["owner"] in duo.SIDES and battle_sync.digest(offer["offer"]) and
                   offer["node"] == entry["index"] and offer["sequence"] == obs["entry_sequence"] and
@@ -68,6 +68,14 @@ def event_point(states, entry):
     a, b = offers
     lab.check(all(a[k] == b[k] for k in ("owner", "offer", "node", "count")), "event_mismatch", "FAIL")
     owner = a["owner"]
+    if decision:
+        side, choice = decision
+        if not all(o["available"] for o in offers):
+            return None
+        lab.check(owner == side and a["count"] == choice["count"] and
+                  all(o["available"] == [choice["index"]] for o in offers), "wrong_event_result", "FAIL")
+        return {s: dict(choice, offer=states[s]["event"]["offer"], sequence=states[s]["event"]["sequence"])
+                for s in duo.SIDES}
     offer = states[owner]["event"]
     if not offer["available"]:
         return None
@@ -120,20 +128,20 @@ def event_trace(lines, side, entry, decision=None):
                           "event_receipt_mismatch", "FAIL")
                 picks.append(m[4])
     lab.check(len(nodes) <= 1 and len(screens) <= 2 and len(picks) <= 1, "duplicate_event_receipt", "FAIL")
-    if not nodes or len(screens) < 2 or (decision and (not picks or checkpoints[-1][2] != "0")):
+    if not nodes or len(screens) < 2 or (decision and not picks):
         return None
     lab.check(len({s[0] for s in screens}) == 1 and {s[1] for s in screens} == {"node entry", "the event screen"},
               "event_node_mismatch", "FAIL")
     return nodes, sorted(screens), checkpoints, picks
 
 
-def matching_logs(files, offsets, entry, decision=None):
+def matching_logs(files, offsets, entry, decision=None, *, target="1"):
     signatures = []
     for s, path in files.items():
         with path.open("rb") as stream:
             stream.seek(offsets[s])
             signatures.append(event_trace(stream.read().decode("utf-8", "replace").splitlines(), s, entry, decision))
-    if not all(signatures):
+    if not all(p and p[2][-1][2] == target for p in signatures):
         return False
     lab.check(signatures[0] == signatures[1], "event_trace_mismatch", "FAIL")
     return True
@@ -150,7 +158,8 @@ def dispatch(driver, probe, side, command, selection):
             row["parameters"] = selection
             driver.events.append(row)
     record = driver.events[-1]
-    reason = {"map select": "node_entry_observed", "event select": "event_choice_observed"}[command]
+    reason = {"map select": "node_entry_observed", "event select": "event_choice_observed",
+              "event finish": "event_closed"}[command]
     lab.check(record["reason"] == reason and record["confirmation_dispatched"] is False,
               "unconfirmed_node_action", "FAIL")
     return record["id"]
@@ -191,22 +200,31 @@ def event(driver, probe, readings, key, node):
     packet["map_id"] = dispatch(driver, probe, "host", "map select",
                                 dict(fingerprint=key[4], at=key[1], node=node, type=entry["type"]))
     until = time.monotonic()+15
-    previous = None
-    while time.monotonic() < until:
-        states = event_states(probe)
-        packet["offers"] = (packet["offers"]+[states])[-2:]
-        decision = event_point(states, entry)
-        if decision and not matching_logs(files, offsets, entry):
-            decision = None
-        if decision and previous == decision and all(
-                states[s]["tick_ms"] > packet["offers"][-2][s]["tick_ms"] for s in duo.SIDES):
-            side, choice = decision
-            packet["event_id"] = dispatch(driver, probe, side, "event select", choice)
-            break
-        previous = decision
-        time.sleep(.1)
-    else:
-        raise lab.Stop("no_shared_event_choice", "INCONCLUSIVE")
+    decision = None
+    for phase in ("offers", "results"):
+        previous = None
+        while time.monotonic() < until:
+            states = event_states(probe)
+            packet[phase] = (packet.get(phase, [])+[states])[-2:]
+            current = event_point(states, entry, decision)
+            if current and not matching_logs(files, offsets, entry, decision):
+                current = None
+            if current and previous == current and all(
+                    states[s]["tick_ms"] > packet[phase][-2][s]["tick_ms"] for s in duo.SIDES):
+                break
+            previous = current
+            time.sleep(.1)
+        else:
+            raise lab.Stop("no_shared_event_result" if decision else "no_shared_event_choice", "INCONCLUSIVE")
+        if decision is None:
+            decision = current
+            packet["event_id"] = dispatch(driver, probe, current[0], "event select", current[1])
+        else:
+            lab.check(all(current[s]["sequence"] == packet["offers"][-1][s]["event"]["sequence"]
+                          for s in duo.SIDES), "event_entry_changed", "FAIL")
+            packet["finish_ids"] = {}
+            for side in duo.SIDES:
+                packet["finish_ids"][side] = dispatch(driver, probe, side, "event finish", current[side])
     try:
         views, key, edges = stable_map(driver, entry)
     except lab.Stop as exc:
@@ -214,7 +232,7 @@ def event(driver, probe, readings, key, node):
             packet["after_choice"] = event_states(probe)
         raise
     packet["readings"] = views
-    while not matching_logs(files, offsets, entry, decision):
+    while not matching_logs(files, offsets, entry, decision, target="0"):
         lab.check(time.monotonic() < until, "missing_event_receipt", "INCONCLUSIVE")
         time.sleep(.1)
     packet["ends"] = {s: p.stat().st_size for s, p in files.items()}
@@ -276,11 +294,17 @@ def verify_event(packet, commands, paths, ends):
     battle_return.measured(pick and pick == event_point(before, entry) and all(
         after[s]["tick_ms"] > before[s]["tick_ms"] for s in duo.SIDES), "unconfirmed_event")
     owner, params = pick
-    battle_return.measured(len(commands) == 2, "missing_event_commands")
+    first, second = packet["results"]
+    closes = event_point(second, entry, pick)
+    battle_return.measured(closes and closes == event_point(first, entry, pick) and all(
+        second[s]["tick_ms"] > first[s]["tick_ms"] > after[s]["tick_ms"] and
+        closes[s]["sequence"] == after[s]["event"]["sequence"] for s in duo.SIDES), "unconfirmed_event_end")
+    battle_return.measured(len(commands) == 4, "missing_event_commands")
     fields = dict(fingerprint=entry["fingerprint"], node=entry["index"], type=entry["type"], at=selected["at"])
     for actual, expected in zip(commands, [
             ("host", packet["map_id"], "map select", "node_entry_observed", fields),
-            (owner, packet["event_id"], "event select", "event_choice_observed", params)], strict=True):
+            (owner, packet["event_id"], "event select", "event_choice_observed", params),
+            *((s, packet["finish_ids"][s], "event finish", "event_closed", closes[s]) for s in duo.SIDES)], strict=True):
         fields = [actual.get(k) for k in ("side", "id", "command", "reason", "parameters")]
         battle_return.require(battle_return.same(fields, expected) and actual.get("confirmation_dispatched") is False,
                               "event_command_changed")
@@ -294,7 +318,7 @@ def verify_event(packet, commands, paths, ends):
             stream.seek(left)
             lines = stream.read(right-left).decode("utf-8", "replace").splitlines()
         proof.append(event_trace(lines, s, entry, pick))
-    battle_return.measured(all(proof), "missing_event_receipt")
+    battle_return.measured(all(p and p[2][-1][2] == "0" for p in proof), "missing_event_receipt")
     battle_return.require(proof[0] == proof[1], "event_trace_mismatch")
 
 
@@ -362,8 +386,8 @@ def verify_route(probe):
             left, policy_start, check_start = right, count, checked
         else:
             packet = part
-            verify_event(packet, commands[left:left+2], paths, end_offsets)
-            left += 2
+            verify_event(packet, commands[left:left+4], paths, end_offsets)
+            left += 4
             out["events"] += 1
         if last:
             require(pair_summary.same(packet["origin"], last), "broken_route")
