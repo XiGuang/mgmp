@@ -43,6 +43,17 @@ class ResumeTests(unittest.TestCase):
             with self.assertRaises(lab.Stop):
                 local_resume.home_choice([pair(1), dict(pair(2), guest=current)], 26)
 
+    def test_only_verified_retirements_leave_roster(self):
+        rows = [dict(id=i, survived=True, retired=True) for i in (3, 4)]
+        result = dict(residents=[3, 4], returnees=rows)
+        self.assertEqual(local_resume.eligible_after(result), set())
+        rows[0]["retired"] = False
+        self.assertEqual(local_resume.eligible_after(result), {3})
+        for altered in (rows[:1], rows*2, [rows[0], rows[0]], [rows[0], dict(rows[1], id=8)],
+                        [rows[0], dict(rows[1], survived=False)]):
+            with self.assertRaises(lab.Stop):
+                local_resume.eligible_after(dict(result, returnees=altered))
+
     def test_synchronized_distribution(self):
         states = {s: dict(resume=dict(review=1, picked=0, choices=[dict(item="x", owner=-1) for _ in range(2)],
                                      turn=s=="guest", pending=False, keys=[1, 2, 3, 4])) for s in ("host", "guest")}
@@ -451,6 +462,12 @@ class LocalMenuTests(unittest.TestCase):
                     self.assertIsNone(probe.observe_home("host"))
             with patch.dict(data, cats=[{"live_location": "assigned"}, {"live_location": "unobserved"}]):
                 self.assertIsNone(probe.observe_home("host"))
+            with patch.dict(data, cats=[]):
+                self.assertIsNone(probe.observe_home("host"))
+                self.assertIsNone(probe.observe_home("host", expected={1}))
+                self.assertEqual(probe.observe_home("host", expected=set()), 13)
+            with patch.dict(data, clear=True):
+                self.assertIsNone(probe.observe_home("host", expected=set()))
             with patch.dict(state, run="789"), self.assertRaisesRegex(lab.Stop, "session_changed"):
                 probe.observe_home("host")
 

@@ -276,6 +276,13 @@ Json snapshot() {
                {"stored",r.stored.size()},{"worn",r.worn.size()},{"overflow",r.overflow.size()},
                {"choices",Json::array()}};
             for (const auto& c:r.choices) s["choices"].push_back({{"item",c.item.name},{"owner",c.owner}});
+            if (t.stage()==Stage::Review || t.stage()==Stage::Applied) {
+                s["residents"]=Json::array();
+                for (const auto& c:t.home().cats) s["residents"].push_back(c.cat.key);
+                for (int i=0;i<2;++i)
+                    s["returnees"].push_back({{"id",t.selected()[i].key},{"survived",r.survivor[i]},
+                                               {"retired",r.returned[i].retired()}});
+            }
         }
         out["pair"]={{"ready",linked},{"hosting",net_role()==NetRole::Host},
                      {"matched",linked},{"frozen",!linked},{"local_levels",control::local_levels()},

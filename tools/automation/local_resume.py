@@ -78,6 +78,18 @@ def review(states):
     return "host" if h["turn"] else "guest", fields
 
 
+def eligible_after(result):
+    # Fresh home probes require available cats. A return can retire the entire
+    # eligible roster, but only accept that when both local return records prove it.
+    residents = set(result["residents"])
+    returned = result["returnees"]
+    selected = {c["id"] for c in returned}
+    lab.check(len(residents) == len(result["residents"]) and len(returned) == len(selected) == 2
+              and selected <= residents and all(c["survived"] is True and type(c["retired"]) is bool
+                                                for c in returned), "unverified_returnees", "INCONCLUSIVE")
+    return residents - {c["id"] for c in returned if c["retired"]}
+
+
 class LocalResume(LocalBox):
     run_prefix = "local-resume-"
 
@@ -127,6 +139,7 @@ class LocalResume(LocalBox):
         return self.controller(role)
 
     def logs(self, completed=False):
+        entries = []
         for side in duo.SIDES:
             paths = list((self.root / side).glob("mgmp_trace_*.log"))
             lab.check(len(paths) == 1, "missing_trace", "INCONCLUSIVE")
@@ -138,9 +151,28 @@ class LocalResume(LocalBox):
             selected = [msg for tag, msg in messages if tag == "RESUME" and msg.startswith("selected gen=")]
             lab.check(selected == [f"selected gen={self.generation} fallback=0 image={self.expected[1]}"],
                       "resume_image_mismatch", "FAIL")
+            if "approved" not in self.report:
+                continue
+            node = self.report["return_choice"]["node"]
+            prefix = f"entry verified gen={self.generation+1} type=4 node={node} rng="
+            evidence = [msg for tag, msg in messages if tag == "RESUME" and msg.startswith("entry verified")]
+            lab.check(len(evidence) == 1 and evidence[0].startswith(prefix), "missing_home_entry", "INCONCLUSIVE")
+            entries.extend(evidence)
+            events = [msg for tag, msg in messages if tag == "EXPEDITION"]
+            picks = self.report["picks"]
+            for i, p in enumerate(picks):
+                arrow = "->" if p["side"] == side else "<-"
+                receipt = f"{arrow} Pick hash={p['review']} pick={p['index']} step={i} stage=8"
+                lab.check(receipt in events, "missing_pick_receipt", "INCONCLUSIVE")
+            for event in (("Approve", "Applied", "HomeAgain", "HomeLoaded") if completed else ("Approve",)):
+                for arrow in ("->", "<-"):
+                    prefix = f"{arrow} {event} hash={self.report['approved']} pick=0 step={len(picks)} "
+                    lab.check(any(msg.startswith(prefix) for msg in events), "missing_" + event, "INCONCLUSIVE")
             if completed:
                 lab.check(("RESUME", "both settlements verified, slot unlocked") in messages,
                           "missing_unlock", "INCONCLUSIVE")
+        if entries:
+            lab.check(len(set(entries)) == 1, "return_rng_changed", "FAIL")
 
     def wait_pair(self, name, ready, *, restored=True):
         until = time.monotonic()+45
@@ -197,7 +229,12 @@ class LocalResume(LocalBox):
         self.connected_run = homes["host"]["run"]
         lab.check(self.connected_run and self.connected_run != self.expected[0], "old_home_run", "FAIL")
         until = time.monotonic()+30
-        while not all(self.observe_home(s) for s in duo.SIDES):
+        ticks = {}
+        while True:
+            current = {s: self.observe_home(s, expected=self.eligible[s]) for s in duo.SIDES}
+            if all(current.values()) and ticks and all(current[s] > ticks[s] for s in duo.SIDES):
+                break
+            ticks = current if all(current.values()) else {}
             lab.check(time.monotonic() < until, "home_not_verified", "INCONCLUSIVE")
             time.sleep(.2)
         self.mark("both_updated_homes")
@@ -218,14 +255,18 @@ class LocalResume(LocalBox):
             index = fields["index"]
             lab.check(all(v["resume"]["choices"][index]["owner"] == int(s == "guest") for v in states.values()),
                       "wrong_item_owner", "FAIL")
-            picks.append(dict(side=s, index=index))
+            picks.append(dict(side=s, index=index, review=fields["review"],
+                              item=states[s]["resume"]["choices"][index]["item"]))
         self.mark("shared_distribution_verified")
         for s in duo.SIDES:
             self.dispatch(s, "settlement approve", selection=fields)
         states = self.wait_pair("approval", lambda v: ready(v) and v["resume"]["ready"]
                                 and v["resume"]["approved"] and v["resume"]["peer_approved"])
         lab.check(review(states) == (None, fields), "approval_changed", "FAIL")
-        self.report["rewards"] = {s: {k: v["resume"][k] for k in ("gold", "food", "stored", "worn", "overflow")}
+        self.eligible = {s: eligible_after(v["resume"]) for s, v in states.items()}
+        self.report["approved"] = fields["review"]
+        self.report["rewards"] = {s: {k: v["resume"][k] for k in
+                                  ("gold", "food", "stored", "worn", "overflow", "returnees")}
                                   for s, v in states.items()}
         self.logs()
         for s in duo.SIDES:

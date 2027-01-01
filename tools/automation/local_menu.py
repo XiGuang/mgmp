@@ -412,7 +412,7 @@ class LocalHome(LocalMenu):
             self.verify_fixtures()
             self.mark("fixture_bytes_unchanged")
 
-    def observe_home(self, role):
+    def observe_home(self, role, *, expected=None):
         snapshot = self.read(role)
         state = snapshot["state"]
         lab.check(state["connected"] is True and state["role"] == role
@@ -423,11 +423,14 @@ class LocalHome(LocalMenu):
                         app_layout=state.get("app_layout"), save_idle=state.get("save_idle"),
                         eligible=len(cats), matched=matched, empty_box=state.get("empty_box_verified"))
         self.report["homes"][role] = evidence
+        roster = bool(cats) if expected is None else (
+            "cats" in snapshot.get("data", {}) and len(cats) == len(expected)
+            and {c.get("id") for c in cats} == expected)
         if (state["scene"] == "House" and state["scene_controllable"] is True
                 and state["switching"] is False and state["stage"] == "home"
                 and state.get("home_source") == "session_home" and evidence["mirror"] is True
                 and evidence["app_layout"] is True and evidence["save_idle"] is True
-                and not state.get("cats_truncated") and matched == len(cats) > 0
+                and not state.get("cats_truncated") and roster and matched == len(cats)
                 and evidence["empty_box"] is True):
             return state["tick_ms"]
         return None
