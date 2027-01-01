@@ -148,6 +148,17 @@ class ResumeTests(unittest.TestCase):
                     if direct == 1:
                         self.assertIsNone(probe.observe_event(entry, files, offsets))
                         self.assertIn("direct_result", probe.report)
+                        after = sample("", lambda _: True)
+                        journey = local_resume.local_journey
+                        closes = journey.event_point(after, entry)
+                        self.assertEqual(closes, probe.report["direct_result"])
+                        self.assertEqual(closes["guest"]["node"], entry["index"])
+                        after["guest"]["event"]["ending"] = False
+                        self.assertIsNone(journey.event_point(after, entry))
+                        with files["host"].open("a") as out:
+                            out.write("000005 0000 CHOICE -> event option 0/1 ('A')\n")
+                        with self.assertRaisesRegex(lab.Stop, "unexpected_event_choice"):
+                            journey.matching_logs(files, offsets, entry)
                         self.assertNotIn("event_choice", probe.report)
                     else:
                         with self.assertRaisesRegex(lab.Stop, "wrong_event_result"):

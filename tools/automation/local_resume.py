@@ -431,18 +431,12 @@ class LocalResume(LocalBox):
             second = self.wait_pair("event_ui", ready)
             lab.check(all(state["resume"]["generation"] == self.generation+1 for views in (first, second)
                           for state in views.values()), "wrong_event_generation", "FAIL")
-            # Some nodes open directly on the sole result. Validate that
-            # button like an ending, but require NO choice in either log.
-            direct = not button and not ending and first["host"]["event"]["ending"] is True
-            expected = decision
-            if direct:
-                expected = first["host"]["event"]["owner"], dict(index=0, count=1)
-            result = local_journey.event_point(second, entry, expected)
-            lab.check(result and result == local_journey.event_point(first, entry, expected)
+            result = local_journey.event_point(second, entry, decision)
+            lab.check(result and result == local_journey.event_point(first, entry, decision)
                       and all(second[s]["tick_ms"] > first[s]["tick_ms"] for s in duo.SIDES)
                       and local_journey.matching_logs(files, offsets, entry, decision),
                       "unconfirmed_event_ui", "INCONCLUSIVE")
-            if direct:
+            if not button and not ending and isinstance(result, dict):
                 self.report["direct_result"] = result
                 print("Both windows: close the sole event result", flush=True)
                 return None

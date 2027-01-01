@@ -42,12 +42,12 @@ struct Event {
         put(const_cast<void*>(layer),kScene_ComponentBuckets,buckets);
         put(screen,kComp_Scene,layer);
         put(screen,kEvt_OptBegin,options+0);
-        put(screen,kEvt_OptEnd,options+2);
+        put(screen,kEvt_OptEnd,options+(mode=="direct"?1:2));
         auto* name=screen+kEvt_EventName;
         std::memcpy(name,"fixture",7);
         put(name,16,size_t(7));
         put(name,24,size_t(15));
-        ending=mode=="end" || mode=="double-end" || mode=="bad-end";
+        ending=mode=="direct" || mode=="end" || mode=="double-end" || mode=="bad-end";
         if (mode=="guest" || mode=="unknown" || ending) {
             put(cat,kCatData_Uid,mode=="unknown"?uint64_t(0):expedition::trip().party().keys[2]);
             put(screen,kEvt_CatChoice,cat);

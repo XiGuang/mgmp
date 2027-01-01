@@ -45,6 +45,10 @@ def event_point(states, entry, decision=None):
     offers = []
     exits = {}
     shop = entry["type"] in (12, 13)
+    if not shop and decision is None and all((s.get("event") or {}).get("ending") is True for s in states.values()):
+        # Some events open directly on a single result. Validate the two
+        # close buttons here, but never supply an invented pick to the logs.
+        decision = states["host"]["event"]["owner"], dict(index=0, count=1, node=entry["index"])
     for side in duo.SIDES:
         state = states[side]
         lab.check(state["role"] == side and state["connected"] is True and
@@ -252,7 +256,7 @@ def event(driver, probe, readings, key, target):
             packet["finish_ids"] = {"host": dispatch(driver, probe, "host", "shop exit", current["host"])}
         elif shop:
             packet["finish_ids"] = {s: dispatch(driver, probe, s, "treasure open", current[s]) for s in duo.SIDES}
-        elif decision is None:
+        elif not isinstance(current, dict):
             decision = current
             packet["event_id"] = dispatch(driver, probe, current[0], "event select", current[1])
         else:
@@ -261,6 +265,7 @@ def event(driver, probe, readings, key, target):
             packet["finish_ids"] = {}
             for side in duo.SIDES:
                 packet["finish_ids"][side] = dispatch(driver, probe, side, "event finish", current[side])
+            break
     try:
         views, key, edges = stable_map(driver, entry)
     except lab.Stop as exc:
@@ -343,10 +348,14 @@ def verify_event(packet, commands, paths, ends):
         after[s]["tick_ms"] > before[s]["tick_ms"] for s in duo.SIDES), "unconfirmed_event")
     fields = dict(fingerprint=entry["fingerprint"], node=entry["index"], type=entry["type"], at=selected["at"])
     expected_rows = [("host", packet["map_id"], "map select", "node_entry_observed", fields)]
-    if entry["type"] in (12, 13):
-        battle_return.require("results" not in packet and "event_id" not in packet, "unexpected_shop_choice")
+    action, reason = "event finish", "event_closed"
+    if isinstance(pick, dict):
+        battle_return.require("results" not in packet and "event_id" not in packet, "unexpected_event_choice")
         closes, pick = pick, None
-        action, reason = ("shop exit", "shop_returned") if entry["type"] == 12 else ("treasure open", "treasure_returned")
+        if entry["type"] == 12:
+            action, reason = "shop exit", "shop_returned"
+        elif entry["type"] == 13:
+            action, reason = "treasure open", "treasure_returned"
     else:
         owner, params = pick
         first, second = packet["results"]
@@ -355,7 +364,6 @@ def verify_event(packet, commands, paths, ends):
             second[s]["tick_ms"] > first[s]["tick_ms"] > after[s]["tick_ms"] and
             closes[s]["sequence"] == after[s]["event"]["sequence"] for s in duo.SIDES), "unconfirmed_event_end")
         expected_rows.append((owner, packet["event_id"], "event select", "event_choice_observed", params))
-        action, reason = "event finish", "event_closed"
     owners = ("host",) if entry["type"] == 12 else duo.SIDES
     battle_return.require(set(packet["finish_ids"]) == set(owners), "wrong_finish_owners")
     expected_rows.extend((s, packet["finish_ids"][s], action, reason, closes[s]) for s in owners)
@@ -445,7 +453,7 @@ def verify_route(probe):
         else:
             packet = part
             kind = packet["entry"]["type"]
-            right = left + {9: 4, 12: 2, 13: 3}[kind]
+            right = left + {9: 3 + int("event_id" in packet), 12: 2, 13: 3}[kind]
             verify_event(packet, commands[left:right], paths, end_offsets)
             left = right
             out[{9: "events", 12: "shops", 13: "treasures"}[kind]] += 1
