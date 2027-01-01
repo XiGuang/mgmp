@@ -43,6 +43,13 @@ class ResumeTests(unittest.TestCase):
         prefix = [("RESUME", "both maps ready gen=30 attempt=0 auto_entry=1"),
                   ("NODEHASH", "node 0123456789abcdea at node entry AGREES with peer 1 (rng+history+cats+inventory)")]
         local_reconnect.verify_opening(prefix + lines, t, 30, "0123456789abcdef", "host")
+        fresh = [("RESUME", "both maps ready gen=29 attempt=0 auto_entry=0"),
+                 ("RESUME", "checkpoint confirmed gen=30 id=1111222233334444 target=1"),
+                 prefix[1], lines[0], ("RESUME", "opening observed gen=30 hash=0123456789abcdef")]
+        local_reconnect.verify_opening(fresh, t, 30, "0123456789abcdef", "host", from_map=True)
+        for wrong in (prefix + lines, fresh[1:], fresh[:1]+fresh[2:], fresh[:-1]+lines[-1:]):
+            with self.assertRaises(lab.Stop):
+                local_reconnect.verify_opening(wrong, t, 30, "0123456789abcdef", "host", from_map=True)
         for bad in (prefix[:1], prefix[1:], prefix + prefix):
             with self.assertRaises(lab.Stop):
                 local_reconnect.verify_opening(bad + lines, t, 30, "0123456789abcdef", "host")
@@ -100,8 +107,8 @@ class ResumeTests(unittest.TestCase):
                     host = side == "host"
                     if frame == 1:
                         lines = ["RESUME checkpoint confirmed gen=33 id=1111222233334444 target=1",
-                                 "RESUME entry verified gen=33 type=9 node=5 rng=1234567890abcdef attempt=0"]
-                        for point in ("node entry", "the event screen"):
+                                 f"RESUME entry verified gen=33 type={entry['type']} node=5 rng=1234567890abcdef attempt=0"]
+                        for point in (("node entry",) if entry["type"] == 13 else ("node entry", "the event screen")):
                             lines.append(f"NODEHASH node aaaaaaaaaaaaaaaa at {point} AGREES with peer {int(host)} "
                                          "(rng+history+cats+inventory)")
                         file.write_text("".join(f"000001 0000 {l}\n" for l in lines))
@@ -116,11 +123,16 @@ class ResumeTests(unittest.TestCase):
                                  connected=True, pair=pair, stage="adventure", tick_ms=frame,
                                  resume=dict(generation=33), event=offer,
                                  map=dict(last_entry_request=dict(entry, entry_sequence=1)))
+                    if direct:
+                        offer.update(ending=True, count=direct, available=[0])
+                    if entry["type"] == 13:
+                        state.update(scene="Shop", treasure=dict(ready=True))
                     self.assertTrue(ready(state))
                     states[side] = state
                 return states
 
             with patch("builtins.print"), patch.object(time, "sleep"):
+                direct = 0
                 for index in (1, 0):
                     probe.wait_pair = Mock(side_effect=sample)
                     if index:
@@ -129,6 +141,21 @@ class ResumeTests(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(lab.Stop, "event_receipt_mismatch"):
                             probe.observe_event(entry, files, offsets)
+                for direct in (1, 2):
+                    probe.report.clear()
+                    probe.wait_pair = Mock(side_effect=sample)
+                    if direct == 1:
+                        self.assertIsNone(probe.observe_event(entry, files, offsets))
+                        self.assertIn("direct_result", probe.report)
+                        self.assertNotIn("event_choice", probe.report)
+                    else:
+                        with self.assertRaisesRegex(lab.Stop, "wrong_event_result"):
+                            probe.observe_event(entry, files, offsets)
+                direct = 0
+                entry["type"] = 13
+                probe.wait_pair = Mock(side_effect=sample)
+                self.assertIsNone(probe.observe_event(entry, files, offsets))
+                self.assertEqual(set(probe.report["chest_ready"]), set(files))
 
     def test_exit_warns_about_stranded_guest_without_claiming_menu(self):
         from unittest.mock import Mock

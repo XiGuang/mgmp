@@ -668,8 +668,8 @@ def main():
         parser.error("--interactive accepts only native windows or --resume")
     if args.review_ui and not args.resume:
         parser.error("--review-ui requires --resume")
-    if args.agent and args.adventure != "run" and (not args.resume or args.review_ui or args.interactive):
-        parser.error("--agent requires --adventure run or a battle --resume")
+    if args.agent and args.adventure != "run" and (not args.resume or args.review_ui):
+        parser.error("--agent requires --adventure run or --resume without --review-ui")
     if args.skip_intro is not None and not (args.mod or args.home or args.box or args.adventure or args.resume):
         parser.error("--skip-intro requires a mod scenario")
     game = args.game / "Mewgenics.exe" if args.game.is_dir() else args.game

@@ -15,19 +15,28 @@ else:
     import paired
 
 
-def verify_opening(messages, target, generation, opening, side):
+def verify_opening(messages, target, generation, opening, side, *, from_map=False):
     evidence = [msg for tag, msg in messages if tag == "RESUME" and
                 msg.startswith(("entry verified", "opening "))]
     prefix = f"entry verified gen={generation} type={target['type']} node={target['node']} rng="
+    mode = "observed" if from_map else "verified"
     lab.check(len(evidence) == 2 and re.fullmatch(prefix + r"[0-9a-f]{16} attempt=0", evidence[0])
-              and evidence[1] == f"opening verified gen={generation} hash={opening}",
+              and evidence[1] == f"opening {mode} gen={generation} hash={opening}",
               "unverified_battle_restart", "INCONCLUSIVE")
     ready = [m for tag, m in messages if tag == "RESUME" and m.startswith("both maps ready")]
     peer = int(side == "host")
     nodes = [match[1] for tag, m in messages if tag == "NODEHASH" and
              (match := re.fullmatch(rf"node ([0-9a-f]{{16}}) at node entry AGREES with peer {peer} "
                                     r"\(rng\+history\+cats\+inventory\)", m))]
-    lab.check(ready == [f"both maps ready gen={generation} attempt=0 auto_entry=1"] and len(nodes) == 1
+    if from_map:
+        checkpoints = [m for tag, m in messages if tag == "RESUME" and m.startswith("checkpoint confirmed ")]
+        commits = [m for m in checkpoints if m.endswith(" target=1")]
+        match = re.fullmatch(rf"checkpoint confirmed gen={generation} id=([0-9a-f]{{16}}) target=1",
+                             commits[0]) if len(commits) == 1 else None
+        lab.check(match and checkpoints[0] == commits[0] and int(match[1], 16),
+                  "unbound_map_entry", "INCONCLUSIVE")
+    start = generation - int(from_map)
+    lab.check(ready == [f"both maps ready gen={start} attempt=0 auto_entry={int(not from_map)}"] and len(nodes) == 1
               and battle_sync.digest(nodes[0]), "missing_joint_resume_map", "INCONCLUSIVE")
     return evidence[0], nodes[0]
 
@@ -51,11 +60,16 @@ def check_record(diagnostics, target, generation, point):
 class Recovery:
     def __init__(self, probe):
         self.probe = probe
-        prior = json.loads(local_profiles.private(probe.source / "report.json").read_bytes(),
-                           object_pairs_hook=paired.unique)
+        self.generation = probe.generation + int(probe.interactive)
+        if probe.interactive:
+            prior = probe.report
+        else:
+            prior = json.loads(local_profiles.private(probe.source / "report.json").read_bytes(),
+                               object_pairs_hook=paired.unique)
+            lab.check(prior["next_checkpoint"] == self.generation, "wrong_restart_generation")
         self.target = t = prior["battle_entry"]
         self.expected = tuple(prior["battle_opening"])
-        lab.check(prior["next_checkpoint"] == probe.generation and len(self.expected) == 3
+        lab.check(len(self.expected) == 3
                   and all(type(t[k]) is int for k in ("node", "at", "count", "type"))
                   and 0 <= t["node"] < t["count"] <= 512 and 0 <= t["at"] < t["count"]
                   and t["node"] != t["at"] and 5 <= t["type"] <= 8
@@ -63,7 +77,7 @@ class Recovery:
         probe.report.pop("settlement_control", None)
 
     def receipt(self, messages, side):
-        return verify_opening(messages, self.target, self.probe.generation, self.expected[2], side)
+        return verify_opening(messages, self.target, self.generation, self.expected[2], side, from_map=self.probe.interactive)
 
     def rejoin(self):
         p = self.probe
@@ -75,9 +89,12 @@ class Recovery:
         p.wait_pair("reconnect", lambda v: v.get("resume") and v["stage"] == "adventure" and
                     v["scene"] == "Battle" and v["battle"].get("waiting_input"), restored=False)
         lab.loopback_listener(p.clients["host"]["pid"], p.port)
-        port = p.peer_port()
+        return self.run(p.peer_port())
+
+    def run(self, port):
+        p = self.probe
         p.logs()
-        p.mark("original_opening_verified")
+        p.mark("new_opening_verified" if p.interactive else "original_opening_verified")
         p.report["lobby"] = p.report["operations"]
         p.report["operations"] = []
         result = local_adventure.run(p, self.play)
@@ -91,7 +108,8 @@ class Recovery:
     def play(self, driver):
         p = self.probe
         t = self.target
-        p.report.update(scenario="local-battle-reconnect", battle_entry=t, generation=p.generation,
+        p.report.update(scenario="local-map-battle" if p.interactive else "local-battle-reconnect",
+                        battle_entry=t, generation=self.generation,
                         uncovered=["settlement", "full adventure"])
         rows = driver.both("party inspect")
         party = rows["host"]["party"]
@@ -102,15 +120,15 @@ class Recovery:
                   and party == rows["guest"]["party"] and battle_sync.digest(journey, 32)
                   and journey == rows["guest"].get("journey"), "unverified_restored_party", "FAIL")
         driver.selected = {s: [dict(tag=k) for k, owner in labels.items() if owner == s] for s in duo.SIDES}
-        driver.choice = p.report["choice"] = dict(checkpoint=p.generation, journey=journey)
+        driver.choice = p.report["choice"] = dict(checkpoint=self.generation, journey=journey)
         driver.entry = dict(index=t["node"], type=t["type"], count=t["count"], fingerprint=t["fingerprint"])
-        # The engine re-enters directly. Never fabricate a map command, vote or map-frame samples.
-        driver.joint_key = (t["count"], t["at"], "resume", p.generation, t["fingerprint"], None, journey)
+        # Native UI or direct re-entry. Never fabricate a map command or vote.
+        driver.joint_key = (t["count"], t["at"], "resume", self.generation, t["fingerprint"], None, journey)
         for row in rows.values():
             paired.verify_entry(row["state"], driver.entry)
         check = driver.sync_check()
         lab.check(check["status"] == "PASS", check["reason"], check["status"])
-        check_record(driver.diagnostics(), t, p.generation, check)
+        check_record(driver.diagnostics(), t, self.generation, check)
         driver.mark("joint_map_verified")
         driver.mark("joint_battle_input")
         return battle_player.play_node(driver)
@@ -126,8 +144,8 @@ class Recovery:
         trace = encounter_report.compare_logs(logs, expected)
         row.update(two_raw_logs=trace["status"], trace_issues=trace["issues"])
         if trace["joint_suspend"] and trace["status"] != "FAIL":
-            p.journal_pair(p.generation+2)
-            row["next_checkpoint"] = p.generation+2
+            p.journal_pair(self.generation+2)
+            row["next_checkpoint"] = self.generation+2
         lab.check(trace["status"] == "PASS", "reconnected_logs", trace["status"])
         lab.check(trace["joint_suspend"] and trace["completed_battles"] == 1 and turns
                   and trace["compared_turns"] == row["compared_turns"], "incomplete_restart", "INCONCLUSIVE")

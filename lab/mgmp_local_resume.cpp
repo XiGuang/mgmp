@@ -60,8 +60,13 @@ bool bound_resume() {
     return run && t.id()==run && t.guest()==client && t.slot()==0 && t.path()==mirror &&
         (t.stage()!=Stage::Loading || continuity::view().generation==generation);
 }
-bool resumed_battle() {
-    return combat && bound_resume() && expedition::trip().stage()==Stage::Adventure;
+bool resumed_battle(bool map) {
+    if (!bound_resume() || expedition::trip().stage()!=Stage::Adventure) return false;
+    const auto v=continuity::view();
+    // Only the selected opening or the first combat entered on the restored map.
+    const auto entry=generation+uint64_t(!combat);
+    if (map && !v.target.node.node_count) return v.generation==entry+1;
+    return v.target.battle() && v.generation==entry;
 }
 bool settlement_ready(Op op,const Arguments& a) {
     const auto& t=expedition::trip();
